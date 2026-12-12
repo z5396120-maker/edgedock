@@ -6899,3 +6899,24 @@ html.desktop-app .bookmark-dock-root button.dock-tab.is-out {
 .bookmark-dock-root button.dock-tab.is-out::before {
   transform: scale(1.35);
 }
+
+/* Neighbours make room: everything above a popped-out bookmark slides up, everything below
+   slides down, by the same amount. The bookmark under the pointer stays exactly where it is,
+   which is what keeps this from juddering. */
+.bookmark-dock-root .dock-tabs > .dock-tab {
+  --push-up: 0px;
+  --push-down: 0px;
+  transform: translateY(calc(var(--push-up) + var(--push-down)));
+  transition:
+    transform var(--tab-dur) var(--tab-ease),
+    width var(--tab-dur) var(--tab-ease),
+    height var(--tab-dur) var(--tab-ease),
+    margin var(--tab-dur) var(--tab-ease),
+    padding var(--tab-dur) var(--tab-ease),
+    border-radius var(--tab-dur) var(--tab-ease),
+    background-color 0.25s ease,
+    box-shadow 0.25s ease;
+}
+
+.bookmark-dock-root .dock-tabs > .dock-tab:has(~ button.dock-tab.is-out) { --push-up: -12px; }
+.bookmark-dock-root .dock-tabs > button.dock-tab.is-out ~ .dock-tab { --push-down: 12px; }
