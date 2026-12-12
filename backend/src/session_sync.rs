@@ -2867,13 +2867,20 @@ pub fn forward_chat_to_claude_session(harness_session: &Value, message: &str, op
         "--append-system-prompt",
         APPEND_SYSTEM_PROMPT,
     ];
-    let mut command = std::process::Command::new(&claude_bin);
+    let timeout_ms = options.opt_n("timeoutMs").filter(|t| *t > 0.0).map(|t| t as u64).unwrap_or(FORWARD_TIMEOUT_MS);
+    run_forward_cli(&claude_bin, &args, harness_session.opt_s("cwd"), timeout_ms)
+}
+
+/// Runs one non-interactive turn of an agent CLI and returns `{mode:'resumed', reply}` or
+/// `{mode:'failed', error}`. Blocking.
+fn run_forward_cli(bin: &str, args: &[&str], cwd: Option<&str>, timeout_ms: u64) -> Value {
+    let mut command = std::process::Command::new(bin);
     command
         .args(args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    if let Some(cwd) = harness_session.opt_s("cwd") {
+    if let Some(cwd) = cwd {
         if fs::metadata(cwd).map(|m| m.is_dir()).unwrap_or(false) {
             command.current_dir(cwd);
         }
@@ -2892,7 +2899,7 @@ pub fn forward_chat_to_claude_session(harness_session: &Value, message: &str, op
                 std::io::ErrorKind::PermissionDenied => "EACCES".to_string(),
                 _ => err.to_string(),
             };
-            return failed("", format!("spawn {claude_bin} {code}"));
+            return failed("", format!("spawn {bin} {code}"));
         }
     };
     // Node leaves the child's stdin as an open pipe for the whole run; keep it until the end.
@@ -2905,7 +2912,6 @@ pub fn forward_chat_to_claude_session(harness_session: &Value, message: &str, op
     let stdout = drain_pipe(out_pipe);
     let stderr = drain_pipe(err_pipe);
 
-    let timeout_ms = options.opt_n("timeoutMs").filter(|t| *t > 0.0).map(|t| t as u64).unwrap_or(FORWARD_TIMEOUT_MS);
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let mut overflow: Option<&'static str> = None;
     let mut killed = false;
@@ -2949,10 +2955,87 @@ pub fn forward_chat_to_claude_session(harness_session: &Value, message: &str, op
         return failed(&stderr_text, format!("{stream} maxBuffer length exceeded"));
     }
     if !exit_ok {
-        let command_line = std::iter::once(claude_bin.as_str()).chain(args).collect::<Vec<_>>().join(" ");
+        let command_line = std::iter::once(bin).chain(args.iter().copied()).collect::<Vec<_>>().join(" ");
         return failed(&stderr_text, format!("Command failed: {command_line}\n{stderr_text}"));
     }
     json!({ "mode": "resumed", "reply": u16_prefix(js_trim(&stdout_text), 2000) })
+}
+
+/// A long turn (a review, a build) must not be cut off half way.
+const FORWARD_CLI_TIMEOUT_MS: u64 = 30 * 60_000;
+
+fn find_agent_cli(names: &[&str], extra: &[String]) -> Option<String> {
+    let path_var = std::env::var("PATH").unwrap_or_default();
+    for name in names {
+        for dir in path_var.split(':').filter(|d| !d.is_empty()) {
+            let full = node_join(dir, name);
+            if is_executable_file(&full) {
+                return Some(full);
+            }
+        }
+    }
+    extra.iter().find(|p| is_executable_file(p)).cloned()
+}
+
+/// Whether a board chat message can be handed to this session's own CLI: `Some(Err(reason))`
+/// when the session is in the middle of a turn, `Some(Ok(bin))` when it can be resumed, `None`
+/// when the provider has no CLI here. Options: `codexBin` / `agyBin` override the lookup.
+pub fn cli_session_forward_target(harness_session: &Value, options: &Value) -> Option<Result<String, String>> {
+    let provider = harness_session.s("provider");
+    let sid = harness_session.opt_s("sessionId")?;
+    if std::env::var("VIBEPLAN_DISABLE_WAKE").ok().as_deref() == Some("1") && !options.t("forceWake") {
+        return None;
+    }
+    let clock = Clock::from_options(options);
+    let home = home_base(options);
+    let (live, bin, label) = match provider {
+        "codex" => (
+            list_codex(
+                dir_option(options, "codexSessionsDir", &[".codex", "sessions"]),
+                45.0 * 60_000.0,
+                50.0,
+                false,
+                &clock,
+            ),
+            options.opt_s("codexBin").map(str::to_string).or_else(|| {
+                find_agent_cli(
+                    &["codex"],
+                    &[
+                        "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex".to_string(),
+                        "/Applications/Codex.app/Contents/Resources/codex".to_string(),
+                    ],
+                )
+            }),
+            "Codex",
+        ),
+        "antigravity" => (
+            list_agy(dir_option(options, "brainDir", &[".gemini", "antigravity", "brain"]), 45.0 * 60_000.0, 50.0, &clock),
+            options.opt_s("agyBin").map(str::to_string).or_else(|| {
+                find_agent_cli(&["agy"], &[node_join(&node_join(&node_join(&home, ".local"), "bin"), "agy")])
+            }),
+            "Antigravity",
+        ),
+        _ => return None,
+    };
+    if live.iter().any(|s| s.session_id == sid && s.status != "idle") {
+        return Some(Err(format!("{label} 会话正在执行中，没有打断它；等它停下来后再发一次")));
+    }
+    bin.map(Ok)
+}
+
+/// Blocking: sends one message into a Codex / Antigravity conversation through its CLI
+/// (`codex exec resume <id> <msg>` / `agy --conversation <id> -p <msg>`).
+pub fn forward_chat_to_cli_session(harness_session: &Value, bin: &str, message: &str, options: &Value) -> Value {
+    let sid = harness_session.s("sessionId");
+    let raw_id = sid.strip_prefix("codex-").or_else(|| sid.strip_prefix("agy-")).unwrap_or(sid);
+    let timeout_ms =
+        options.opt_n("timeoutMs").filter(|t| *t > 0.0).map(|t| t as u64).unwrap_or(FORWARD_CLI_TIMEOUT_MS);
+    let args: Vec<&str> = if harness_session.s("provider") == "codex" {
+        vec!["exec", "resume", "--skip-git-repo-check", "--", raw_id, message]
+    } else {
+        vec!["--conversation", raw_id, "-p", message]
+    };
+    run_forward_cli(bin, &args, harness_session.opt_s("cwd"), timeout_ms)
 }
 
 // ───────────────────────────────────── tests ─────────────────────────────────────
@@ -3892,6 +3975,26 @@ mod tests {
             res.to_string(),
             json!({"mode":"resumed","reply":format!("reply to [--resume] [sid-alpha-111] [-p] [你好 world] in {cwd}")}).to_string()
         );
+
+        // Codex / Antigravity: the message goes to that conversation's own CLI, by its bare id.
+        let cli_dir = TempDir::new("fwd-cli");
+        let cli = fake_claude(&cli_dir, r#"printf 'got'; for a in "$@"; do printf ' [%s]' "$a"; done"#);
+        let cli_bin = format!("{cli}/.local/bin/claude");
+        let empty = tmp.mkdir("no-sessions");
+        let opts = json!({"codexSessionsDir": empty, "brainDir": empty, "codexBin": cli_bin, "agyBin": cli_bin, "forceWake": true});
+        let codex = json!({"provider":"codex","sessionId":"codex-abc-123","cwd":cwd});
+        let bin = cli_session_forward_target(&codex, &opts).unwrap().unwrap();
+        assert_eq!(
+            forward_chat_to_cli_session(&codex, &bin, "再审", &opts).s("reply"),
+            "got [exec] [resume] [--skip-git-repo-check] [--] [abc-123] [再审]"
+        );
+        let agy = json!({"provider":"antigravity","sessionId":"agy-def-456"});
+        let bin = cli_session_forward_target(&agy, &opts).unwrap().unwrap();
+        assert_eq!(
+            forward_chat_to_cli_session(&agy, &bin, "继续", &opts).s("reply"),
+            "got [--conversation] [def-456] [-p] [继续]"
+        );
+        assert!(cli_session_forward_target(&json!({"provider":"claude","sessionId":"x"}), &opts).is_none());
 
         // Non-zero exit → failed with stderr (trimmed, capped at 300 UTF-16 units).
         let fail_home = TempDir::new("fwd-fail");

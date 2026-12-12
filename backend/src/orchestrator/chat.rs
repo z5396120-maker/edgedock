@@ -792,6 +792,77 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
         guard = lock(shared);
     }
 
+    // Codex / Antigravity conversations: hand the message to that conversation's own CLI. A turn
+    // there can run for many minutes, so it runs in the background; the session sync mirrors the
+    // answer back into this chat.
+    if matches!(harness_session.s("provider"), "codex" | "antigravity")
+        && !guard.state.at("llmConfig").t("enabled")
+    {
+        let label = if harness_session.s("provider") == "codex" { "Codex" } else { "Antigravity" };
+        let session_id = harness_session.at("sessionId").clone();
+        let note = |guard: &mut std::sync::MutexGuard<'_, Store>, text: String| {
+            guard.push_master_message(
+                Obj::new()
+                    .put("role", "master")
+                    .put("kind", "brief")
+                    .put("sessionId", session_id.clone())
+                    .opt("relatedTrackId", chat_track_id.clone())
+                    .put("content", text)
+                    .done(),
+            );
+            guard.broadcast_state();
+        };
+        drop(guard);
+        match crate::session_sync::cli_session_forward_target(&harness_session, &json!({})) {
+            Some(Err(reason)) => {
+                let mut guard = lock(shared);
+                note(&mut guard, reason);
+                return Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "busy" }));
+            }
+            Some(Ok(bin)) => {
+                let (bg_shared, bg_session, bg_text) = (shared.clone(), harness_session.clone(), clean_text.clone());
+                let (bg_sid, bg_track) = (session_id.clone(), chat_track_id.clone());
+                std::thread::spawn(move || {
+                    let started = now_iso();
+                    let fwd = crate::session_sync::forward_chat_to_cli_session(&bg_session, &bin, &bg_text, &json!({}));
+                    let mut guard = lock(&bg_shared);
+                    let mirrored = guard.state.arr("masterMessages").iter().any(|m| {
+                        m.s("role") == "master"
+                            && m.s("source") == "harness-sync"
+                            && m.get("sessionId") == Some(&bg_sid)
+                            && m.s("timestamp") > started.as_str()
+                    });
+                    let content = if fwd.s("mode") == "resumed" {
+                        if mirrored || !fwd.t("reply") {
+                            return;
+                        }
+                        fwd.s("reply").to_string()
+                    } else {
+                        format!("没能把消息送进 {label} 会话：{}", fwd.s("error"))
+                    };
+                    guard.push_master_message(
+                        Obj::new()
+                            .put("role", "master")
+                            .put("kind", "reply")
+                            .put("sessionId", bg_sid)
+                            .opt("relatedTrackId", bg_track)
+                            .put("content", content)
+                            .done(),
+                    );
+                    guard.broadcast_state();
+                });
+                let mut guard = lock(shared);
+                note(&mut guard, format!("已发给 {label} 会话，它处理完后回复会出现在这里。"));
+                return Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "forwarded" }));
+            }
+            None => {
+                let mut guard = lock(shared);
+                note(&mut guard, format!("这台电脑上没找到 {label} 的命令行，消息没能送进它的会话。"));
+                return Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "unavailable" }));
+            }
+        }
+    }
+
     // Case 2c: new feature / task -> plain-language restatement, then clarify one by one.
     if re("(新增|增加|开发|做个|加上|功能|需求|新任务)")?.is_match(&clean_text) {
         let (restatement, questions) = build_alignment_draft(&clean_text)?;
