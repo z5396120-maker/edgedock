@@ -24,6 +24,7 @@ fn main() {
     let code = match args.first().map(String::as_str) {
         Some("serve") => http::serve(),
         Some("mcp") => mcp::run(),
+        Some("statusline") => telemetry::run_statusline(),
         Some("debug") => debug(args.get(1).map(String::as_str).unwrap_or("")),
         _ => cli::run(&args),
     };

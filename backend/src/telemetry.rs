@@ -1100,7 +1100,78 @@ struct ClaudeTelemetry {
     models: Vec<String>,
 }
 
-fn parse_claude_telemetry(claude_dir: Option<&Path>, now_ms: f64) -> ClaudeTelemetry {
+/// Where `vibeplan statusline` stores the official Claude rate limits.
+pub fn claude_rate_limits_path() -> PathBuf {
+    match std::env::var("VIBEPLAN_RATE_LIMITS_FILE") {
+        Ok(path) if !path.is_empty() => PathBuf::from(path),
+        _ => util::home_dir().join(".vibeplan").join("claude-rate-limits.json"),
+    }
+}
+
+struct ClaudeRateLimits {
+    five_hour_rem: f64,
+    five_hour_resets_at: f64,
+    seven_day_rem: Option<f64>,
+}
+
+/// Remaining percentage of one window, or `None` once the window has reset (the stored
+/// figure is then stale) or the entry is missing.
+fn live_window(window: &Value, now_ms: f64) -> Option<(f64, f64)> {
+    let used = window.opt_n("used_percentage")?;
+    let resets_at = window.opt_n("resets_at")?;
+    (used.is_finite() && resets_at * 1000.0 > now_ms)
+        .then(|| (js_round(100.0 - used).clamp(0.0, 100.0), resets_at))
+}
+
+fn read_claude_rate_limits(path: &Path, now_ms: f64) -> Option<ClaudeRateLimits> {
+    let raw = fs::read_to_string(path).ok()?;
+    let limits: Value = serde_json::from_str(&raw).ok()?;
+    let (five_hour_rem, five_hour_resets_at) = live_window(limits.at("five_hour"), now_ms)?;
+    Some(ClaudeRateLimits {
+        five_hour_rem,
+        five_hour_resets_at,
+        seven_day_rem: live_window(limits.at("seven_day"), now_ms).map(|(rem, _)| rem),
+    })
+}
+
+/// `vibeplan statusline`: Claude Code pipes its status JSON here after every reply. The
+/// official `rate_limits` are saved for the board and echoed as the status line text.
+pub fn run_statusline() -> i32 {
+    use std::io::Read;
+    let mut raw = String::new();
+    let _ = std::io::stdin().read_to_string(&mut raw);
+    let input: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    let limits = input.at("rate_limits");
+    if !limits.is_object() {
+        return 0;
+    }
+    let path = claude_rate_limits_path();
+    let mut saved = Map::new();
+    saved.insert("capturedAtMs".into(), Value::from(util::now_ms()));
+    saved.insert("five_hour".into(), limits.at("five_hour").clone());
+    saved.insert("seven_day".into(), limits.at("seven_day").clone());
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    if fs::write(&tmp, Value::Object(saved).to_string()).is_ok() {
+        let _ = fs::rename(&tmp, &path);
+    }
+    let now_ms = util::now_ms() as f64;
+    let mut parts = Vec::new();
+    if let Some((rem, _)) = live_window(limits.at("five_hour"), now_ms) {
+        parts.push(format!("5h 余 {}%", fmt_num(rem)));
+    }
+    if let Some((rem, _)) = live_window(limits.at("seven_day"), now_ms) {
+        parts.push(format!("7d 余 {}%", fmt_num(rem)));
+    }
+    if !parts.is_empty() {
+        println!("{}", parts.join(" · "));
+    }
+    0
+}
+
+fn parse_claude_telemetry(claude_dir: Option<&Path>, limits_file: Option<&Path>, now_ms: f64) -> ClaudeTelemetry {
     // Scan up to 48 recent JSONL files so active multi-window & subagent logs in the 5h window
     // are not dropped.
     let files = list_recent_jsonl_files(claude_dir, 48, now_ms);
@@ -1217,6 +1288,20 @@ fn parse_claude_telemetry(claude_dir: Option<&Path>, now_ms: f64) -> ClaudeTelem
         })
         .collect();
     row.set("mergedModels", Value::Array(merged_models));
+    if let Some(limits) = limits_file.and_then(|path| read_claude_rate_limits(path, now_ms)) {
+        let reset_label = format_reset_countdown(&num(limits.five_hour_resets_at), now_ms);
+        row.set("provider", Value::from("Anthropic (实返)"));
+        row.set("quotaKind", Value::from("provider"));
+        row.set("remainingPct", num(limits.five_hour_rem));
+        row.set(
+            "remainingLabel",
+            Value::from(match limits.seven_day_rem {
+                Some(week) => format!("5h 余 {}% · 7d 余 {}%", fmt_num(limits.five_hour_rem), fmt_num(week)),
+                None => format!("5h 余 {}%", fmt_num(limits.five_hour_rem)),
+            }),
+        );
+        row.set("resetLabel", Value::from(reset_label));
+    }
 
     ClaudeTelemetry { quotas: vec![row], models: models.iter().map(|m| m.model.clone()).collect() }
 }
@@ -1260,7 +1345,12 @@ pub fn collect_local_telemetry(options: &Value) -> Value {
         Some(dir) => parse_antigravity_telemetry(dir, now_ms),
         None => AntigravityTelemetry { quotas: Vec::new(), primary_model: None },
     };
-    let claude = parse_claude_telemetry(claude_dir.as_deref(), now_ms);
+    // Official Claude percentages come from the status line capture (`vibeplan statusline`).
+    // Only read from the real home unless a test names the file explicitly.
+    let limits_file = dir_option(options, "claudeRateLimitsFile", || {
+        (!options.t("claudeDir")).then(claude_rate_limits_path)
+    });
+    let claude = parse_claude_telemetry(claude_dir.as_deref(), limits_file.as_deref(), now_ms);
 
     // Interleave 1 primary model per active provider first so the default 3-row footer shows
     // Codex + Gemini + Claude cleanly.
@@ -1672,6 +1762,46 @@ mod tests {
     }
 
     /// Mirrors e2e test 20: Antigravity `[quota]`, expired Codex window, one row per provider.
+    #[test]
+    fn claude_row_uses_official_percent_from_the_status_line_capture() {
+        let tmp = TempDir::new("claude-limits");
+        let now_ms: i64 = 1_800_000_000_000;
+        let recent = util::iso_from_ms(now_ms - 60_000);
+        let claude = tmp.0.join("claude");
+        fs::create_dir_all(claude.join("p")).unwrap();
+        fs::write(
+            claude.join("p").join("s.jsonl"),
+            json!({ "timestamp": recent, "message": { "id": "m1", "model": "claude-fable-5-2",
+                "usage": { "input_tokens": 100, "output_tokens": 5 } } })
+            .to_string(),
+        )
+        .unwrap();
+        let limits = tmp.0.join("limits.json");
+        let run = |five_reset: i64| {
+            fs::write(
+                &limits,
+                json!({ "five_hour": { "used_percentage": 23.5, "resets_at": five_reset },
+                        "seven_day": { "used_percentage": 41.2, "resets_at": now_ms / 1000 + 86_400 } })
+                .to_string(),
+            )
+            .unwrap();
+            let out = collect_local_telemetry(&json!({
+                "claudeDir": claude.to_string_lossy(), "codexDir": tmp.0.join("none").to_string_lossy(),
+                "claudeRateLimitsFile": limits.to_string_lossy(), "nowMs": now_ms }));
+            out.arr("quotas")[0].clone()
+        };
+        let live = run(now_ms / 1000 + 3600);
+        assert_eq!(live.s("quotaKind"), "provider");
+        assert_eq!(live.at("remainingPct"), &json!(77));
+        assert_eq!(live.s("remainingLabel"), "5h 余 77% · 7d 余 59%");
+        assert_eq!(live.s("resetLabel"), "1h后重置");
+        assert_eq!(live.s("provider"), "Anthropic (实返)");
+        // Once the 5h window has reset the stored figure is stale: back to measured usage.
+        let stale = run(now_ms / 1000 - 1);
+        assert_eq!(stale.s("quotaKind"), "usage_only");
+        assert_eq!(stale.at("remainingPct"), &Value::Null);
+    }
+
     #[test]
     fn telemetry_antigravity_quota_expired_codex_and_single_claude_row() {
         let tmp = TempDir::new("t20");

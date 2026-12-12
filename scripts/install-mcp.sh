@@ -21,6 +21,36 @@ else
   echo "[SKIP] 'claude' CLI not found in PATH."
 fi
 
+# 1b. Claude Code status line: the only local source of Claude's official 5h/7d percentages.
+#     Never replaces a status line the user already has.
+CLAUDE_SETTINGS="$HOME/.claude/settings.json"
+mkdir -p "$HOME/.claude"
+"$NODE_BIN" - "$CLAUDE_SETTINGS" "$MCP_BIN" <<'EOF'
+const fs = require('node:fs');
+const [settingsPath, bin] = process.argv.slice(2);
+let settings = {};
+let readable = true;
+if (fs.existsSync(settingsPath)) {
+  try {
+    settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+  } catch {
+    readable = false;
+  }
+}
+const current = settings.statusLine;
+if (!readable) {
+  console.log(`[SKIP] ${settingsPath} is not valid JSON; status line left untouched.`);
+} else if (current && !String(current.command || '').includes('vibeplan')) {
+  console.log('[SKIP] Claude Code already has a status line; Claude quota stays usage-only.');
+} else {
+  settings.statusLine = { type: 'command', command: `"${bin}" statusline`, refreshInterval: 60 };
+  const tmp = `${settingsPath}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n', 'utf8');
+  fs.renameSync(tmp, settingsPath);
+  console.log('[OK] Claude Code status line reports official quota to VibePlan.');
+}
+EOF
+
 # 2. Register into Codex App (~/.codex/config.toml) safely & idempotently
 CODEX_DIR="$HOME/.codex"
 CODEX_CFG="$CODEX_DIR/config.toml"

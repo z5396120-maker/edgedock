@@ -67,6 +67,53 @@ export function indexQuotasByModel(quotas: ModelQuota[]): Map<string, ModelQuota
   return map;
 }
 
+export type QuotaVendor = 'OpenAI' | 'Google' | 'Anthropic' | '其他';
+
+/** Which vendor's account a quota row draws on (the log it came from wins over the model name). */
+export function quotaVendor(q: ModelQuota): QuotaVendor {
+  if (q.source === 'codex-live') return 'OpenAI';
+  if (q.source === 'antigravity-live') return 'Google';
+  if (q.source === 'claude-live') return 'Anthropic';
+  const text = `${q.provider} ${q.model}`;
+  if (/openai|codex|gpt|^o[134]/i.test(text)) return 'OpenAI';
+  if (/google|gemini|antigravity/i.test(text)) return 'Google';
+  if (/anthropic|claude|fable|opus|sonnet|haiku/i.test(text)) return 'Anthropic';
+  return '其他';
+}
+
+export interface VendorQuota {
+  vendor: QuotaVendor;
+  /** The row that stands for the vendor: its tightest official percentage, else its first row. */
+  head: ModelQuota;
+  rows: ModelQuota[];
+  modelCount: number;
+  usageLastHourTokens: number;
+  usageLastHourCalls: number;
+}
+
+/** One entry per vendor, in first-appearance order. */
+export function groupQuotasByVendor(quotas: ModelQuota[]): VendorQuota[] {
+  const groups = new Map<QuotaVendor, ModelQuota[]>();
+  for (const q of quotas) {
+    const vendor = quotaVendor(q);
+    groups.set(vendor, [...(groups.get(vendor) || []), q]);
+  }
+  return [...groups].map(([vendor, rows]) => {
+    const withPct = rows.filter((r) => typeof r.remainingPct === 'number');
+    const head = withPct.length
+      ? withPct.reduce((a, b) => ((b.remainingPct as number) < (a.remainingPct as number) ? b : a))
+      : rows[0];
+    return {
+      vendor,
+      head,
+      rows,
+      modelCount: rows.reduce((n, r) => n + (r.mergedModels?.length || 1), 0),
+      usageLastHourTokens: rows.reduce((n, r) => n + (r.usageLastHourTokens || 0), 0),
+      usageLastHourCalls: rows.reduce((n, r) => n + (r.usageLastHourCalls || 0), 0),
+    };
+  });
+}
+
 export interface Milestone {
   id: string;
   code: string;

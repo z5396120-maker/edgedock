@@ -42,6 +42,7 @@ import {
   type Track,
   type UiSkin,
   indexQuotasByModel,
+  groupQuotasByVendor,
 } from '../types';
 import { ProgressRing } from './ProgressRing';
 
@@ -181,6 +182,7 @@ export function SideDockWidget({
   const [showClosedSubs, setShowClosedSubs] = useState(false);
   const [expandedAgents, setExpandedAgents] = useState<Record<string, boolean>>({});
   const [showAllQuotas, setShowAllQuotas] = useState(false);
+  const [openVendors, setOpenVendors] = useState<Set<string>>(new Set());
   const [showThreadList, setShowThreadList] = useState(true);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const chatEndRef = useRef<HTMLDivElement | null>(null);
@@ -1805,13 +1807,13 @@ export function SideDockWidget({
 
           {/* Model Quota Footer */}
           {modelQuotas.length > 0 && (() => {
-            const quotaList = showAllQuotas ? modelQuotas : modelQuotas.slice(0, 3);
+            const vendorQuotas = groupQuotasByVendor(modelQuotas);
             const hasLiveTelemetry = modelQuotas.some((q) => q.source?.endsWith('-live'));
 
             return (
               <div className="dock-quota-footer">
                 <div className="dock-quota-head">
-                  <span>{hasLiveTelemetry ? '模型额度 · 实测' : '模型额度'}</span>
+                  <span>{hasLiveTelemetry ? '厂商额度 · 实测' : '厂商额度'}</span>
                   <div className="dock-quota-head-actions">
                     {onToggleQuotaBalance && (
                       <button
@@ -1826,17 +1828,8 @@ export function SideDockWidget({
                     <button
                       className="dock-quota-info-btn"
                       onClick={() => setShowAllQuotas((v) => !v)}
-                      title={
-                        showAllQuotas
-                          ? '收起全部模型'
-                          : `查看全部 ${modelQuotas.length} 个模型及过去 1 小时用量`
-                      }
+                      title={showAllQuotas ? '收起全部厂商' : '展开全部厂商，查看各模型及过去 1 小时用量'}
                     >
-                      {modelQuotas.length > 3 && (
-                        <span className="dock-quota-more-count">
-                          {showAllQuotas ? '收起' : `全部${modelQuotas.length}`}
-                        </span>
-                      )}
                       <Info size={13} />
                     </button>
                   </div>
@@ -1856,51 +1849,50 @@ export function SideDockWidget({
                 })()}
 
                 <div className="dock-quota-rows">
-                  {quotaList.map((q) => {
-                    const isCodex = /gpt|codex|^o[134]/i.test(q.model);
-                    const isGemini = /gemini/i.test(q.model);
-                    const isClaude = /claude|fable|opus|sonnet|haiku/i.test(q.model);
+                  {vendorQuotas.map((g) => {
+                    const q = g.head;
                     const hasProviderPct =
                       typeof q.remainingPct === 'number' && Number.isFinite(q.remainingPct);
                     const isLowQuota = hasProviderPct && (q.remainingPct as number) <= 15;
                     const isWarnQuota = hasProviderPct && !isLowQuota && (q.remainingPct as number) <= 35;
-                    const tone = isLowQuota
-                      ? 'rose'
-                      : isWarnQuota
-                      ? 'amber'
-                      : isCodex
-                      ? 'blue'
-                      : isGemini
-                      ? 'green'
-                      : isClaude
-                      ? 'purple'
-                      : 'amber';
-                    const mergedCount = q.mergedModels?.length || 0;
-                    const displayLabel =
-                      mergedCount > 1 ? `Claude 合计·${mergedCount}模型` : compactModelLabel(q.model);
-                    const hourK = Math.round((q.usageLastHourTokens || 0) / 1000);
+                    const vendorTone =
+                      g.vendor === 'OpenAI' ? 'blue' : g.vendor === 'Google' ? 'green' : g.vendor === 'Anthropic' ? 'purple' : 'amber';
+                    const tone = isLowQuota ? 'rose' : isWarnQuota ? 'amber' : vendorTone;
+                    const hourK = Math.round(g.usageLastHourTokens / 1000);
                     const shortReset = (q.resetLabel || '')
                       .replace(/后重置$/, '')
                       .replace(/^5h 已重置$/, '已重置');
+                    const isOpen = showAllQuotas || openVendors.has(g.vendor);
+                    const formatTokens = (n: number) =>
+                      n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : `${Math.round(n / 1000)}K`;
 
                     return (
                       <div
-                        key={q.model}
+                        key={g.vendor}
                         className="dock-quota-item-wrap"
-                        title={`${q.model} (${q.provider}): ${q.remainingLabel} · 过去1h ${hourK}K tok / ${q.usageLastHourCalls}次 · ${q.resetLabel}`}
+                        title={`${g.vendor} (${q.provider}): ${q.remainingLabel} · 过去1h ${hourK}K tok / ${g.usageLastHourCalls}次 · ${q.resetLabel}`}
                       >
-                        <div className={`dock-quota-row ${hasProviderPct ? 'has-reset' : 'is-usage-only'}`}>
+                        <button
+                          type="button"
+                          className={`dock-quota-row dock-quota-vendor-btn ${hasProviderPct ? 'has-reset' : 'is-usage-only'}`}
+                          aria-expanded={isOpen}
+                          onClick={() =>
+                            setOpenVendors((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(g.vendor)) next.delete(g.vendor);
+                              else next.add(g.vendor);
+                              return next;
+                            })
+                          }
+                        >
                           <span className="dock-quota-name">
-                            {isCodex ? (
+                            {g.vendor === 'OpenAI' ? (
                               <Cpu size={12} className="q-ico blue" />
-                            ) : isGemini ? (
-                              <Sparkles size={12} className="q-ico green" />
-                            ) : isClaude ? (
-                              <Sparkles size={12} className="q-ico purple" />
                             ) : (
-                              <Sparkles size={12} className="q-ico amber" />
+                              <Sparkles size={12} className={`q-ico ${vendorTone}`} />
                             )}
-                            <span>{displayLabel}</span>
+                            <span>{g.vendor}</span>
+                            <ChevronRight size={11} className={`dock-quota-chevron ${isOpen ? 'is-open' : ''}`} />
                           </span>
                           {hasProviderPct ? (
                             <>
@@ -1918,17 +1910,34 @@ export function SideDockWidget({
                               </span>
                             </>
                           ) : (
-                            <span
-                              className="dock-quota-usage-pill"
-                              title="Anthropic 本地不返回官方剩余百分比，显示 5h 实测用量"
-                            >
+                            <span className="dock-quota-usage-pill" title="该厂商本机没有官方剩余百分比，显示 5h 实测用量">
                               {q.remainingLabel}
                             </span>
                           )}
-                        </div>
-                        {showAllQuotas && (
-                          <div className="dock-quota-1h">
-                            {q.remainingLabel} · 1h {hourK}K tok · {q.usageLastHourCalls}次 · {q.resetLabel}
+                        </button>
+                        {isOpen && (
+                          <div className="dock-quota-models">
+                            <div className="dock-quota-1h">
+                              {q.remainingLabel} · 1h {hourK}K tok · {g.usageLastHourCalls}次 · {q.resetLabel}
+                            </div>
+                            {g.rows.flatMap((row) =>
+                              row.mergedModels?.length
+                                ? row.mergedModels.map((m) => (
+                                    <div key={m.model} className="dock-quota-model-line">
+                                      <span>{compactModelLabel(m.model)}</span>
+                                      <span>5h 已用 {formatTokens(m.tokens5h)}</span>
+                                    </div>
+                                  ))
+                                : [
+                                    <div key={row.model} className="dock-quota-model-line">
+                                      <span>{compactModelLabel(row.model)}</span>
+                                      <span>
+                                        {typeof row.remainingPct === 'number' ? `余 ${row.remainingPct}%` : row.remainingLabel}
+                                        {' · '}1h {Math.round((row.usageLastHourTokens || 0) / 1000)}K
+                                      </span>
+                                    </div>,
+                                  ]
+                            )}
                           </div>
                         )}
                       </div>
