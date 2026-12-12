@@ -20,27 +20,6 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 
 export const api = {
   getState: () => request<WorkspaceState>('/api/state'),
-  createFeature: (payload: {
-    prompt: string;
-    milestoneId?: string;
-    autoSpawnSubAgent?: boolean;
-  }) =>
-    request('/api/features', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  spawnAgent: (payload: {
-    name: string;
-    title: string;
-    model: string;
-    tier: ModelTier;
-    departmentId?: string;
-    reportsToAgentId?: string;
-  }) =>
-    request('/api/agents', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
   createDepartment: (payload: {
     name: string;
     kind: 'execution' | 'review' | 'custom';
@@ -115,16 +94,6 @@ export const api = {
     request(`/api/tracks/${encodeURIComponent(trackId)}/respond`, {
       method: 'POST',
       body: JSON.stringify(payload),
-    }),
-  toggleSimulation: () =>
-    request<{ simulationRunning: boolean }>('/api/simulation/toggle', {
-      method: 'POST',
-      body: JSON.stringify({}),
-    }),
-  stepSimulation: () =>
-    request<{ changed: boolean }>('/api/simulation/step', {
-      method: 'POST',
-      body: JSON.stringify({}),
     }),
   saveSettings: (payload: Partial<LLMConfig>) =>
     request<LLMConfig>('/api/settings', {

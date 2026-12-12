@@ -41,6 +41,7 @@ import {
   type Task,
   type Track,
   type UiSkin,
+  indexQuotasByModel,
 } from '../types';
 import { ProgressRing } from './ProgressRing';
 
@@ -210,7 +211,7 @@ export function SideDockWidget({
 
   const agentsById = new Map(agents.map((a) => [a.id, a]));
   const deptsById = new Map(departments.map((d) => [d.id, d]));
-  const quotaByModel = new Map(modelQuotas.map((q) => [q.model, q]));
+  const quotaByModel = indexQuotasByModel(modelQuotas);
   const epicsById = new Map(epics.map((e) => [e.id, e]));
   const milestonesById = new Map(milestones.map((m) => [m.id, m]));
   const masterAgents = agents.filter((a) => a.role === 'master');
@@ -1874,7 +1875,9 @@ export function SideDockWidget({
                       : isClaude
                       ? 'purple'
                       : 'amber';
-                    const displayLabel = compactModelLabel(q.model);
+                    const mergedCount = q.mergedModels?.length || 0;
+                    const displayLabel =
+                      mergedCount > 1 ? `Claude 合计·${mergedCount}模型` : compactModelLabel(q.model);
                     const hourK = Math.round((q.usageLastHourTokens || 0) / 1000);
                     const shortReset = (q.resetLabel || '')
                       .replace(/后重置$/, '')

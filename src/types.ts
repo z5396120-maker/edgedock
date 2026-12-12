@@ -53,6 +53,18 @@ export interface ModelQuota {
   usageLastHourCalls: number;
   hourlyBuckets: number[];
   source?: string;
+  /** Set on the single Claude row: every Claude model folded into it, largest 5h usage first. */
+  mergedModels?: { model: string; tokens5h: number }[];
+}
+
+/** Looks a quota row up by model name, including models folded into a merged row. */
+export function indexQuotasByModel(quotas: ModelQuota[]): Map<string, ModelQuota> {
+  const map = new Map<string, ModelQuota>();
+  for (const q of quotas) {
+    for (const merged of q.mergedModels || []) map.set(merged.model, q);
+  }
+  for (const q of quotas) map.set(q.model, q);
+  return map;
 }
 
 export interface Milestone {
@@ -242,7 +254,6 @@ export interface BusPeerCapability {
 
 export interface WorkspaceState {
   projectName: string;
-  simulationRunning: boolean;
   llmConfig: LLMConfig;
   agents: Agent[];
   departments: Department[];

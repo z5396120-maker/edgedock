@@ -17,6 +17,7 @@ import {
   type CommChannel,
   type Department,
   type ModelQuota,
+  indexQuotasByModel,
 } from '../types';
 import { api } from '../api';
 
@@ -125,7 +126,7 @@ export function OrgStructurePanel({
 
   const master = agents.find((a) => a.role === 'master') || agents[0];
   const subAgents = agents.filter((a) => a.role === 'sub');
-  const quotaMap = new Map(modelQuotas.map((q) => [q.model, q]));
+  const quotaMap = indexQuotasByModel(modelQuotas);
   const editingAgent = editingAgentId
     ? subAgents.find((a) => a.id === editingAgentId) || null
     : null;

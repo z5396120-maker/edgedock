@@ -1,0 +1,833 @@
+//! Master chat: decision replies, the requirements-alignment gate, feature-plan creation
+//! (optionally through an OpenAI-compatible endpoint) and the status-report fallback.
+//!
+//! Everything here that can block (LLM HTTP call, `claude --resume`, bus wake-ups) runs with
+//! the store lock released; state is re-read after the lock is taken again.
+
+use super::tracks::{fork_track, respond_to_track};
+use super::{
+    find_master, id_eq, js_round, js_str, last_two_messages, lock, num_str, or_str,
+    pick_agent_for_tier, sorted_task_idxs, tpl, Obj, R, TIERS,
+};
+use crate::store::{merge_into, Shared, Store};
+use crate::util::{now_iso, num, take_chars, to_num, truthy, uid, V};
+use regex::Regex;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+fn re(pattern: &str) -> Result<Regex, String> {
+    Regex::new(pattern).map_err(|e| e.to_string())
+}
+
+const RATE_LIMIT_HEADERS: [&str; 6] = [
+    "anthropic-ratelimit-tokens-remaining",
+    "x-ratelimit-remaining-tokens",
+    "anthropic-ratelimit-tokens-limit",
+    "x-ratelimit-limit-tokens",
+    "anthropic-ratelimit-tokens-reset",
+    "x-ratelimit-reset-tokens",
+];
+
+/// Records the provider's own rate-limit numbers as the quota of `model_name`.
+/// `headers` is an object of lower-case header name to value (absent or `null` = not sent).
+pub fn capture_provider_rate_limit_headers(
+    store: &mut Store,
+    model_name: &str,
+    headers: &Value,
+) -> bool {
+    if model_name.is_empty() || !headers.is_object() {
+        return false;
+    }
+    // `a ?? b`
+    let pick = |a: &str, b: &str| -> Value {
+        let first = headers.at(a);
+        if first.is_null() { headers.at(b).clone() } else { first.clone() }
+    };
+    let rem_raw = pick(RATE_LIMIT_HEADERS[0], RATE_LIMIT_HEADERS[1]);
+    let limit_raw = pick(RATE_LIMIT_HEADERS[2], RATE_LIMIT_HEADERS[3]);
+    let reset_raw = pick(RATE_LIMIT_HEADERS[4], RATE_LIMIT_HEADERS[5]);
+
+    let rem = to_num(&rem_raw);
+    let limit = to_num(&limit_raw);
+    if !rem.is_finite() || !limit.is_finite() || limit <= 0.0 {
+        return false;
+    }
+
+    let remaining_pct = js_round(rem / limit * 100.0).min(100.0).max(0.0);
+    let next_entry = json!({
+        "model": model_name,
+        "provider": "API 供应商实返",
+        "quotaKind": "provider",
+        "remainingPct": num(remaining_pct),
+        "remainingLabel": format!(
+            "{}K / {}K tok",
+            num_str(js_round(rem / 1000.0)),
+            num_str(js_round(limit / 1000.0))
+        ),
+        "resetLabel": if truthy(&reset_raw) {
+            js_str(Some(&reset_raw))
+        } else {
+            "按供应商窗口重置".to_string()
+        },
+        "usageLastHourTokens": 0,
+        "usageLastHourCalls": 0,
+        "hourlyBuckets": [0, 0, 0, 0, 0, 0],
+        "source": "provider-header",
+    });
+
+    let quotas = store.state.arr_mut("modelQuotas");
+    match quotas.iter_mut().find(|q| id_eq(q, "model", model_name)) {
+        Some(existing) => {
+            let tokens = existing.get("usageLastHourTokens").filter(|v| truthy(v)).cloned();
+            let calls = existing.get("usageLastHourCalls").filter(|v| truthy(v)).cloned();
+            let buckets = existing.get("hourlyBuckets").filter(|v| truthy(v)).cloned();
+            merge_into(existing, &next_entry);
+            existing.set("usageLastHourTokens", tokens.unwrap_or_else(|| json!(0)));
+            existing.set("usageLastHourCalls", calls.unwrap_or_else(|| json!(0)));
+            if let Some(b) = buckets {
+                existing.set("hourlyBuckets", b);
+            }
+        }
+        None => quotas.insert(0, next_entry),
+    }
+    true
+}
+
+/// Calls the configured OpenAI-compatible endpoint. Returns the parsed plan (or why it failed)
+/// plus the model name and rate-limit headers of any 2xx response. Blocking: no lock held.
+fn generate_plan_via_llm(
+    llm_config: &Value,
+    prompt: &str,
+    agents: &[Value],
+) -> (Result<Value, String>, Option<(String, Value)>) {
+    let Some(base_url) = llm_config.get("baseUrl").and_then(Value::as_str) else {
+        return (Err("LLM baseUrl missing".to_string()), None);
+    };
+    let endpoint = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+    let sub_list = agents
+        .iter()
+        .filter(|a| a.s("role") == "sub")
+        .map(|a| {
+            format!(
+                "{}({}, tier={}, model={})",
+                tpl(a, "name"),
+                tpl(a, "title"),
+                tpl(a, "tier"),
+                tpl(a, "model")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+
+    let system_prompt = format!(
+        r#"你是主控架构师 Agent。请把用户的产品需求拆解为一个大计划(Epic)、一条初始执行条线(Track)以及 3-4 个小计划(Tasks)。
+可用 Sub-Agent: {sub_list}
+请严格返回纯 JSON（不要 markdown 代码块），格式如下：
+{{
+  "epicTitle": "简短大计划标题",
+  "epicGoal": "一句话目标",
+  "trackTitle": "方案 v1：...",
+  "trackDescription": "技术路线说明",
+  "tasks": [
+    {{ "title": "小计划标题", "detail": "具体交付内容", "tier": "flagship|balanced|fast" }}
+  ]
+}}"#
+    );
+
+    let model_name = or_str(llm_config.at("models"), "flagship", "gpt-4o");
+    let body = json!({
+        "model": model_name,
+        "temperature": 0.3,
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": prompt },
+        ],
+    });
+
+    let response = ureq::post(&endpoint)
+        // Node's fetch gives up after 300s without headers/body; keep the same ceiling.
+        .timeout(Duration::from_secs(300))
+        .set("Content-Type", "application/json")
+        .set("Authorization", &format!("Bearer {}", tpl(llm_config, "apiKey")))
+        .send_json(body);
+    let response = match response {
+        Ok(r) if (200..300).contains(&r.status()) => r,
+        Ok(r) => return (Err(format!("LLM HTTP {}", r.status())), None),
+        Err(ureq::Error::Status(code, _)) => return (Err(format!("LLM HTTP {code}")), None),
+        Err(e) => return (Err(e.to_string()), None),
+    };
+
+    let mut headers = Obj::new();
+    for name in RATE_LIMIT_HEADERS {
+        headers = headers.opt(name, response.header(name).map(str::to_string));
+    }
+    let captured = Some((model_name, headers.done()));
+
+    let parsed = (|| -> Result<Value, String> {
+        let data: Value = response.into_json().map_err(|e| e.to_string())?;
+        let content = data
+            .at("choices")
+            .get(0)
+            .map(|c| c.at("message").at("content"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let no_open = re(r"(?i)^```json\s*")?.replace(&content, "").to_string();
+        let cleaned = re(r"(?i)```$")?.replace(&no_open, "").trim().to_string();
+        serde_json::from_str::<Value>(&cleaned).map_err(|e| e.to_string())
+    })();
+    (parsed, captured)
+}
+
+fn build_local_feature_plan(prompt: &str) -> Value {
+    let p = prompt.trim();
+    let short_title = format!(
+        "{}{}",
+        take_chars(p, 26),
+        if p.chars().count() > 26 { "…" } else { "" }
+    );
+    json!({
+        "epicTitle": if short_title.is_empty() { "新功能模块规划".to_string() } else { short_title.clone() },
+        "epicGoal": format!("围绕「{p}」完成设计、前后端联调与自动化验证"),
+        "trackTitle": format!("方案 v1：{short_title} 标准实现路线"),
+        "trackDescription": format!(
+            "主控 Atlas 基于需求「{p}」拆解的初始执行条线，按架构设计 → 核心实现 → 前端集成 → 回归验证推进。"
+        ),
+        "tasks": [
+            {
+                "title": "核心数据模型与接口契约设计",
+                "detail": format!("梳理「{short_title}」的实体关系、边界条件与 API Schema"),
+                "tier": "balanced",
+            },
+            {
+                "title": "服务端核心逻辑与状态流转实现",
+                "detail": "完成业务服务层编码、异常兜底与关键日志埋点",
+                "tier": "balanced",
+            },
+            {
+                "title": "交互界面联调与状态反馈接入",
+                "detail": "接入接口数据、加载态/错误态提示与响应式布局",
+                "tier": "balanced",
+            },
+            {
+                "title": "边界用例测试与文档更新",
+                "detail": "补充单元/冒烟测试并更新接口说明文档",
+                "tier": "fast",
+            },
+        ],
+    })
+}
+
+/// `createFeaturePlan` as far as the chat still needs it (no milestone picker, no auto-spawn).
+/// Returns `{ epic, track, usedLLM }`.
+pub(crate) fn create_feature_plan(shared: &Shared, prompt: &str) -> R {
+    let clean = prompt.trim();
+    if clean.is_empty() {
+        return Err("请输入功能需求描述".to_string());
+    }
+
+    let (llm_config, agents) = {
+        let guard = lock(shared);
+        (guard.state.at("llmConfig").clone(), guard.state.arr("agents").to_vec())
+    };
+
+    let mut plan: Option<Value> = None;
+    let mut used_llm = false;
+    if llm_config.t("enabled") && llm_config.t("apiKey") {
+        let (result, captured) = generate_plan_via_llm(&llm_config, clean, &agents);
+        if let Some((model_name, headers)) = captured {
+            let mut guard = lock(shared);
+            capture_provider_rate_limit_headers(&mut guard, &model_name, &headers);
+        }
+        if let Ok(p) = result {
+            plan = Some(p);
+            used_llm = true;
+        }
+    }
+    let plan = plan.unwrap_or_else(|| build_local_feature_plan(clean));
+
+    let mut guard = lock(shared);
+    let store: &mut Store = &mut guard;
+    let master = find_master(&store.state);
+    let master_id = master.at("id").clone();
+
+    // The JS relied on a seeded milestone; a clean workspace gets one made for the plan.
+    if store.state.arr("milestones").is_empty() {
+        let milestone = Obj::new()
+            .put("id", uid("ms"))
+            .put("code", "M1")
+            .put("title", or_str(&plan, "epicTitle", "新功能模块规划"))
+            .opt("summary", plan.get("epicGoal").cloned())
+            .put("order", 1)
+            .done();
+        store.state.arr_mut("milestones").push(milestone);
+    }
+    let milestone = store.state.arr("milestones")[0].clone();
+    let milestone_id = milestone.at("id").clone();
+
+    let epic_count = store
+        .state
+        .arr("epics")
+        .iter()
+        .filter(|e| e.get("milestoneId") == milestone.get("id"))
+        .count();
+    let epic_id = uid("epic");
+    let epic_code = format!("E{}.{}", tpl(&milestone, "order"), epic_count + 1);
+    let new_epic = Obj::new()
+        .put("id", epic_id.clone())
+        .put("milestoneId", milestone_id)
+        .put("code", epic_code.clone())
+        .opt("title", plan.get("epicTitle").cloned())
+        .opt("goal", plan.get("epicGoal").cloned())
+        .put("ownerAgentId", master_id.clone())
+        .put("order", epic_count + 1)
+        .done();
+    store.state.arr_mut("epics").push(new_epic.clone());
+
+    let track_id = uid("track");
+    let v1_count = store
+        .state
+        .arr("tracks")
+        .iter()
+        .filter(|t| t.at("version").as_f64() == Some(1.0))
+        .count();
+    let track_code = format!("T{}", v1_count + 1);
+    let now = now_iso();
+    let new_track = Obj::new()
+        .put("id", track_id.clone())
+        .put("epicId", epic_id)
+        .put("code", track_code.clone())
+        .opt("title", plan.get("trackTitle").cloned())
+        .opt("description", plan.get("trackDescription").cloned())
+        .put("version", 1)
+        .put("lineageId", uid("lineage"))
+        .put("status", "running")
+        .put("modifiedBy", format!("{} (主控)", tpl(&master, "name")))
+        .put("createdAt", now.clone())
+        .put("updatedAt", now.clone())
+        .put(
+            "logs",
+            json!([{
+                "id": uid("log"),
+                "timestamp": now,
+                "agentId": master_id,
+                "type": "supervisor",
+                "message": format!(
+                    "{} ({}) {}需求拆解，生成大计划 {} 与执行条线 v1，共分配 {} 个小计划。",
+                    tpl(&master, "name"),
+                    tpl(&master, "model"),
+                    if used_llm { "通过大模型" } else { "已完成" },
+                    epic_code,
+                    plan.arr("tasks").len()
+                ),
+            }]),
+        )
+        .done();
+    store.state.arr_mut("tracks").push(new_track.clone());
+
+    let raw_tasks: Vec<Value> = if plan.arr("tasks").is_empty() {
+        build_local_feature_plan(clean).arr("tasks").to_vec()
+    } else {
+        plan.arr("tasks").to_vec()
+    };
+
+    for (idx, t) in raw_tasks.iter().enumerate() {
+        let tier = if TIERS.contains(&t.s("tier")) { t.s("tier") } else { "balanced" };
+        let mut assignee = pick_agent_for_tier(&store.state, tier);
+        if assignee.is_null() {
+            assignee = Value::from("agent-master");
+        }
+        let title = match t.get("title") {
+            Some(v) if truthy(v) => v.clone(),
+            _ => Value::from(format!("子任务 {}", idx + 1)),
+        };
+        let detail = match t.get("detail") {
+            Some(v) if truthy(v) => v.clone(),
+            _ => Value::from(""),
+        };
+        let task = json!({
+            "id": uid("task"),
+            "trackId": track_id,
+            "title": title,
+            "detail": detail,
+            "assignedAgentId": assignee,
+            "status": if idx == 0 { "running" } else { "todo" },
+            "progress": if idx == 0 { 15 } else { 0 },
+            "order": idx + 1,
+        });
+        store.state.arr_mut("tasks").push(task);
+    }
+
+    store.push_master_message(json!({
+        "role": "master",
+        "kind": "brief",
+        "relatedTrackId": track_id,
+        "content": format!(
+            "已拆解新需求「{}」（{} · {} v1），共 {} 步，已分派给对应 Sub-Agent 开始执行。",
+            tpl(&new_epic, "title"),
+            epic_code,
+            track_code,
+            raw_tasks.len()
+        ),
+    }));
+
+    store.consume_model_quota(master.s("model"), 2.0, 18000.0);
+    store.sync_agent_statuses();
+    store.broadcast_state();
+    Ok(json!({ "epic": new_epic, "track": new_track, "usedLLM": used_llm }))
+}
+
+fn build_master_status_report(state: &Value) -> String {
+    let tracks = state.arr("tracks");
+    let active: Vec<&Value> = tracks.iter().filter(|t| t.s("status") != "superseded").collect();
+    let lines: Vec<String> = active
+        .iter()
+        .map(|tr| {
+            let track_id = tr.s("id");
+            let t_tasks: Vec<&Value> = sorted_task_idxs(state, |t| {
+                id_eq(t, "trackId", track_id) && t.s("status") != "cancelled"
+            })
+            .into_iter()
+            .map(|i| &state.arr("tasks")[i])
+            .collect();
+            let done = t_tasks.iter().filter(|t| t.s("status") == "done").count();
+            let pct = if t_tasks.is_empty() {
+                0.0
+            } else {
+                js_round(t_tasks.iter().map(|t| t.n("progress")).sum::<f64>() / t_tasks.len() as f64)
+            };
+            let current = ["blocked", "running", "todo"]
+                .iter()
+                .find_map(|st| t_tasks.iter().find(|t| t.s("status") == *st))
+                .copied();
+            let worker = current.and_then(|c| {
+                state.arr("agents").iter().find(|a| a.get("id") == c.get("assignedAgentId"))
+            });
+            let step_info = format!(
+                "第 {}/{} 步 · {}%",
+                (done + usize::from(current.is_some())).min(t_tasks.len()),
+                t_tasks.len(),
+                num_str(pct)
+            );
+            let (code, title) = (tpl(tr, "code"), tpl(tr, "title"));
+            match tr.s("status") {
+                "needs_input" => format!(
+                    "• {code}「{title}」（{step_info}）：【需你拍板】{}",
+                    or_str(tr.at("pendingPrompt"), "title", "")
+                ),
+                "review_ready" => format!("• {code}「{title}」（100%）：【待验收】全部步骤已完成"),
+                "done" => format!("• {code}「{title}」：已完成"),
+                _ => format!(
+                    "• {code}「{title}」（{step_info}）：{} 正在做「{}」",
+                    worker.map(|w| or_str(w, "name", "Sub-Agent")).unwrap_or_else(|| "Sub-Agent".into()),
+                    current.map(|c| or_str(c, "title", "")).unwrap_or_default()
+                ),
+            }
+        })
+        .collect();
+
+    let superseded = tracks.len() - active.len();
+    format!(
+        "当前共 {} 条生效计划（另有 {} 条已作废归档）：\n{}",
+        active.len(),
+        superseded,
+        lines.join("\n")
+    )
+}
+
+/// Returns `(plainRestatement, questions)`.
+fn build_alignment_draft(raw_prompt: &str) -> Result<(String, Vec<String>), String> {
+    let raw = raw_prompt.trim();
+    let lead = re(
+        "^(我想|帮我|请帮我|麻烦|请|需要|我要|准备|打算|想要|开发一个|新增一个|增加一个|做一个|加上一个|开发|新增|增加|做个|加上)+",
+    )?;
+    let tail = re("(的新功能|的功能|功能|需求|任务)+$")?;
+    let without_lead = lead.replace(raw, "").to_string();
+    let cleaned = tail.replace(&without_lead, "").trim().to_string();
+    let goal = if cleaned.is_empty() { raw.to_string() } else { cleaned };
+    let restatement =
+        format!("你的目标是让系统支持「{goal}」，用起来顺手直观，并且不影响现有功能的正常使用。");
+    let questions = vec![
+        format!("触发方式与使用场景：你希望在什么入口或时机触发「{goal}」？（推荐：先提供明确的操作入口，同时支持按需自动触发）"),
+        "异常与边界处理：遇到空数据、重复操作或执行失败时，希望如何提示和兜底？（推荐：保留原状不破坏数据，并给出清晰可读的提示）".to_string(),
+        "验收标准与兼容范围：做到什么效果算达标？是否需要完全兼容现有历史数据与流程？（推荐：核心路径跑通且完全兼容现有流程）".to_string(),
+    ];
+    Ok((restatement, questions))
+}
+
+fn resolve_pending_alignment_messages(state: &mut Value) {
+    for m in state.arr_mut("masterMessages") {
+        if m.s("role") == "master"
+            && m.s("kind") == "decision"
+            && !m.t("relatedTrackId")
+            && m.at("resolved") == &Value::Bool(false)
+        {
+            m.set("resolved", true);
+        }
+    }
+}
+
+fn enriched_prompt(pending: &Value) -> String {
+    let raw = tpl(pending, "rawPrompt");
+    let lines: Vec<String> = pending
+        .arr("answers")
+        .iter()
+        .enumerate()
+        .map(|(i, item)| format!("{}. {} => {}", i + 1, tpl(item, "q"), tpl(item, "a")))
+        .collect();
+    if lines.is_empty() {
+        raw
+    } else {
+        format!("{raw}\n已确认需求细节：\n{}", lines.join("\n"))
+    }
+}
+
+/// Finishes the alignment gate: creates the plan (lock released while it runs) and answers
+/// `{ messages, alignmentConfirmed: true, epic, track, usedLLM }`.
+fn confirm_alignment(shared: &Shared, prompt: &str) -> R {
+    let created = create_feature_plan(shared, prompt)?;
+    let guard = lock(shared);
+    let mut out = json!({
+        "messages": last_two_messages(&guard.state),
+        "alignmentConfirmed": true,
+    });
+    merge_into(&mut out, &created);
+    Ok(out)
+}
+
+/// Body: `{ message, trackId, selectedOption, action }`.
+/// Async in JS (may call an LLM endpoint or `claude --resume`): lock only around state access.
+pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
+    let mut guard = lock(shared);
+
+    let master = find_master(&guard.state);
+    let message = body.opt_s("message");
+    let selected = body.opt_s("selectedOption");
+    let track_id = body.opt_s("trackId");
+    let action = body.opt_s("action");
+    let clean_text = message.or(selected).unwrap_or("").trim().to_string();
+
+    if clean_text.is_empty() && track_id.is_none() {
+        return Err("请输入与主控交流的内容".to_string());
+    }
+
+    let user_display = match (selected, message) {
+        (Some(s), Some(m)) => format!("{s}（{m}）"),
+        (Some(s), None) => s.to_string(),
+        _ => clean_text.clone(),
+    };
+    guard.push_master_message(
+        Obj::new()
+            .put("role", "user")
+            .put("content", user_display)
+            .opt("relatedTrackId", track_id)
+            .done(),
+    );
+
+    // Case 1: explicit action / decision reply on a track.
+    if let Some(tid) = track_id {
+        if action.is_some() || selected.is_some() {
+            let act = action.unwrap_or("reply");
+            let request = Obj::new()
+                .put("action", act)
+                .opt("selectedOption", selected)
+                .opt("message", message)
+                .done();
+            let updated = respond_to_track(&mut guard, tid, &request)?;
+            let (code, title) = (tpl(&updated, "code"), tpl(&updated, "title"));
+            let reply = match act {
+                "approve" => format!("收到，{code}「{title}」已验收通过并归档。"),
+                "reject" => {
+                    format!("明白，我已将 {code}「{title}」打回并通知执行体按你的意见补充修改。")
+                }
+                _ => format!(
+                    "收到，我已安排团队按「{}」继续推进 {code}，有进展再向你汇报。",
+                    match selected {
+                        Some(s) => s.to_string(),
+                        None => tpl(body, "message"),
+                    }
+                ),
+            };
+            guard.push_master_message(json!({
+                "role": "master",
+                "kind": "reply",
+                "relatedTrackId": tid,
+                "content": reply,
+            }));
+            guard.broadcast_state();
+            return Ok(json!({ "messages": last_two_messages(&guard.state) }));
+        }
+    }
+
+    // Case 1b: active requirements-alignment clarification gate.
+    if guard.state.at("pendingAlignment").s("status") == "clarifying" {
+        let mut pending = guard.state.at("pendingAlignment").clone();
+        resolve_pending_alignment_messages(&mut guard.state);
+
+        if re("(取消|算了|重来|不用做了)")?.is_match(&clean_text) {
+            guard.state.set("pendingAlignment", Value::Null);
+            guard.push_master_message(json!({
+                "role": "master",
+                "kind": "reply",
+                "content": "好的，已取消本次需求对齐与建单。有新想法随时告诉我。",
+            }));
+            guard.broadcast_state();
+            return Ok(json!({
+                "messages": last_two_messages(&guard.state),
+                "alignmentCancelled": true,
+            }));
+        }
+
+        if re("(跳过追问|直接开始|全部明确|都明确了|确认开始|开始做)")?.is_match(&clean_text) {
+            let prompt = enriched_prompt(&pending);
+            guard.state.set("pendingAlignment", Value::Null);
+            guard.push_master_message(json!({
+                "role": "master",
+                "kind": "brief",
+                "content": "需求已全部明确，现在按确认后的效果开始制定计划并执行。",
+            }));
+            drop(guard);
+            return confirm_alignment(shared, &prompt);
+        }
+
+        let idx = pending.n("currentQuestionIdx").max(0.0) as usize;
+        let total = pending.arr("questions").len();
+        let current_q = pending
+            .arr("questions")
+            .get(idx)
+            .filter(|q| truthy(q))
+            .cloned()
+            .unwrap_or_else(|| Value::from("补充细节"));
+        pending.arr_mut("answers").push(json!({ "q": current_q, "a": clean_text }));
+        let next_idx = idx + 1;
+        pending.set("currentQuestionIdx", next_idx);
+
+        if next_idx < total {
+            let next_q = js_str(pending.arr("questions").get(next_idx));
+            guard.state.set("pendingAlignment", pending.clone());
+            guard.push_master_message(json!({
+                "role": "master",
+                "kind": "decision",
+                "resolved": false,
+                "options": ["按推荐方案", "全部明确，直接开始"],
+                "content": format!(
+                    "收到（已确认 {next_idx}/{total}）。\n接下来确认第 {}/{total} 个不明确点：\n{next_q}",
+                    next_idx + 1
+                ),
+            }));
+            guard.broadcast_state();
+            return Ok(json!({
+                "messages": last_two_messages(&guard.state),
+                "pendingAlignment": pending,
+            }));
+        }
+
+        let prompt = enriched_prompt(&pending);
+        guard.state.set("pendingAlignment", Value::Null);
+        guard.push_master_message(json!({
+            "role": "master",
+            "kind": "brief",
+            "content": format!(
+                "需求细节已全部明确（共 {total} 项），现在按确认后的效果开始制定计划并执行。"
+            ),
+        }));
+        drop(guard);
+        return confirm_alignment(shared, &prompt);
+    }
+
+    let lower = clean_text.to_lowercase();
+
+    // Case 2a: quick approve / reply to the latest pending track.
+    let first_with_status = |state: &Value, status: &str| -> Option<Value> {
+        state.arr("tracks").iter().find(|t| t.s("status") == status).cloned()
+    };
+    let pending_review = first_with_status(&guard.state, "review_ready");
+    let pending_decision = first_with_status(&guard.state, "needs_input");
+
+    if let Some(review) = pending_review.filter(|_| clean_text.contains("通过") || clean_text.contains("验收") || clean_text.contains("同意")) {
+        let rid = review.s("id").to_string();
+        respond_to_track(&mut guard, &rid, &json!({ "action": "approve", "message": clean_text }))?;
+        guard.push_master_message(json!({
+            "role": "master",
+            "kind": "reply",
+            "relatedTrackId": rid,
+            "content": format!(
+                "收到，{}「{}」已验收通过。",
+                tpl(&review, "code"),
+                tpl(&review, "title")
+            ),
+        }));
+        guard.broadcast_state();
+        return Ok(json!({ "messages": last_two_messages(&guard.state) }));
+    }
+
+    if let Some(decision) =
+        pending_decision.filter(|_| re(r"(方案\s*[ab]|黑名单|版本号)").map(|r| r.is_match(&lower)).unwrap_or(false))
+    {
+        let did = decision.s("id").to_string();
+        let wants_b = lower.contains('b') || lower.contains("版本号");
+        let matched = decision
+            .at("pendingPrompt")
+            .arr("options")
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|o| !wants_b || o.contains('B') || o.contains("版本号"))
+            .filter(|o| !o.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| clean_text.clone());
+        respond_to_track(
+            &mut guard,
+            &did,
+            &json!({ "action": "reply", "selectedOption": matched, "message": clean_text }),
+        )?;
+        guard.push_master_message(json!({
+            "role": "master",
+            "kind": "reply",
+            "relatedTrackId": did,
+            "content": format!(
+                "收到，我已按「{matched}」安排恢复执行 {}。",
+                tpl(&decision, "code")
+            ),
+        }));
+        guard.broadcast_state();
+        return Ok(json!({ "messages": last_two_messages(&guard.state) }));
+    }
+
+    // Case 2b: fork / change plan.
+    if re("(改计划|修改计划|换方案|分叉|作废)")?.is_match(&clean_text) {
+        let target = first_with_status(&guard.state, "running").or_else(|| {
+            guard.state.arr("tracks").iter().find(|t| t.s("status") != "superseded").cloned()
+        });
+        if let Some(target) = target {
+            let base_title = re("方案 v[0-9]+：")?.replace(target.s("title"), "").to_string();
+            let request = Obj::new()
+                .put("title", format!("{base_title}（优化版）"))
+                .opt("description", target.get("description").cloned())
+                .put("changeReason", clean_text.clone())
+                .put("modifiedBy", format!("{} (主控 · 响应你的指令)", tpl(&master, "name")))
+                .done();
+            let forked = fork_track(&mut guard, target.s("id"), &request)?;
+            guard.broadcast_state();
+            return Ok(json!({
+                "messages": last_two_messages(&guard.state),
+                "track": forked,
+            }));
+        }
+    }
+
+    // Case 2c-pre: forward to the SPECIFIC harness session bound to this track (never cross-talk).
+    let chat_track: Option<Value> = track_id
+        .and_then(|tid| guard.state.arr("tracks").iter().find(|t| id_eq(t, "id", tid)).cloned());
+    let harness_session: Value = {
+        let state = &guard.state;
+        let sessions = state.arr("harnessSessions");
+        match &chat_track {
+            Some(tr) => Some(tr.at("harnessSession"))
+                .filter(|s| truthy(s))
+                .or_else(|| {
+                    tr.opt_s("sessionId")
+                        .and_then(|sid| sessions.iter().find(|s| id_eq(s, "sessionId", sid)))
+                })
+                .or_else(|| {
+                    tr.opt_s("cwd").and_then(|cwd| sessions.iter().find(|s| id_eq(s, "cwd", cwd)))
+                })
+                .cloned()
+                .unwrap_or(Value::Null),
+            None => state.at("harnessSession").clone(),
+        }
+    };
+    let chat_track_id: Option<String> = chat_track.as_ref().map(|t| t.s("id").to_string());
+
+    if harness_session.s("provider") == "claude"
+        && harness_session.t("sessionId")
+        && !guard.state.at("llmConfig").t("enabled")
+    {
+        let session_id = harness_session.at("sessionId").clone();
+        drop(guard);
+        let fwd = crate::session_sync::forward_chat_to_claude_session(
+            &harness_session,
+            &clean_text,
+            &json!({}),
+        );
+        if fwd.s("mode") == "resumed" && fwd.t("reply") {
+            let mut guard = lock(shared);
+            guard.push_master_message(
+                Obj::new()
+                    .put("role", "master")
+                    .put("kind", "reply")
+                    .put("source", "harness-sync")
+                    .put("sessionId", session_id)
+                    .opt("relatedTrackId", chat_track_id)
+                    .put("content", fwd.at("reply").clone())
+                    .done(),
+            );
+            guard.broadcast_state();
+            return Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "resumed" }));
+        }
+        if fwd.s("mode") == "busy" {
+            let bus_payload = Obj::new()
+                .put("from", "human")
+                .put("to", "claude")
+                .put("content", clean_text.clone())
+                .put("kind", "chat")
+                .opt("trackId", chat_track_id.clone())
+                .put("pushToast", false)
+                .done();
+            crate::bus::send_bus_message(shared, &bus_payload)?;
+            let mut guard = lock(shared);
+            guard.push_master_message(
+                Obj::new()
+                    .put("role", "master")
+                    .put("kind", "brief")
+                    .put("source", "harness-sync")
+                    .put("sessionId", session_id)
+                    .opt("relatedTrackId", chat_track_id)
+                    .opt("content", fwd.get("reason").cloned())
+                    .done(),
+            );
+            guard.broadcast_state();
+            return Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "busy" }));
+        }
+        guard = lock(shared);
+    }
+
+    // Case 2c: new feature / task -> plain-language restatement, then clarify one by one.
+    if re("(新增|增加|开发|做个|加上|功能|需求|新任务)")?.is_match(&clean_text) {
+        let (restatement, questions) = build_alignment_draft(&clean_text)?;
+        let pending = json!({
+            "id": uid("align"),
+            "rawPrompt": clean_text,
+            "plainRestatement": restatement,
+            "questions": questions,
+            "answers": [],
+            "currentQuestionIdx": 0,
+            "status": "clarifying",
+            "createdAt": now_iso(),
+        });
+        guard.state.set("pendingAlignment", pending.clone());
+        guard.push_master_message(json!({
+            "role": "master",
+            "kind": "decision",
+            "resolved": false,
+            "options": ["按推荐方案", "跳过追问，直接开始"],
+            "content": format!(
+                "我先用通俗的话复述一下你想达到的效果：\n{restatement}\n\n在动手前有 {n} 个细节想挨个和你确认，全部明确后再开始做。\n先确认第 1/{n} 个问题：\n{first}",
+                n = questions.len(),
+                first = questions[0]
+            ),
+        }));
+        guard.broadcast_state();
+        return Ok(json!({
+            "messages": last_two_messages(&guard.state),
+            "pendingAlignment": pending,
+        }));
+    }
+
+    // Case 2e: executive progress report (default fallback).
+    let report = build_master_status_report(&guard.state);
+    guard.consume_model_quota(master.s("model"), 1.0, 18000.0);
+    guard.push_master_message(json!({ "role": "master", "kind": "brief", "content": report }));
+    guard.broadcast_state();
+    Ok(json!({ "messages": last_two_messages(&guard.state) }))
+}

@@ -8,12 +8,13 @@ CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RES_DIR="$CONTENTS_DIR/Resources"
 ICONSET_DIR="$ROOT_DIR/dist-app/AppIcon.iconset"
-NODE_BIN="$(command -v node)"
+BACKEND_BIN="$ROOT_DIR/backend/target/release/vibeplan"
 
-echo "1. Building frontend bundle..."
+echo "1. Building frontend bundle and Rust backend..."
 cd "$ROOT_DIR"
 npx tsc --noEmit
 npm run build
+npm run build:backend
 
 echo "2. Preparing .app bundle structure..."
 rm -rf "$APP_BUNDLE" "$ICONSET_DIR"
@@ -68,8 +69,8 @@ cat >"$CONTENTS_DIR/Info.plist" <<EOF
   </dict>
   <key>VibePlanProjectDir</key>
   <string>$ROOT_DIR</string>
-  <key>VibePlanNodeBin</key>
-  <string>$NODE_BIN</string>
+  <key>VibePlanBackendBin</key>
+  <string>$BACKEND_BIN</string>
 </dict>
 </plist>
 EOF

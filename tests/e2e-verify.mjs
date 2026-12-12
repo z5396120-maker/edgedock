@@ -1,20 +1,37 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, execFile } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { collectLocalTelemetry } from '../server/local-telemetry.mjs';
-import {
-  extractConclusionMessagesFromClaudeJsonl,
-  syncHarnessSessionIntoStore,
-} from '../server/session-sync.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
+const VIBEPLAN_BIN = path.join(PROJECT_ROOT, 'backend/target/release/vibeplan');
 const TEST_PORT = 3469;
+
+// Runs one backend collector in isolation (`vibeplan debug <what>`): JSON in on stdin, JSON out.
+function debugCall(what, payload) {
+  const out = execFileSync(VIBEPLAN_BIN, ['debug', what], {
+    input: JSON.stringify(payload ?? {}),
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  return JSON.parse(out);
+}
+const collectLocalTelemetry = (options) => debugCall('telemetry', options);
+const extractConclusionMessagesFromClaudeJsonl = (jsonlPath, max) =>
+  debugCall('conclusions', { path: jsonlPath, max });
+// Mirrors the old in-process call: mutates `fakeStore`'s state object with the synced result.
+function syncHarnessSessionIntoStore(fakeStore, options) {
+  const state = fakeStore.getState();
+  const out = debugCall('session-sync', { state, options });
+  for (const key of Object.keys(state)) delete state[key];
+  Object.assign(state, out.state);
+  return out.result;
+}
 const BASE_URL = `http://127.0.0.1:${TEST_PORT}`;
 
 const TMP_DATA_FILE = path.join(
@@ -69,8 +86,8 @@ async function apiJson(method, pathname, body) {
 function runCli(args) {
   return new Promise((resolve, reject) => {
     execFile(
-      process.execPath,
-      ['bin/vibeplan-cli.mjs', ...args],
+      VIBEPLAN_BIN,
+      args,
       {
         cwd: PROJECT_ROOT,
         env: {
@@ -166,7 +183,7 @@ function createSseReader(response) {
 
 describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
   before(async () => {
-    serverProc = spawn(process.execPath, ['server/server.mjs'], {
+    serverProc = spawn(VIBEPLAN_BIN, ['serve'], {
       cwd: PROJECT_ROOT,
       env: {
         ...process.env,
@@ -432,8 +449,15 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
   it('5. POST /api/tracks/:id/fork + POST /api/tracks/:id/restore supersedes and restores versions', async () => {
     const resetRes = await apiJson('POST', '/api/reset');
     assert.equal(resetRes.status, 200);
-    const seedTrack = resetRes.data.tracks.find((t) => t.status !== 'superseded');
-    assert.ok(seedTrack, 'Seed state should have an active track');
+    assert.equal(resetRes.data.tracks.length, 0, 'Reset must yield a clean workspace without demo data');
+    const planRes = await apiJson('POST', '/api/plans/quick-start', {
+      planTitle: 'Version baseline',
+      steps: [{ title: 'Baseline step A' }, { title: 'Baseline step B' }],
+    });
+    assert.equal(planRes.status, 200);
+    const baseState = await apiJson('GET', '/api/state');
+    const seedTrack = baseState.data.tracks.find((t) => t.status !== 'superseded');
+    assert.ok(seedTrack, 'Quick-started plan should give an active track');
 
     const forkRes = await apiJson('POST', `/api/tracks/${encodeURIComponent(seedTrack.id)}/fork`, {
       title: `${seedTrack.title} v2`,
@@ -472,7 +496,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
   });
 
   it('9. stdio MCP server handles initialize, tools/list, and all core vibeplan_* tool calls', async () => {
-    const mcpProc = spawn(process.execPath, [path.join(PROJECT_ROOT, 'bin/vibeplan-mcp.mjs')], {
+    const mcpProc = spawn(VIBEPLAN_BIN, ['mcp'], {
       cwd: PROJECT_ROOT,
       env: { ...process.env, VIBEPLAN_URL: BASE_URL },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -827,7 +851,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
   });
 
   it('11. Three-Agent Bus (Claude <-> Codex <-> Gemini) routes messages, read receipts, and wake fallback', async () => {
-    const mcpProc = spawn(process.execPath, [path.join(PROJECT_ROOT, 'bin/vibeplan-mcp.mjs')], {
+    const mcpProc = spawn(VIBEPLAN_BIN, ['mcp'], {
       cwd: PROJECT_ROOT,
       env: { ...process.env, VIBEPLAN_URL: BASE_URL },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -1099,11 +1123,26 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
       assert.equal(extracted[1].role, 'master');
       assert.equal(extracted[1].content, 'Refactored auth.ts; tsc 0 err, 12/12 pass.');
 
+      // A clean workspace has no quota rows (they only ever come from real local telemetry,
+      // which is off in this isolated run), so give the router some to choose from.
+      const seeded = await apiJson('POST', '/api/workspace/init', {
+        projectName: 'Quota routing fixture',
+        modelQuotas: [
+          { model: 'gpt-6.2-sol', provider: 'OpenAI Codex', remainingPct: 80, remainingLabel: '5h 余 80%', resetLabel: '', usageLastHourTokens: 0, usageLastHourCalls: 0, hourlyBuckets: [0, 0, 0, 0, 0, 0] },
+          { model: 'gemini-4-neon-high', provider: 'Google Antigravity', remainingPct: 5, remainingLabel: '官方余 5%', resetLabel: '', usageLastHourTokens: 0, usageLastHourCalls: 0, hourlyBuckets: [0, 0, 0, 0, 0, 0] },
+        ],
+      });
+      assert.equal(seeded.status, 200);
+
       const toggleOn = await apiJson('POST', '/api/quota-balance/toggle', { enabled: true });
       assert.equal(toggleOn.status, 200);
       assert.equal(toggleOn.data.quotaBalanceEnabled, true);
       assert.equal(toggleOn.data.routing.balanceEnabled, true);
-      assert.ok(toggleOn.data.routing.recommended?.model);
+      assert.equal(
+        toggleOn.data.routing.recommended?.model,
+        'gpt-6.2-sol',
+        'A model with 5% left must not be recommended while another has headroom'
+      );
 
       const stateRes = await apiJson('GET', '/api/state');
       assert.equal(stateRes.data.quotaBalanceEnabled, true);
@@ -1551,16 +1590,61 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
     );
 
     const { quotas } = collectLocalTelemetry({ codexDir, claudeDir, brainDir, nowMs });
-    assert.equal(quotas.length, 4);
+    // The two Claude models are folded into one row, so there is exactly one row per provider.
+    assert.equal(quotas.length, 3);
     // Top 3 must interleave 1 per provider: Codex, Gemini, Claude
     assert.equal(quotas[0].model, 'gpt-6.2-sol');
     assert.equal(quotas[0].remainingPct, 100, 'Expired Codex 5h window must reset to 100%');
     assert.equal(quotas[1].model, 'gemini-4-neon-high');
     assert.equal(quotas[1].remainingPct, 7, 'Antigravity [quota] must report exact 7%');
     assert.match(quotas[1].resetLabel, /1d2h/);
-    assert.equal(quotas[2].model, 'claude-sonnet-5-5');
+    assert.equal(quotas[2].model, 'claude-fable-5-2', 'Merged row is named after the most-used Claude model');
     assert.equal(quotas[2].remainingPct, null);
+    assert.deepEqual(
+      quotas[2].mergedModels.map((m) => m.model),
+      ['claude-fable-5-2', 'claude-sonnet-5-5']
+    );
 
     fs.rmSync(tmpBase, { recursive: true, force: true });
+  });
+
+  it('21. Only the board\'s own page may call the API: foreign origins and rebinding hosts get 403', async () => {
+    const before = await apiJson('GET', '/api/state');
+
+    const foreign = await fetch(`${BASE_URL}/api/workspace/clear`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+      body: '{}',
+    });
+    assert.equal(foreign.status, 403);
+    assert.equal(foreign.headers.get('access-control-allow-origin'), null);
+
+    const preflight = await fetch(`${BASE_URL}/api/master/chat`, {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://evil.example', 'Access-Control-Request-Method': 'POST' },
+    });
+    assert.equal(preflight.status, 403);
+
+    const opaque = await fetch(`${BASE_URL}/api/state`, { headers: { Origin: 'null' } });
+    assert.equal(opaque.status, 403);
+
+    const rebound = await new Promise((resolve, reject) => {
+      const req = http.request(
+        { host: '127.0.0.1', port: TEST_PORT, path: '/api/state', headers: { Host: 'evil.example' } },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode);
+        }
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(rebound, 403);
+
+    const own = await fetch(`${BASE_URL}/api/state`, { headers: { Origin: BASE_URL } });
+    assert.equal(own.status, 200);
+
+    const after = await apiJson('GET', '/api/state');
+    assert.equal(after.data.tracks.length, before.data.tracks.length, 'Rejected calls must not change state');
   });
 });

@@ -9,7 +9,30 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { computeV4DispatchCosts, getModelPriceFactor } from '../server/cache-dispatch.mjs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+// The dispatch cost model lives in the Rust backend; call it through `vibeplan debug`.
+const VIBEPLAN_BIN = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../backend/target/release/vibeplan'
+);
+function backendDebug(what, payload) {
+  const out = execFileSync(VIBEPLAN_BIN, ['debug', what], {
+    input: JSON.stringify(payload),
+    encoding: 'utf8',
+  });
+  return JSON.parse(out);
+}
+const priceFactorCache = new Map();
+function getModelPriceFactor(model, provider = '') {
+  const key = `${model}\u0000${provider}`;
+  if (!priceFactorCache.has(key)) {
+    priceFactorCache.set(key, backendDebug('price-factor', { model, provider }));
+  }
+  return priceFactorCache.get(key);
+}
+const computeV4DispatchCosts = (options) => backendDebug('dispatch-costs', options);
 
 const CLAUDE_DIR = process.env.VIBEPLAN_EVAL_CLAUDE_DIR || path.join(os.homedir(), '.claude', 'projects');
 const COMPACTION_CEILING = 180_000;

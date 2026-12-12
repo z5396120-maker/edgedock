@@ -47,7 +47,7 @@ npm run build
 npm start
 ```
 
-服务默认监听 `http://127.0.0.1:3456/`。如需打包为独立 macOS 桌面应用，可运行：
+后端是一个 Rust 程序（`backend/`，需要本机装有 Rust 工具链），`npm start` 会先编译再启动；Node 只用于构建前端界面。服务默认监听 `http://127.0.0.1:3456/`，且只接受看板自身页面和本机命令行/MCP 客户端的请求，其他网页无法调用接口。如需打包为独立 macOS 桌面应用，可运行：
 
 ```bash
 npm run build:app
@@ -77,8 +77,8 @@ npm run install:mcp
 {
   "mcpServers": {
     "vibeplan": {
-      "command": "node",
-      "args": ["/path/to/vibeplan-studio/bin/vibeplan-mcp.mjs"]
+      "command": "/path/to/vibeplan-studio/backend/target/release/vibeplan",
+      "args": ["mcp"]
     }
   }
 }
@@ -89,7 +89,7 @@ npm run install:mcp
 - **接入 `vibeplan_bus` 并支持自动唤醒**：复制 [docs/peers.example.json](docs/peers.example.json) 为 `data/peers.json`，配置本地模型 HTTP 端点（`ollama` / `openai` 兼容接口，密钥支持 `${ENV_VAR}`）或自定义 `cli` 命令，也可通过 `POST /api/bus/peers` 动态写入。
 - **HTTP REST API / CLI 直连（无需 MCP）**：
   - 同步计划：`POST /api/plans/quick-start`
-  - 上报进度：`POST /api/tasks/:id/progress` 或 `node bin/vibeplan-cli.mjs report-task <taskId> --status done --progress 100 --summary "完成"`
+  - 上报进度：`POST /api/tasks/:id/progress` 或 `./backend/target/release/vibeplan report-task <taskId> --status done --progress 100 --summary "完成"`
   - 跨端发信/收信：`POST /api/bus/send`、`POST /api/bus/inbox`、`GET /api/bus/messages`
   - 额度路由与平衡开关：`GET /api/routing`、`POST /api/quota-balance/toggle`
   - 导出 Markdown：`GET /api/export?format=md`
@@ -112,7 +112,7 @@ npm run install:mcp
 npm test
 ```
 
-使用 Node 原生测试运行器执行隔离端到端测试（[tests/e2e-verify.mjs](tests/e2e-verify.mjs)），不会影响本机真实数据或外部会话。
+先跑 Rust 单元测试，再用 Node 原生测试运行器对编译好的 `vibeplan` 程序执行隔离端到端测试（[tests/e2e-verify.mjs](tests/e2e-verify.mjs)，独立端口 3469），不会影响本机真实数据或外部会话。
 
 ## License
 

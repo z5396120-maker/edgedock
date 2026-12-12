@@ -385,7 +385,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
 
     /// Checks the backend every 5s while the app is open; after two consecutive
-    /// misses it relaunches `server.mjs` and reloads the web view.
+    /// misses it relaunches the backend and reloads the web view.
     private func startBackendWatchdog() {
         watchdogTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: watchdogQueue)
@@ -433,22 +433,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             let info = Bundle.main.infoDictionary ?? [:]
             let projectDir = (info["VibePlanProjectDir"] as? String)
                 ?? Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().path
-            let configuredNode = info["VibePlanNodeBin"] as? String
-            let pnpmNode = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/pnpm/bin/node").path
             let candidates = [
-                configuredNode,
-                pnpmNode,
-                "/opt/homebrew/bin/node",
-                "/usr/local/bin/node",
+                info["VibePlanBackendBin"] as? String,
+                URL(fileURLWithPath: projectDir).appendingPathComponent("backend/target/release/vibeplan").path,
             ].compactMap { $0 }
 
-            if let nodeBin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
-                let serverScript = URL(fileURLWithPath: projectDir).appendingPathComponent("server/server.mjs").path
+            if let backendBin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
                 let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: nodeBin)
-                proc.arguments = [serverScript]
+                proc.executableURL = URL(fileURLWithPath: backendBin)
+                proc.arguments = ["serve"]
                 proc.currentDirectoryURL = URL(fileURLWithPath: projectDir)
+                var env = ProcessInfo.processInfo.environment
+                env["VIBEPLAN_ROOT"] = projectDir
+                proc.environment = env
 
                 let dataDir = URL(fileURLWithPath: projectDir).appendingPathComponent("data")
                 try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)

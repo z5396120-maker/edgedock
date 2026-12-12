@@ -1,12 +1,3541 @@
 //! Zero-prompt discovery and sync of Antigravity / Claude / Codex sessions
 //! (port of `server/session-sync.mjs`).
-#![allow(unused_variables)]
+//!
+//! Behaviour follows the Node module line by line. The one structural change is the parse
+//! cache: every transcript / session file is parsed at most once per (mtime, size), and
+//! directory listings are reused while the directory's own mtime is unchanged, so an idle
+//! tick costs a handful of `stat` calls instead of re-reading megabytes of logs.
+//!
+//! Extra (non-JS) option keys, all optional and inert when absent:
+//! `nowMs` (clock override), `homeDir` (base for the default directories and `~/.local/bin`),
+//! `timeoutMs` (`forward_chat_to_claude_session` only).
+#![allow(dead_code)]
 use crate::store::Store;
-use serde_json::Value;
+use crate::util::{iso_from_ms, now_ms, parse_iso_ms, to_num, truthy, uid, V};
+use regex::Regex;
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub fn is_ephemeral_temp_path(cwd: &str) -> bool { todo!() }
-pub fn extract_conclusion_messages_from_claude_jsonl(jsonl_path: &str, max_messages: usize) -> Value { todo!() }
+const MAX_TAIL_BYTES: u64 = 512 * 1024;
+const MAX_HEAD_BYTES: u64 = 8 * 1024;
+/// Session metadata files are a few hundred bytes; anything this large is not one.
+const MAX_SESSION_META_BYTES: u64 = 8 * 1024 * 1024;
+/// A file (or directory) modified this recently may still change without its mtime moving on
+/// filesystems with coarse timestamps, so its cache entry is never trusted.
+const RACY_WINDOW: Duration = Duration::from_secs(2);
+const CACHE_IDLE_TTL: Duration = Duration::from_secs(600);
+const PRUNE_INTERVAL: Duration = Duration::from_secs(30);
+
+const FORWARD_TIMEOUT_MS: u64 = 120_000;
+const FORWARD_MAX_BUFFER: usize = 1024 * 1024;
+const APPEND_SYSTEM_PROMPT: &str = "若是新功能或新任务且需求尚未完全明确：先用通俗语言复述用户想要的效果，再把不明确的地方挨个追问确认，全部明确后再开始动手；进入执行阶段后只输出最终结论（改动文件、量化验证数据或明确阻塞），严禁输出中间思考、寒暄或过程复述。";
+
+// ───────────────────────────── JS-flavoured string helpers ─────────────────────────────
+
+/// The characters JS `String.prototype.trim` and the regex class `\s` treat as whitespace.
+fn is_js_ws(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{000B}' | '\u{000C}' | '\r' | ' ' | '\u{00A0}' | '\u{1680}'
+            | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}'
+            | '\u{3000}' | '\u{FEFF}'
+    )
+}
+
+/// Regex character class equal to JS `\s`.
+const WS: &str = r"[\t\n\x0B\x0C\r \u{00A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}]";
+
+fn js_trim(s: &str) -> &str {
+    s.trim_matches(is_js_ws)
+}
+
+/// JS `str.length` (UTF-16 code units).
+fn u16_len(s: &str) -> usize {
+    s.chars().map(char::len_utf16).sum()
+}
+
+/// JS `str.slice(0, n)`. A surrogate pair that straddles the cut is dropped whole.
+fn u16_prefix(s: &str, n: usize) -> &str {
+    let mut units = 0;
+    for (i, c) in s.char_indices() {
+        let l = c.len_utf16();
+        if units + l > n {
+            return &s[..i];
+        }
+        units += l;
+    }
+    s
+}
+
+/// JS `str.slice(-n)`.
+fn u16_suffix(s: &str, n: usize) -> &str {
+    let mut units = 0;
+    let mut start = s.len();
+    for (i, c) in s.char_indices().rev() {
+        let l = c.len_utf16();
+        if units + l > n {
+            break;
+        }
+        units += l;
+        start = i;
+    }
+    &s[start..]
+}
+
+/// JS `String(v)` / template-literal conversion of a present JSON value.
+fn js_str(v: &Value) -> String {
+    match v {
+        Value::Null => "null".to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                i.to_string()
+            } else if let Some(u) = n.as_u64() {
+                u.to_string()
+            } else {
+                let f = n.as_f64().unwrap_or(f64::NAN);
+                if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e21 {
+                    format!("{f:.0}")
+                } else {
+                    n.to_string()
+                }
+            }
+        }
+        Value::String(s) => s.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(|it| if it.is_null() { String::new() } else { js_str(it) })
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "[object Object]".to_string(),
+    }
+}
+
+/// Template-literal conversion of a possibly missing property (`undefined`).
+fn js_tpl(v: Option<&Value>) -> String {
+    match v {
+        Some(v) => js_str(v),
+        None => "undefined".to_string(),
+    }
+}
+
+/// `String(a || b || ... || '')`.
+fn first_truthy_str(values: &[&Value]) -> String {
+    values.iter().find(|v| truthy(v)).map(|v| js_str(v)).unwrap_or_default()
+}
+
+fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
+    cell.get_or_init(|| Regex::new(pattern).expect("static regex"))
+}
+
+fn re_tag() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, r"<[^>]+>")
+}
+
+fn re_quotes() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, &format!(r#"^{WS}*["'「『]+|["'」』]+{WS}*$"#))
+}
+
+fn re_ws_run() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, &format!("{WS}+"))
+}
+
+fn re_claude_noise() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, r"^(?i-u:<(command-|system-|local-command))")
+}
+
+fn re_codex_noise() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, r"^(?i-u:<(environment_context|instructions|permissions))")
+}
+
+fn re_user_request() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, &format!(r"(?s)(?i-u:<USER_REQUEST>){WS}*(.*?){WS}*(?i-u:</USER_REQUEST>)"))
+}
+
+/// Node `path.normalize` (POSIX).
+fn node_normalize(p: &str) -> String {
+    if p.is_empty() {
+        return ".".to_string();
+    }
+    let absolute = p.starts_with('/');
+    let trailing = p.ends_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in p.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if matches!(parts.last(), Some(last) if *last != "..") {
+                    parts.pop();
+                } else if !absolute {
+                    parts.push("..");
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    let mut out = parts.join("/");
+    if out.is_empty() && !absolute {
+        out.push('.');
+    }
+    if !out.is_empty() && trailing && out != "." {
+        out.push('/');
+    } else if out == "." && trailing {
+        out.push('/');
+    }
+    if absolute {
+        format!("/{out}")
+    } else {
+        out
+    }
+}
+
+/// Node `path.join(a, b)`.
+fn node_join(a: &str, b: &str) -> String {
+    if a.is_empty() {
+        node_normalize(b)
+    } else if b.is_empty() {
+        node_normalize(a)
+    } else {
+        node_normalize(&format!("{a}/{b}"))
+    }
+}
+
+/// Node `path.basename(p[, ext])`.
+fn node_basename(p: &str, ext: Option<&str>) -> String {
+    let trimmed = p.trim_end_matches('/');
+    let base = trimmed.rsplit('/').next().unwrap_or("");
+    if let Some(ext) = ext {
+        if base != ext && base.ends_with(ext) {
+            return base[..base.len() - ext.len()].to_string();
+        }
+    }
+    base.to_string()
+}
+
+/// `serde_json` rejects unpaired `\uD8xx` escapes that `JSON.parse` accepts; replace them
+/// with U+FFFD so such a log line is still read. Returns `None` when nothing needed fixing.
+fn fix_lone_surrogates(s: &str) -> Option<String> {
+    fn hex4(b: &[u8]) -> Option<u32> {
+        if b.len() < 4 {
+            return None;
+        }
+        let mut v = 0u32;
+        for &c in &b[..4] {
+            v = v * 16 + (c as char).to_digit(16)?;
+        }
+        Some(v)
+    }
+    fn escape_at(b: &[u8], i: usize) -> Option<u32> {
+        if i + 6 <= b.len() && b[i] == b'\\' && b[i + 1] == b'u' {
+            hex4(&b[i + 2..i + 6])
+        } else {
+            None
+        }
+    }
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'\\' {
+            out.push(b[i]);
+            i += 1;
+            continue;
+        }
+        match escape_at(b, i) {
+            Some(cp) if (0xD800..0xDC00).contains(&cp) => {
+                let low = escape_at(b, i + 6).filter(|c| (0xDC00..0xE000).contains(c));
+                if low.is_some() {
+                    out.extend_from_slice(&b[i..i + 12]);
+                    i += 12;
+                } else {
+                    out.extend_from_slice(b"\\ufffd");
+                    changed = true;
+                    i += 6;
+                }
+            }
+            Some(cp) if (0xDC00..0xE000).contains(&cp) => {
+                out.extend_from_slice(b"\\ufffd");
+                changed = true;
+                i += 6;
+            }
+            Some(_) => {
+                out.extend_from_slice(&b[i..i + 6]);
+                i += 6;
+            }
+            None => {
+                let end = (i + 2).min(b.len());
+                out.extend_from_slice(&b[i..end]);
+                i = end;
+            }
+        }
+    }
+    if !changed {
+        return None;
+    }
+    String::from_utf8(out).ok()
+}
+
+/// `JSON.parse` that returns `None` instead of throwing.
+fn parse_json(s: &str) -> Option<Value> {
+    match serde_json::from_str::<Value>(s) {
+        Ok(v) => Some(v),
+        Err(_) => {
+            if !s.contains("\\u") {
+                return None;
+            }
+            let fixed = fix_lone_surrogates(s)?;
+            serde_json::from_str::<Value>(&fixed).ok()
+        }
+    }
+}
+
+/// JS `Date.parse(v || '')`, `NaN` for anything that is not a parseable string.
+fn date_parse(v: &Value) -> f64 {
+    v.as_str().and_then(parse_iso_ms).map(|ms| ms as f64).unwrap_or(f64::NAN)
+}
+
+/// `new Date(ms).toISOString()`; an invalid date (which throws in JS) falls back to `fallback`.
+fn iso_from_f64(ms: f64, fallback: &str) -> String {
+    if ms.is_finite() && ms.abs() <= 8.64e15 {
+        iso_from_ms(ms.trunc() as i64)
+    } else {
+        fallback.to_string()
+    }
+}
+
+/// `arr.slice(0, n)` end index for a JS number argument.
+fn slice_end(len: usize, n: f64) -> usize {
+    if n.is_nan() {
+        return 0;
+    }
+    let n = n.trunc();
+    if n < 0.0 {
+        let from_end = len as f64 + n;
+        if from_end <= 0.0 {
+            0
+        } else {
+            from_end as usize
+        }
+    } else if n >= len as f64 {
+        len
+    } else {
+        n as usize
+    }
+}
+
+/// Last `n` items (`arr.slice(-n)`; `slice(-0)` keeps everything, as in JS).
+fn tail_slice<T>(items: &[T], n: usize) -> &[T] {
+    if n == 0 || n >= items.len() {
+        items
+    } else {
+        &items[items.len() - n..]
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Clock {
+    ms: f64,
+}
+
+impl Clock {
+    fn real() -> Clock {
+        Clock { ms: now_ms() as f64 }
+    }
+    fn from_options(options: &Value) -> Clock {
+        match options.opt_n("nowMs") {
+            Some(ms) => Clock { ms },
+            None => Clock::real(),
+        }
+    }
+    fn iso(&self) -> String {
+        iso_from_ms(self.ms as i64)
+    }
+}
+
+fn mtime_ms_of(meta: &fs::Metadata) -> f64 {
+    match meta.modified() {
+        Ok(t) => match t.duration_since(UNIX_EPOCH) {
+            Ok(d) => d.as_secs() as f64 * 1000.0 + d.subsec_nanos() as f64 / 1e6,
+            Err(e) => {
+                let d = e.duration();
+                -(d.as_secs() as f64 * 1000.0 + d.subsec_nanos() as f64 / 1e6)
+            }
+        },
+        Err(_) => 0.0,
+    }
+}
+
+// ───────────────────────────────────── caches ─────────────────────────────────────
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn is_racy(mtime: Option<SystemTime>) -> bool {
+    match mtime {
+        None => true,
+        Some(m) => match SystemTime::now().duration_since(m) {
+            Ok(age) => age < RACY_WINDOW,
+            Err(_) => true,
+        },
+    }
+}
+
+const KIND_CLAUDE_TAIL: u8 = 1;
+const KIND_AGY: u8 = 2;
+const KIND_CODEX: u8 = 3;
+const KIND_CLAUDE_META: u8 = 4;
+
+#[derive(Clone)]
+enum Parsed {
+    ClaudeTail(Arc<ClaudeTail>),
+    Agy(Option<Arc<AgyParsed>>),
+    Codex(Option<Arc<CodexParsed>>),
+    ClaudeMeta(Option<Arc<ClaudeMeta>>),
+}
+
+struct FileSlot {
+    mtime: Option<SystemTime>,
+    len: u64,
+    racy: bool,
+    last_used: Instant,
+    parses: u64,
+    value: Parsed,
+}
+
+type FileCache = Mutex<HashMap<(PathBuf, u8), FileSlot>>;
+
+fn file_cache() -> &'static FileCache {
+    static C: OnceLock<FileCache> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Returns the parse of `path`, reusing the cached one while the file's (mtime, size) are
+/// unchanged. `None` when the path is not a readable regular file (the entry is evicted).
+fn cached_parse(
+    path: &Path,
+    kind: u8,
+    meta: Option<fs::Metadata>,
+    parse: impl FnOnce() -> Parsed,
+) -> Option<Parsed> {
+    let key = (path.to_path_buf(), kind);
+    let meta = match meta.or_else(|| fs::metadata(path).ok()) {
+        Some(m) if m.is_file() => m,
+        _ => {
+            lock(file_cache()).remove(&key);
+            return None;
+        }
+    };
+    // The signature is taken before reading, so a write that lands during the read leaves the
+    // entry looking older than the file and forces a re-parse on the next call.
+    let mtime = meta.modified().ok();
+    let len = meta.len();
+    let racy = is_racy(mtime);
+    let mut parses = 0;
+    {
+        let mut cache = lock(file_cache());
+        if let Some(slot) = cache.get_mut(&key) {
+            if !slot.racy && !racy && slot.mtime == mtime && slot.len == len {
+                slot.last_used = Instant::now();
+                return Some(slot.value.clone());
+            }
+            parses = slot.parses;
+        }
+    }
+    let value = parse();
+    lock(file_cache()).insert(
+        key,
+        FileSlot {
+            mtime,
+            len,
+            racy,
+            last_used: Instant::now(),
+            parses: parses + 1,
+            value: value.clone(),
+        },
+    );
+    Some(value)
+}
+
+struct DirSlot {
+    mtime: Option<SystemTime>,
+    racy: bool,
+    last_used: Instant,
+    reads: u64,
+    dirs: Arc<Vec<String>>,
+    files: Arc<Vec<String>>,
+}
+
+type DirCache = Mutex<HashMap<(PathBuf, &'static str), DirSlot>>;
+
+fn dir_cache() -> &'static DirCache {
+    static C: OnceLock<DirCache> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+type DirListing = (Arc<Vec<String>>, Arc<Vec<String>>);
+
+/// Sub-directory names and regular-file names ending in `suffix`, both in `readdir` order
+/// (symlinks are neither, as with `Dirent.isDirectory()` / `isFile()`). The listing is reused
+/// while the directory's mtime is unchanged. `None` when the directory cannot be read.
+fn list_dir(dir: &str, suffix: &'static str) -> Option<DirListing> {
+    let key = (PathBuf::from(dir), suffix);
+    let meta = match fs::metadata(dir) {
+        Ok(m) if m.is_dir() => m,
+        _ => {
+            lock(dir_cache()).remove(&key);
+            return None;
+        }
+    };
+    let mtime = meta.modified().ok();
+    let racy = is_racy(mtime);
+    let mut reads = 0;
+    {
+        let mut cache = lock(dir_cache());
+        if let Some(slot) = cache.get_mut(&key) {
+            if !slot.racy && !racy && slot.mtime == mtime {
+                slot.last_used = Instant::now();
+                return Some((slot.dirs.clone(), slot.files.clone()));
+            }
+            reads = slot.reads;
+        }
+    }
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => {
+            lock(dir_cache()).remove(&key);
+            return None;
+        }
+    };
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else { continue };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if file_type.is_dir() {
+            dirs.push(name.to_string());
+        } else if file_type.is_file() && name.ends_with(suffix) {
+            files.push(name.to_string());
+        }
+    }
+    let listing = (Arc::new(dirs), Arc::new(files));
+    lock(dir_cache()).insert(
+        key,
+        DirSlot {
+            mtime,
+            racy,
+            last_used: Instant::now(),
+            reads: reads + 1,
+            dirs: listing.0.clone(),
+            files: listing.1.clone(),
+        },
+    );
+    Some(listing)
+}
+
+/// Drops cache entries whose file or directory is gone, and entries nobody asked for lately.
+/// Runs at most every `PRUNE_INTERVAL` unless forced.
+fn prune_caches(force: bool) {
+    static LAST: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+    {
+        let mut last = lock(LAST.get_or_init(|| Mutex::new(None)));
+        if !force && matches!(*last, Some(t) if t.elapsed() < PRUNE_INTERVAL) {
+            return;
+        }
+        *last = Some(Instant::now());
+    }
+    let stale_files: Vec<(PathBuf, u8)> = {
+        let cache = lock(file_cache());
+        cache
+            .iter()
+            .filter(|(key, slot)| {
+                slot.last_used.elapsed() > CACHE_IDLE_TTL
+                    || !fs::metadata(&key.0).map(|m| m.is_file()).unwrap_or(false)
+            })
+            .map(|(key, _)| key.clone())
+            .collect()
+    };
+    if !stale_files.is_empty() {
+        let mut cache = lock(file_cache());
+        for key in stale_files {
+            cache.remove(&key);
+        }
+    }
+    let stale_dirs: Vec<(PathBuf, &'static str)> = {
+        let cache = lock(dir_cache());
+        cache
+            .iter()
+            .filter(|(key, slot)| {
+                slot.last_used.elapsed() > CACHE_IDLE_TTL
+                    || !fs::metadata(&key.0).map(|m| m.is_dir()).unwrap_or(false)
+            })
+            .map(|(key, _)| key.clone())
+            .collect()
+    };
+    if !stale_dirs.is_empty() {
+        let mut cache = lock(dir_cache());
+        for key in stale_dirs {
+            cache.remove(&key);
+        }
+    }
+}
+
+// ───────────────────────────────────── bounded reads ─────────────────────────────────────
+
+/// Last `max` bytes of a regular file, decoded lossily. Empty on any error.
+fn read_tail_text(path: &Path, max: u64) -> String {
+    let Ok(mut file) = fs::File::open(path) else { return String::new() };
+    let Ok(meta) = file.metadata() else { return String::new() };
+    if !meta.is_file() || meta.len() == 0 {
+        return String::new();
+    }
+    let size = meta.len().min(max);
+    if file.seek(SeekFrom::Start(meta.len() - size)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::with_capacity(size as usize);
+    if file.take(size).read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// First `max` bytes of a regular file, decoded lossily. Empty on any error.
+fn read_head_text(path: &Path, max: u64) -> String {
+    let Ok(file) = fs::File::open(path) else { return String::new() };
+    let Ok(meta) = file.metadata() else { return String::new() };
+    if !meta.is_file() || meta.len() == 0 {
+        return String::new();
+    }
+    let size = meta.len().min(max);
+    let mut buf = Vec::with_capacity(size as usize);
+    if file.take(size).read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+// ───────────────────────────────────── shared pieces ─────────────────────────────────────
+
+pub fn is_ephemeral_temp_path(cwd: &str) -> bool {
+    if cwd.is_empty() {
+        return false;
+    }
+    let lower = cwd.to_ascii_lowercase();
+    lower.starts_with("/var/folders/")
+        || lower.starts_with("/private/var/folders/")
+        || lower.starts_with("/tmp/")
+        || lower.starts_with("/private/tmp/")
+        || lower.contains("/scratch-workspaces/")
+}
+
+fn clean_short_title(raw: &str, fallback: &str, max_len: usize) -> String {
+    let s = re_tag().replace_all(raw, " ");
+    let s = re_quotes().replace_all(&s, "");
+    let s = re_ws_run().replace_all(&s, " ");
+    let s = js_trim(&s);
+    if s.is_empty() {
+        return fallback.to_string();
+    }
+    if u16_len(s) > max_len {
+        format!("{}…", u16_prefix(s, max_len.saturating_sub(1)))
+    } else {
+        s.to_string()
+    }
+}
+
+fn map_step_status(raw: &str) -> &'static str {
+    match raw.to_lowercase().as_str() {
+        "done" | "completed" | "skipped" => "done",
+        "in_progress" | "running" | "active" => "running",
+        "failed" | "blocked" | "needs_input" => "blocked",
+        _ => "pending",
+    }
+}
+
+fn map_step_status_value(v: &Value) -> &'static str {
+    if truthy(v) {
+        map_step_status(&js_str(v))
+    } else {
+        "pending"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Step {
+    title: String,
+    status: &'static str,
+}
+
+fn steps_value(steps: &[Step]) -> Value {
+    Value::Array(steps.iter().map(|s| json!({ "title": s.title, "status": s.status })).collect())
+}
+
+/// `list.map(it => ({ title: clean(it?.[a] || it?.[b]), status: map(it?.status) }))`.
+fn steps_from_items(items: &[Value], primary: &str, secondary: &str) -> Vec<Step> {
+    items
+        .iter()
+        .map(|it| Step {
+            title: clean_short_title(
+                &first_truthy_str(&[it.at(primary), it.at(secondary)]),
+                "执行步骤",
+                42,
+            ),
+            status: map_step_status_value(it.at("status")),
+        })
+        .filter(|s| !s.title.is_empty())
+        .collect()
+}
+
+/// A chat message lifted from a transcript. `timestamp == None` means the entry had none and
+/// "now" is filled in when the message is handed out (as the JS does on every parse).
+#[derive(Clone, Debug)]
+struct Msg {
+    external_id: String,
+    role: &'static str,
+    kind: Option<&'static str>,
+    content: String,
+    timestamp: Option<Value>,
+}
+
+impl Msg {
+    fn timestamp_value(&self, clock: &Clock) -> Value {
+        self.timestamp.clone().unwrap_or_else(|| Value::String(clock.iso()))
+    }
+    fn to_value(&self, clock: &Clock) -> Value {
+        let mut m = Map::new();
+        m.insert("externalId".into(), Value::String(self.external_id.clone()));
+        m.insert("role".into(), Value::String(self.role.to_string()));
+        if let Some(kind) = self.kind {
+            m.insert("kind".into(), Value::String(kind.to_string()));
+        }
+        m.insert("content".into(), Value::String(self.content.clone()));
+        m.insert("timestamp".into(), self.timestamp_value(clock));
+        Value::Object(m)
+    }
+}
+
+fn msgs_value(msgs: &[Msg], clock: &Clock) -> Value {
+    Value::Array(msgs.iter().map(|m| m.to_value(clock)).collect())
+}
+
+fn truthy_clone(v: &Value) -> Option<Value> {
+    if truthy(v) {
+        Some(v.clone())
+    } else {
+        None
+    }
+}
+
+/// Text of the `{type:'text', text:string}` blocks, each trimmed, empties dropped.
+fn text_blocks(content: &Value, sep: &str) -> String {
+    content
+        .as_array()
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter(|b| b.at("type").as_str() == Some("text"))
+                .filter_map(|b| b.at("text").as_str())
+                .map(js_trim)
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+                .join(sep)
+        })
+        .unwrap_or_default()
+}
+
+// ───────────────────────────────────── Claude transcripts ─────────────────────────────────────
+
+#[derive(Default)]
+struct PlanInfo {
+    steps: Vec<Step>,
+    model: Option<String>,
+    last_user_prompt: String,
+}
+
+#[derive(Default)]
+struct ClaudeTail {
+    /// Every conclusion message found in the tail (callers take the last N).
+    conclusions: Vec<Msg>,
+    plan: PlanInfo,
+}
+
+fn parse_claude_tail(raw: &str) -> ClaudeTail {
+    let mut items: Vec<Msg> = Vec::new();
+    let mut assistant_idx: HashMap<String, usize> = HashMap::new();
+
+    let mut steps: Vec<Step> = Vec::new();
+    let mut model: Option<String> = None;
+    let mut last_user_prompt = String::new();
+    let mut task_map: Vec<(String, Step)> = Vec::new();
+
+    for (idx, line) in raw.split('\n').enumerate() {
+        let trimmed = js_trim(line);
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(entry) = parse_json(trimmed) else { continue };
+        let msg = entry.at("message");
+        if !msg.is_object() {
+            continue;
+        }
+        let role = msg.at("role");
+
+        // ── conclusion messages ──
+        if truthy(role) {
+            let ts = truthy_clone(entry.at("timestamp"));
+            let uuid_or_idx = || {
+                let uuid = entry.at("uuid");
+                if truthy(uuid) {
+                    js_str(uuid)
+                } else {
+                    idx.to_string()
+                }
+            };
+            if role.as_str() == Some("user") {
+                let content = msg.at("content");
+                let text = match content {
+                    Value::String(s) => js_trim(s).to_string(),
+                    Value::Array(_) => text_blocks(content, "\n"),
+                    _ => String::new(),
+                };
+                if !text.is_empty() && !re_claude_noise().is_match(&text) {
+                    items.push(Msg {
+                        external_id: format!("claude-u:{}", uuid_or_idx()),
+                        role: "user",
+                        kind: None,
+                        content: u16_prefix(&text, 800).to_string(),
+                        timestamp: ts,
+                    });
+                }
+            } else if role.as_str() == Some("assistant") {
+                let content = msg.at("content");
+                let has_tool_use = content
+                    .as_array()
+                    .map(|blocks| blocks.iter().any(|b| b.at("type").as_str() == Some("tool_use")))
+                    .unwrap_or(false);
+                if !has_tool_use {
+                    let text = text_blocks(content, "\n");
+                    if !text.is_empty() {
+                        let id = msg.at("id");
+                        let key = if truthy(id) { js_str(id) } else { uuid_or_idx() };
+                        let ext_id = format!("claude-a:{key}");
+                        match assistant_idx.get(&ext_id) {
+                            None => {
+                                assistant_idx.insert(ext_id.clone(), items.len());
+                                items.push(Msg {
+                                    external_id: ext_id,
+                                    role: "master",
+                                    kind: Some("brief"),
+                                    content: u16_prefix(&text, 1200).to_string(),
+                                    timestamp: ts,
+                                });
+                            }
+                            Some(&at) => {
+                                let existing = &mut items[at];
+                                if u16_len(&text) >= u16_len(&existing.content) {
+                                    existing.content = u16_prefix(&text, 1200).to_string();
+                                    existing.timestamp = ts;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── plan / model / last prompt ──
+        if let Some(m) = msg.at("model").as_str().filter(|m| !m.is_empty()) {
+            model = Some(m.to_string());
+        }
+        if role.as_str() == Some("user") {
+            let content = msg.at("content");
+            let text = match content {
+                Value::String(s) => js_trim(s).to_string(),
+                Value::Array(_) => text_blocks(content, " "),
+                _ => String::new(),
+            };
+            if !text.is_empty() && !re_claude_noise().is_match(&text) {
+                last_user_prompt = text;
+            }
+            continue;
+        }
+        let Some(blocks) = msg.at("content").as_array() else { continue };
+        for b in blocks {
+            if b.at("type").as_str() != Some("tool_use") {
+                continue;
+            }
+            let name = first_truthy_str(&[b.at("name")]);
+            let input = b.at("input");
+            match name.as_str() {
+                "mcp__ccd_turn__update_plan" if !input.arr("items").is_empty() => {
+                    steps = steps_from_items(input.arr("items"), "content", "title");
+                }
+                "TodoWrite" if !input.arr("todos").is_empty() => {
+                    steps = steps_from_items(input.arr("todos"), "content", "title");
+                }
+                "TaskCreate" if input.t("subject") || input.t("description") => {
+                    let id = b.at("id");
+                    let key = if truthy(id) { js_str(id) } else { (task_map.len() + 1).to_string() };
+                    let step = Step {
+                        title: clean_short_title(
+                            &first_truthy_str(&[input.at("subject"), input.at("description")]),
+                            "执行步骤",
+                            42,
+                        ),
+                        status: "pending",
+                    };
+                    match task_map.iter_mut().find(|(k, _)| *k == key) {
+                        Some(slot) => slot.1 = step,
+                        None => task_map.push((key, step)),
+                    }
+                }
+                "TaskUpdate" if input.t("taskId") => {
+                    let key = js_str(input.at("taskId"));
+                    if let Some((_, existing)) = task_map.iter_mut().find(|(k, _)| *k == key) {
+                        if input.t("status") {
+                            existing.status = map_step_status(&js_str(input.at("status")));
+                        }
+                        if input.t("subject") {
+                            existing.title =
+                                clean_short_title(&js_str(input.at("subject")), &existing.title, 42);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if steps.is_empty() && !task_map.is_empty() {
+        let all: Vec<Step> = task_map.into_iter().map(|(_, s)| s).collect();
+        steps = tail_slice(&all, 12).to_vec();
+    }
+    steps.truncate(12);
+    ClaudeTail { conclusions: items, plan: PlanInfo { steps, model, last_user_prompt } }
+}
+
+fn claude_tail(jsonl_path: &str) -> Arc<ClaudeTail> {
+    if jsonl_path.is_empty() {
+        return Arc::new(ClaudeTail::default());
+    }
+    let path = Path::new(jsonl_path);
+    let parsed = cached_parse(path, KIND_CLAUDE_TAIL, None, || {
+        Parsed::ClaudeTail(Arc::new(parse_claude_tail(&read_tail_text(path, MAX_TAIL_BYTES))))
+    });
+    match parsed {
+        Some(Parsed::ClaudeTail(tail)) => tail,
+        _ => Arc::new(ClaudeTail::default()),
+    }
+}
+
+fn conclusion_messages(jsonl_path: &str, max_messages: usize) -> Vec<Msg> {
+    let tail = claude_tail(jsonl_path);
+    tail_slice(&tail.conclusions, max_messages).to_vec()
+}
+
+/// Conclusion-only chat messages (user prompts and tool-free assistant turns) from the tail of
+/// a Claude transcript. JS default for `max_messages` is 16.
+pub fn extract_conclusion_messages_from_claude_jsonl(jsonl_path: &str, max_messages: usize) -> Value {
+    msgs_value(&conclusion_messages(jsonl_path, max_messages), &Clock::real())
+}
+
+/// `{ steps, model, lastUserPrompt }` from the tail of a Claude transcript.
+pub fn extract_plan_from_claude_jsonl(jsonl_path: &str) -> Value {
+    let tail = claude_tail(jsonl_path);
+    json!({
+        "steps": steps_value(&tail.plan.steps),
+        "model": tail.plan.model,
+        "lastUserPrompt": tail.plan.last_user_prompt,
+    })
+}
+
+// ───────────────────────────────────── sessions ─────────────────────────────────────
+
+#[derive(Clone, Debug, Default)]
+struct Session {
+    provider: &'static str,
+    session_id: String,
+    raw_conversation_id: Option<String>,
+    cwd: Option<String>,
+    name: Option<String>,
+    kind: Option<String>,
+    title: Option<String>,
+    model: Option<String>,
+    status: String,
+    alive: bool,
+    updated_at_ms: f64,
+    updated_at: String,
+    jsonl_path: Option<String>,
+    steps: Vec<Step>,
+    messages: Vec<Msg>,
+}
+
+fn put_opt(m: &mut Map<String, Value>, key: &str, v: &Option<String>) {
+    if let Some(v) = v {
+        m.insert(key.to_string(), Value::String(v.clone()));
+    }
+}
+
+impl Session {
+    fn is_busy(&self) -> bool {
+        self.status == "busy" || self.status == "running"
+    }
+
+    /// `{ provider, sessionId, cwd, name, status, alive, updatedAt }` (undefined keys omitted).
+    fn public_value(&self) -> Value {
+        let mut m = Map::new();
+        m.insert("provider".into(), self.provider.into());
+        m.insert("sessionId".into(), self.session_id.clone().into());
+        put_opt(&mut m, "cwd", &self.cwd);
+        put_opt(&mut m, "name", &self.name);
+        m.insert("status".into(), self.status.clone().into());
+        m.insert("alive".into(), self.alive.into());
+        m.insert("updatedAt".into(), self.updated_at.clone().into());
+        Value::Object(m)
+    }
+
+    /// Shape returned by `listActiveClaudeSessions`.
+    fn claude_list_value(&self) -> Value {
+        let mut m = Map::new();
+        m.insert("provider".into(), self.provider.into());
+        m.insert("sessionId".into(), self.session_id.clone().into());
+        put_opt(&mut m, "cwd", &self.cwd);
+        put_opt(&mut m, "name", &self.name);
+        put_opt(&mut m, "kind", &self.kind);
+        m.insert("status".into(), self.status.clone().into());
+        m.insert("alive".into(), self.alive.into());
+        m.insert("updatedAt".into(), self.updated_at.clone().into());
+        m.insert(
+            "jsonlPath".into(),
+            self.jsonl_path.clone().map(Value::String).unwrap_or(Value::Null),
+        );
+        Value::Object(m)
+    }
+
+    /// Shape returned by `listActiveAntigravitySessions` / `parseCodexRollout`.
+    fn transcript_list_value(&self, clock: &Clock) -> Value {
+        let mut m = Map::new();
+        m.insert("provider".into(), self.provider.into());
+        m.insert("sessionId".into(), self.session_id.clone().into());
+        put_opt(&mut m, "rawConversationId", &self.raw_conversation_id);
+        put_opt(&mut m, "cwd", &self.cwd);
+        put_opt(&mut m, "name", &self.name);
+        put_opt(&mut m, "title", &self.title);
+        put_opt(&mut m, "model", &self.model);
+        m.insert("status".into(), self.status.clone().into());
+        m.insert("alive".into(), self.alive.into());
+        m.insert("updatedAtMs".into(), crate::util::num(self.updated_at_ms));
+        m.insert("updatedAt".into(), self.updated_at.clone().into());
+        m.insert(
+            "jsonlPath".into(),
+            self.jsonl_path.clone().map(Value::String).unwrap_or(Value::Null),
+        );
+        m.insert("steps".into(), steps_value(&self.steps));
+        m.insert("messages".into(), msgs_value(&self.messages, clock));
+        Value::Object(m)
+    }
+}
+
+fn home_base(options: &Value) -> String {
+    match options.opt_s("homeDir") {
+        Some(h) => h.to_string(),
+        None => crate::util::home_dir().to_string_lossy().into_owned(),
+    }
+}
+
+/// A directory option with a JS default parameter: absent → default, a non-empty string →
+/// that path, anything else (null, "", wrong type) → `None` ("no such directory").
+fn dir_option(options: &Value, key: &str, default_parts: &[&str]) -> Option<String> {
+    match options.get(key) {
+        None => {
+            let mut p = home_base(options);
+            for part in default_parts {
+                p = node_join(&p, part);
+            }
+            Some(p)
+        }
+        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        Some(_) => None,
+    }
+}
+
+// ───────────────────────────────────── Claude sessions ─────────────────────────────────────
+
+struct ClaudeMeta {
+    session_id: String,
+    cwd: Option<String>,
+    name: Option<String>,
+    kind: Option<String>,
+    status: Option<String>,
+    updated_at_ms: f64,
+    pid: Value,
+}
+
+fn parse_claude_meta(path: &Path, len: u64) -> Option<ClaudeMeta> {
+    if len > MAX_SESSION_META_BYTES {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let parsed = parse_json(&text)?;
+    let sid = parsed.at("sessionId");
+    if !truthy(sid) {
+        return None;
+    }
+    let string_of = |key: &str| parsed.at(key).as_str().map(str::to_string);
+    let updated = [parsed.at("updatedAt"), parsed.at("startedAt")]
+        .into_iter()
+        .find(|v| truthy(v))
+        .map(to_num)
+        .unwrap_or(0.0);
+    Some(ClaudeMeta {
+        session_id: js_str(sid),
+        cwd: string_of("cwd"),
+        name: string_of("name"),
+        kind: string_of("kind"),
+        status: string_of("status"),
+        updated_at_ms: updated,
+        pid: parsed.at("pid").clone(),
+    })
+}
+
+#[cfg(unix)]
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+    fn access(path: *const std::os::raw::c_char, mode: i32) -> i32;
+}
+
+/// JS `isPidAlive(pid)`: only positive integers above 1 can be alive.
+fn pid_alive(pid: &Value) -> bool {
+    if pid.is_null() {
+        return false;
+    }
+    let n = to_num(pid);
+    if !n.is_finite() || n.fract() != 0.0 || n <= 1.0 || n > i64::MAX as f64 {
+        return false;
+    }
+    crate::watcher::is_pid_alive(n as i64)
+}
+
+/// One walk of `projects_dir` in the JS order (depth-first, last pushed directory first) that
+/// records, for each wanted session id, the first `<id>.jsonl` it meets.
+fn find_jsonl_for_sessions(projects_dir: &str, session_ids: &[String]) -> HashMap<String, String> {
+    let mut found: HashMap<String, String> = HashMap::new();
+    let mut wanted: HashMap<String, &String> = session_ids
+        .iter()
+        .filter(|sid| !sid.is_empty())
+        .map(|sid| (format!("{sid}.jsonl"), sid))
+        .collect();
+    if wanted.is_empty() {
+        return found;
+    }
+    let mut stack = vec![projects_dir.to_string()];
+    while let Some(dir) = stack.pop() {
+        let Some((dirs, files)) = list_dir(&dir, ".jsonl") else { continue };
+        for name in files.iter() {
+            if let Some(sid) = wanted.remove(name) {
+                found.insert(sid.clone(), node_join(&dir, name));
+                if wanted.is_empty() {
+                    return found;
+                }
+            }
+        }
+        for name in dirs.iter() {
+            stack.push(node_join(&dir, name));
+        }
+    }
+    found
+}
+
+fn list_claude(options: &Value, clock: &Clock, resolve_jsonl: bool) -> Vec<Session> {
+    let Some(sessions_dir) = dir_option(options, "sessionsDir", &[".claude", "sessions"]) else {
+        return Vec::new();
+    };
+    let projects_dir = dir_option(options, "projectsDir", &[".claude", "projects"]);
+    let max_sessions = options.get("maxSessions").map(to_num).unwrap_or(12.0);
+    let include_ephemeral = options.t("includeEphemeral");
+
+    let Some((_, files)) = list_dir(&sessions_dir, ".json") else { return Vec::new() };
+
+    struct Rec {
+        meta: Arc<ClaudeMeta>,
+        status: String,
+        alive: bool,
+    }
+    let mut by_id: Vec<Rec> = Vec::new();
+    for name in files.iter() {
+        let full = node_join(&sessions_dir, name);
+        let path = Path::new(&full);
+        let Ok(file_meta) = fs::metadata(path) else { continue };
+        let len = file_meta.len();
+        let parsed = cached_parse(path, KIND_CLAUDE_META, Some(file_meta), || {
+            Parsed::ClaudeMeta(parse_claude_meta(path, len).map(Arc::new))
+        });
+        let Some(Parsed::ClaudeMeta(Some(meta))) = parsed else { continue };
+        if !include_ephemeral && is_ephemeral_temp_path(meta.cwd.as_deref().unwrap_or("")) {
+            continue;
+        }
+        let alive = pid_alive(&meta.pid);
+        if !alive && clock.ms - meta.updated_at_ms > 24.0 * 3_600_000.0 {
+            continue;
+        }
+        let status = match &meta.status {
+            Some(s) => s.clone(),
+            None => if alive { "running" } else { "idle" }.to_string(),
+        };
+        let rec = Rec { meta, status, alive };
+        match by_id.iter_mut().find(|r| r.meta.session_id == rec.meta.session_id) {
+            None => by_id.push(rec),
+            Some(prev) => {
+                if (rec.alive && !prev.alive) || rec.meta.updated_at_ms > prev.meta.updated_at_ms {
+                    *prev = rec;
+                }
+            }
+        }
+    }
+
+    // `b.updatedAtMs - a.updatedAtMs` with NaN compares as "equal" in JS; a NaN is ordered
+    // last here so the comparator stays a total order.
+    let sort_key = |r: &Rec| if r.meta.updated_at_ms.is_nan() { f64::NEG_INFINITY } else { r.meta.updated_at_ms };
+    by_id.sort_by(|a, b| {
+        let a_busy = a.status == "busy" || a.status == "running";
+        let b_busy = b.status == "busy" || b.status == "running";
+        b.alive
+            .cmp(&a.alive)
+            .then(b_busy.cmp(&a_busy))
+            .then(sort_key(b).total_cmp(&sort_key(a)))
+    });
+    by_id.truncate(slice_end(by_id.len(), max_sessions));
+
+    let mut jsonl: HashMap<String, String> = HashMap::new();
+    if resolve_jsonl {
+        if let Some(projects_dir) = &projects_dir {
+            let ids: Vec<String> = by_id.iter().map(|r| r.meta.session_id.clone()).collect();
+            jsonl = find_jsonl_for_sessions(projects_dir, &ids);
+        }
+    }
+
+    let now_iso = clock.iso();
+    by_id
+        .into_iter()
+        .map(|r| {
+            let ms = r.meta.updated_at_ms;
+            let updated_at = if ms != 0.0 && !ms.is_nan() {
+                iso_from_f64(ms, &now_iso)
+            } else {
+                now_iso.clone()
+            };
+            Session {
+                provider: "claude",
+                session_id: r.meta.session_id.clone(),
+                cwd: r.meta.cwd.clone(),
+                name: r.meta.name.clone(),
+                kind: r.meta.kind.clone(),
+                status: r.status,
+                alive: r.alive,
+                updated_at_ms: ms,
+                updated_at,
+                jsonl_path: jsonl.remove(&r.meta.session_id),
+                ..Session::default()
+            }
+        })
+        .collect()
+}
+
+/// Live (or recently updated) Claude sessions from `~/.claude/sessions/*.json`.
+/// Options: `sessionsDir`, `projectsDir`, `maxSessions` (12), `includeEphemeral` (false).
+pub fn list_active_claude_sessions(options: &Value) -> Value {
+    let clock = Clock::from_options(options);
+    Value::Array(list_claude(options, &clock, true).iter().map(Session::claude_list_value).collect())
+}
+
+/// First entry of `list_active_claude_sessions`, or `null`.
+pub fn find_active_claude_session(options: &Value) -> Value {
+    let clock = Clock::from_options(options);
+    list_claude(options, &clock, true)
+        .first()
+        .map(Session::claude_list_value)
+        .unwrap_or(Value::Null)
+}
+
+// ───────────────────────────────────── Antigravity ─────────────────────────────────────
+
+fn extract_user_request_text(content: &Value) -> String {
+    let raw = first_truthy_str(&[content]);
+    let inner = match re_user_request().captures(&raw) {
+        Some(caps) => caps.get(1).map(|m| m.as_str()).unwrap_or(""),
+        None => raw.as_str(),
+    };
+    js_trim(inner).to_string()
+}
+
+struct AgyParsed {
+    model: String,
+    steps: Vec<Step>,
+    has_running_step: bool,
+    focus: String,
+    last_user_prompt: String,
+    last_step_is_user_input: bool,
+    last_had_tool_calls: bool,
+    messages: Vec<Msg>,
+}
+
+fn step_index_or(entry: &Value, key: &str, fallback: usize) -> String {
+    match entry.get(key) {
+        Some(v) if !v.is_null() => js_str(v),
+        _ => fallback.to_string(),
+    }
+}
+
+fn parse_agy_file(path: &Path) -> Option<AgyParsed> {
+    let head = read_head_text(path, MAX_HEAD_BYTES);
+    let first_line = js_trim(head.split('\n').next().unwrap_or(""));
+    if first_line.is_empty() {
+        return None;
+    }
+    let first = parse_json(first_line)?;
+    // Only promote top-level user conversations (skip subagent/internal transcripts)
+    if first.at("type").as_str() != Some("USER_INPUT")
+        || first.at("source").as_str() != Some("USER_EXPLICIT")
+    {
+        return None;
+    }
+    let raw = read_tail_text(path, MAX_TAIL_BYTES);
+    if raw.is_empty() {
+        return None;
+    }
+
+    let mut model = "gemini-4-neon-high".to_string();
+    let mut steps: Vec<Step> = Vec::new();
+    let mut focus = String::new();
+    let mut last_user_prompt = extract_user_request_text(first.at("content"));
+    let mut last_step_is_user_input = false;
+    let mut last_had_tool_calls = false;
+    let mut messages: Vec<Msg> = Vec::new();
+
+    for line in raw.split('\n') {
+        let trimmed = js_trim(line);
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(entry) = parse_json(trimmed) else { continue };
+        if !entry.is_object() {
+            continue;
+        }
+        let ts = truthy_clone(entry.at("created_at"));
+        let entry_type = entry.at("type");
+        if truthy(entry_type) {
+            last_step_is_user_input = entry_type.as_str() == Some("USER_INPUT");
+        }
+
+        if entry_type.as_str() == Some("USER_INPUT")
+            && entry.at("source").as_str() == Some("USER_EXPLICIT")
+        {
+            let text = extract_user_request_text(entry.at("content"));
+            if !text.is_empty() {
+                messages.push(Msg {
+                    external_id: format!("agy-u:{}", step_index_or(&entry, "step_index", messages.len())),
+                    role: "user",
+                    kind: None,
+                    content: u16_prefix(&text, 800).to_string(),
+                    timestamp: ts,
+                });
+                last_user_prompt = text;
+            }
+            last_had_tool_calls = false;
+            continue;
+        }
+
+        if entry_type.as_str() == Some("PLANNER_RESPONSE") {
+            if let Some(m) = entry.at("model").as_str().filter(|m| !m.is_empty()) {
+                model = m.to_string();
+            }
+            let tool_calls = entry.arr("tool_calls");
+            last_had_tool_calls = !tool_calls.is_empty();
+            for tc in tool_calls {
+                let name = tc.at("name").as_str();
+                let args = tc.at("args");
+                if name == Some("update_steps") && args.t("steps") {
+                    let raw_steps = args.at("steps");
+                    let parsed_steps = match raw_steps {
+                        Value::String(s) => parse_json(s),
+                        other => Some(other.clone()),
+                    };
+                    if let Some(list) = parsed_steps.as_ref().and_then(Value::as_array) {
+                        if !list.is_empty() {
+                            steps = steps_from_items(list, "title", "title");
+                        }
+                    }
+                } else if name == Some("update_focus") && args.t("focus") {
+                    focus = js_trim(&js_str(args.at("focus"))).to_string();
+                }
+            }
+            if !last_had_tool_calls {
+                if let Some(content) = entry.at("content").as_str() {
+                    let content = js_trim(content);
+                    if !content.is_empty() {
+                        messages.push(Msg {
+                            external_id: format!(
+                                "agy-a:{}",
+                                step_index_or(&entry, "step_index", messages.len())
+                            ),
+                            role: "master",
+                            kind: Some("brief"),
+                            content: u16_prefix(content, 1200).to_string(),
+                            timestamp: ts,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let has_running_step = steps.iter().any(|s| s.status == "running");
+    steps.truncate(12);
+    let messages = tail_slice(&messages, 12).to_vec();
+    Some(AgyParsed {
+        model,
+        steps,
+        has_running_step,
+        focus,
+        last_user_prompt,
+        last_step_is_user_input,
+        last_had_tool_calls,
+        messages,
+    })
+}
+
+fn agy_parsed(jsonl_path: &str, meta: Option<fs::Metadata>) -> Option<Arc<AgyParsed>> {
+    if jsonl_path.is_empty() {
+        return None;
+    }
+    let path = Path::new(jsonl_path);
+    match cached_parse(path, KIND_AGY, meta, || Parsed::Agy(parse_agy_file(path).map(Arc::new))) {
+        Some(Parsed::Agy(parsed)) => parsed,
+        _ => None,
+    }
+}
+
+fn agy_status(parsed: &AgyParsed, mtime_ms: f64, clock: &Clock) -> (&'static str, bool) {
+    let age_ms = clock.ms - mtime_ms;
+    let busy = age_ms < 90_000.0
+        && (parsed.last_had_tool_calls || parsed.last_step_is_user_input || parsed.has_running_step);
+    (if busy { "busy" } else { "idle" }, age_ms < 45.0 * 60_000.0)
+}
+
+/// `{ model, steps, focus, lastUserPrompt, status, alive, messages }` or `null`.
+/// `mtime_ms = None` means "modified just now" (the JS default argument).
+pub fn parse_antigravity_transcript(jsonl_path: &str, mtime_ms: Option<f64>) -> Value {
+    let clock = Clock::real();
+    let Some(parsed) = agy_parsed(jsonl_path, None) else { return Value::Null };
+    let (status, alive) = agy_status(&parsed, mtime_ms.unwrap_or(clock.ms), &clock);
+    json!({
+        "model": parsed.model,
+        "steps": steps_value(&parsed.steps),
+        "focus": parsed.focus,
+        "lastUserPrompt": parsed.last_user_prompt,
+        "status": status,
+        "alive": alive,
+        "messages": msgs_value(&parsed.messages, &clock),
+    })
+}
+
+fn sort_recent_first(candidates: &mut [Session]) {
+    let key = |s: &Session| if s.updated_at_ms.is_nan() { f64::NEG_INFINITY } else { s.updated_at_ms };
+    candidates.sort_by(|a, b| key(b).total_cmp(&key(a)));
+}
+
+fn list_agy(brain_dir: Option<String>, max_age_ms: f64, max_sessions: f64, clock: &Clock) -> Vec<Session> {
+    let Some(brain_dir) = brain_dir else { return Vec::new() };
+    let Some((dirs, _)) = list_dir(&brain_dir, ".jsonl") else { return Vec::new() };
+    let now_iso = clock.iso();
+    let mut candidates: Vec<Session> = Vec::new();
+    for name in dirs.iter() {
+        let log_path = node_join(
+            &node_join(&node_join(&node_join(&brain_dir, name), ".system_generated"), "logs"),
+            "transcript.jsonl",
+        );
+        let Ok(meta) = fs::metadata(&log_path) else { continue };
+        let mtime_ms = mtime_ms_of(&meta);
+        if clock.ms - mtime_ms > max_age_ms {
+            continue;
+        }
+        let Some(parsed) = agy_parsed(&log_path, Some(meta)) else { continue };
+        let (status, alive) = agy_status(&parsed, mtime_ms, clock);
+        let focus_or_prompt = if parsed.focus.is_empty() { &parsed.last_user_prompt } else { &parsed.focus };
+        let title_raw = if !parsed.focus.is_empty() {
+            parsed.focus.as_str()
+        } else {
+            let first_sentence = parsed
+                .last_user_prompt
+                .split(['。', '！', '？', '\n'])
+                .next()
+                .unwrap_or("");
+            if first_sentence.is_empty() {
+                parsed.last_user_prompt.as_str()
+            } else {
+                first_sentence
+            }
+        };
+        candidates.push(Session {
+            provider: "antigravity",
+            session_id: format!("agy-{name}"),
+            raw_conversation_id: Some(name.clone()),
+            name: Some(clean_short_title(focus_or_prompt, "Antigravity 对话", 22)),
+            title: Some(clean_short_title(title_raw, "Antigravity 当前任务", 26)),
+            model: Some(parsed.model.clone()),
+            status: status.to_string(),
+            alive,
+            updated_at_ms: mtime_ms,
+            updated_at: iso_from_f64(mtime_ms, &now_iso),
+            jsonl_path: Some(log_path),
+            steps: parsed.steps.clone(),
+            messages: parsed.messages.clone(),
+            ..Session::default()
+        });
+    }
+    sort_recent_first(&mut candidates);
+    candidates.truncate(slice_end(candidates.len(), max_sessions));
+    candidates
+}
+
+/// Recently active top-level Antigravity conversations.
+/// Options: `brainDir`, `maxAgeMs` (45 min), `maxSessions` (4).
+pub fn list_active_antigravity_sessions(options: &Value) -> Value {
+    let clock = Clock::from_options(options);
+    let sessions = list_agy(
+        dir_option(options, "brainDir", &[".gemini", "antigravity", "brain"]),
+        options.get("maxAgeMs").map(to_num).unwrap_or(45.0 * 60_000.0),
+        options.get("maxSessions").map(to_num).unwrap_or(4.0),
+        &clock,
+    );
+    Value::Array(sessions.iter().map(|s| s.transcript_list_value(&clock)).collect())
+}
+
+// ───────────────────────────────────── Codex ─────────────────────────────────────
+
+struct CodexParsed {
+    cwd: Option<String>,
+    session_id: String,
+    steps: Vec<Step>,
+    last_user_prompt: String,
+    last_is_task_complete: bool,
+    messages: Vec<Msg>,
+}
+
+fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
+    let head = read_head_text(path, 16 * 1024);
+    let first_line = js_trim(head.split('\n').next().unwrap_or(""));
+    if first_line.is_empty() {
+        return None;
+    }
+    let meta = parse_json(first_line)?;
+    let payload = meta.at("payload");
+    if meta.at("type").as_str() != Some("session_meta") || !truthy(payload) {
+        return None;
+    }
+    // Skip child subagent rollouts
+    if payload.t("parent_thread_id") {
+        return None;
+    }
+    let cwd = payload.at("cwd").as_str().map(str::to_string);
+    let session_id = [payload.at("id"), payload.at("session_id")]
+        .into_iter()
+        .find(|v| truthy(v))
+        .map(js_str)
+        .unwrap_or_else(|| node_basename(jsonl_path, Some(".jsonl")));
+
+    let raw = read_tail_text(path, MAX_TAIL_BYTES);
+    if raw.is_empty() {
+        return None;
+    }
+
+    let mut steps: Vec<Step> = Vec::new();
+    let mut last_user_prompt = String::new();
+    let mut last_is_task_complete = false;
+    let mut messages: Vec<Msg> = Vec::new();
+
+    for line in raw.split('\n') {
+        let trimmed = js_trim(line);
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(entry) = parse_json(trimmed) else { continue };
+        if !entry.is_object() {
+            continue;
+        }
+        let ts = truthy_clone(entry.at("timestamp"));
+        let p = entry.at("payload");
+        let entry_type = entry.at("type").as_str();
+        let p_type = p.at("type").as_str();
+        last_is_task_complete = entry_type == Some("event_msg") && p_type == Some("task_complete");
+
+        if entry_type != Some("response_item") {
+            continue;
+        }
+        if p_type == Some("function_call") && p.at("name").as_str() == Some("update_plan") {
+            let args = match p.at("arguments") {
+                Value::String(s) => parse_json(s),
+                other => Some(other.clone()),
+            };
+            if let Some(args) = args {
+                let list = args.arr("plan");
+                if !list.is_empty() {
+                    steps = steps_from_items(list, "step", "title");
+                }
+            }
+        } else if p_type == Some("message") {
+            let text = p
+                .at("content")
+                .as_array()
+                .map(|content| {
+                    content
+                        .iter()
+                        .filter_map(|c| c.at("text").as_str())
+                        .map(js_trim)
+                        .filter(|t| !t.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default();
+            if text.is_empty() {
+                continue;
+            }
+            let role = p.at("role").as_str();
+            if role == Some("user") && !re_codex_noise().is_match(&text) {
+                messages.push(Msg {
+                    external_id: format!("codex-u:{}", step_index_or(&entry, "ordinal", messages.len())),
+                    role: "user",
+                    kind: None,
+                    content: u16_prefix(&text, 800).to_string(),
+                    timestamp: ts,
+                });
+                last_user_prompt = text;
+            } else if role == Some("assistant") {
+                messages.push(Msg {
+                    external_id: format!("codex-a:{}", step_index_or(&entry, "ordinal", messages.len())),
+                    role: "master",
+                    kind: Some("brief"),
+                    content: u16_prefix(&text, 1200).to_string(),
+                    timestamp: ts,
+                });
+            }
+        }
+    }
+
+    steps.truncate(12);
+    let messages = tail_slice(&messages, 12).to_vec();
+    Some(CodexParsed { cwd, session_id, steps, last_user_prompt, last_is_task_complete, messages })
+}
+
+fn codex_session(
+    jsonl_path: &str,
+    meta: Option<fs::Metadata>,
+    mtime_ms: f64,
+    clock: &Clock,
+) -> Option<Session> {
+    if jsonl_path.is_empty() {
+        return None;
+    }
+    let path = Path::new(jsonl_path);
+    let parsed = match cached_parse(path, KIND_CODEX, meta, || {
+        Parsed::Codex(parse_codex_file(path, jsonl_path).map(Arc::new))
+    }) {
+        Some(Parsed::Codex(Some(parsed))) => parsed,
+        _ => return None,
+    };
+    let age_ms = clock.ms - mtime_ms;
+    let busy = age_ms < 60_000.0 && !parsed.last_is_task_complete;
+    let cwd_base = parsed.cwd.as_deref().filter(|c| !c.is_empty()).map(|c| node_basename(c, None));
+    let name = match &cwd_base {
+        Some(base) => base.clone(),
+        None => clean_short_title(&parsed.last_user_prompt, "Codex", 20),
+    };
+    let title_fallback = match &cwd_base {
+        Some(base) => format!("{base} 任务"),
+        None => "Codex 任务".to_string(),
+    };
+    Some(Session {
+        provider: "codex",
+        session_id: format!("codex-{}", parsed.session_id),
+        cwd: parsed.cwd.clone(),
+        name: Some(name),
+        title: Some(clean_short_title(&parsed.last_user_prompt, &title_fallback, 34)),
+        model: Some("gpt-5.4-codex".to_string()),
+        status: if busy { "busy" } else { "idle" }.to_string(),
+        alive: age_ms < 45.0 * 60_000.0,
+        updated_at_ms: mtime_ms,
+        updated_at: iso_from_f64(mtime_ms, &clock.iso()),
+        jsonl_path: Some(jsonl_path.to_string()),
+        steps: parsed.steps.clone(),
+        messages: parsed.messages.clone(),
+        ..Session::default()
+    })
+}
+
+/// One Codex rollout as a session object, or `null` (not a top-level rollout / unreadable).
+/// `mtime_ms = None` means "modified just now" (the JS default argument).
+pub fn parse_codex_rollout(jsonl_path: &str, mtime_ms: Option<f64>) -> Value {
+    let clock = Clock::real();
+    codex_session(jsonl_path, None, mtime_ms.unwrap_or(clock.ms), &clock)
+        .map(|s| s.transcript_list_value(&clock))
+        .unwrap_or(Value::Null)
+}
+
+fn list_codex(
+    codex_dir: Option<String>,
+    max_age_ms: f64,
+    max_sessions: f64,
+    include_ephemeral: bool,
+    clock: &Clock,
+) -> Vec<Session> {
+    let Some(codex_dir) = codex_dir else { return Vec::new() };
+    if !Path::new(&codex_dir).exists() {
+        return Vec::new();
+    }
+    let mut candidates: Vec<Session> = Vec::new();
+    let mut stack = vec![codex_dir];
+    while let Some(dir) = stack.pop() {
+        let Some((dirs, files)) = list_dir(&dir, ".jsonl") else { continue };
+        for name in files.iter() {
+            let full = node_join(&dir, name);
+            let Ok(meta) = fs::metadata(&full) else { continue };
+            let mtime_ms = mtime_ms_of(&meta);
+            if clock.ms - mtime_ms > max_age_ms {
+                continue;
+            }
+            let Some(session) = codex_session(&full, Some(meta), mtime_ms, clock) else { continue };
+            if !include_ephemeral && is_ephemeral_temp_path(session.cwd.as_deref().unwrap_or("")) {
+                continue;
+            }
+            candidates.push(session);
+        }
+        for name in dirs.iter() {
+            stack.push(node_join(&dir, name));
+        }
+    }
+    sort_recent_first(&mut candidates);
+    candidates.truncate(slice_end(candidates.len(), max_sessions));
+    candidates
+}
+
+/// Recently active top-level Codex rollouts.
+/// Options: `codexSessionsDir`, `maxAgeMs` (45 min), `maxSessions` (4), `includeEphemeral` (false).
+pub fn list_active_codex_sessions(options: &Value) -> Value {
+    let clock = Clock::from_options(options);
+    let sessions = list_codex(
+        dir_option(options, "codexSessionsDir", &[".codex", "sessions"]),
+        options.get("maxAgeMs").map(to_num).unwrap_or(45.0 * 60_000.0),
+        options.get("maxSessions").map(to_num).unwrap_or(4.0),
+        options.t("includeEphemeral"),
+        &clock,
+    );
+    Value::Array(sessions.iter().map(|s| s.transcript_list_value(&clock)).collect())
+}
+
+// ───────────────────────────────────── store sync ─────────────────────────────────────
+
+fn contains_ci(haystack: &str, needle: &str) -> bool {
+    haystack.to_ascii_lowercase().contains(needle)
+}
+
+/// `(state.agents || []).find((a) => a.id === id)`.
+fn find_agent_idx(state: &Value, id: Option<&Value>) -> Option<usize> {
+    state.arr("agents").iter().position(|a| a.is_object() && a.get("id") == id)
+}
+
+fn value_or_empty(v: &Value) -> String {
+    first_truthy_str(&[v])
+}
+
+fn match_session_to_track(state: &Value, session: &Session) -> Option<usize> {
+    let tracks = state.arr("tracks");
+    let active: Vec<usize> = (0..tracks.len())
+        .filter(|&i| tracks[i].at("status").as_str() != Some("superseded"))
+        .collect();
+    if active.is_empty() {
+        return None;
+    }
+    let owner_of = |tr: &Value| -> &Value {
+        match find_agent_idx(state, tr.get("ownerAgentId")) {
+            Some(i) => &state.arr("agents")[i],
+            None => &crate::util::NULL,
+        }
+    };
+    let sid = session.session_id.as_str();
+
+    // 1. Exact sessionId match on track or owner master
+    let by_sid = active.iter().copied().find(|&i| {
+        let tr = &tracks[i];
+        if tr.t("sessionId") && tr.at("sessionId").as_str() == Some(sid) {
+            return true;
+        }
+        let owner = owner_of(tr);
+        owner.t("sessionId") && owner.at("sessionId").as_str() == Some(sid)
+    });
+    if by_sid.is_some() {
+        return by_sid;
+    }
+
+    // 2. Match by exact cwd (prefer matching provider + most recently updated)
+    if let Some(session_cwd) = session.cwd.as_deref().filter(|c| !c.is_empty()) {
+        let s_cwd = session_cwd.trim_end_matches('/');
+        let mut best: Option<(usize, f64)> = None;
+        for &i in &active {
+            let tr = &tracks[i];
+            let owner = owner_of(tr);
+            let t_cwd_raw = first_truthy_str(&[tr.at("cwd"), owner.at("cwd")]);
+            let t_cwd = t_cwd_raw.trim_end_matches('/');
+            if t_cwd.is_empty() || t_cwd != s_cwd || tr.t("sessionId") {
+                continue;
+            }
+            let matches_provider = match session.provider {
+                "claude" => contains_ci(
+                    &format!("{} {}", value_or_empty(owner.at("name")), value_or_empty(tr.at("description"))),
+                    "claude",
+                ),
+                "codex" => {
+                    let hay = format!(
+                        "{} {} {}",
+                        value_or_empty(owner.at("name")),
+                        value_or_empty(owner.at("model")),
+                        value_or_empty(tr.at("description"))
+                    );
+                    contains_ci(&hay, "codex") || contains_ci(&hay, "gpt")
+                }
+                _ => true,
+            };
+            if !matches_provider {
+                continue;
+            }
+            let updated = date_parse(tr.at("updatedAt"));
+            let key = if updated.is_nan() { f64::NEG_INFINITY } else { updated };
+            // Stable "most recent first": a later candidate only wins when strictly newer.
+            if best.map(|(_, best_key)| key > best_key).unwrap_or(true) {
+                best = Some((i, key));
+            }
+        }
+        if let Some((i, _)) = best {
+            return Some(i);
+        }
+    }
+
+    // 3. Fallback: if only one unbound Claude track exists and this is the top Claude session, bind it cleanly
+    if session.provider == "claude" {
+        let unbound: Vec<usize> = active
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let tr = &tracks[i];
+                if tr.t("sessionId") {
+                    return false;
+                }
+                let owner = owner_of(tr);
+                contains_ci(
+                    &format!("{} {}", value_or_empty(owner.at("name")), value_or_empty(tr.at("description"))),
+                    "claude",
+                )
+            })
+            .collect();
+        if unbound.len() == 1 {
+            return Some(unbound[0]);
+        }
+    }
+
+    None
+}
+
+fn build_master_display_name(session: &Session) -> String {
+    let name = session.name.as_deref().filter(|n| !n.is_empty());
+    match session.provider {
+        "antigravity" => "Antigravity".to_string(),
+        "codex" => {
+            let suffix = name.map(|n| clean_short_title(n, "", 14)).unwrap_or_default();
+            if suffix.is_empty() {
+                "Codex".to_string()
+            } else {
+                format!("Codex · {suffix}")
+            }
+        }
+        _ => {
+            let suffix = match name {
+                Some(n) => clean_short_title(n, "", 14),
+                None => match session.cwd.as_deref().filter(|c| !c.is_empty()) {
+                    Some(cwd) => clean_short_title(&node_basename(cwd, None), "", 14),
+                    None => String::new(),
+                },
+            };
+            if suffix.is_empty() {
+                "Claude Code".to_string()
+            } else {
+                format!("Claude · {suffix}")
+            }
+        }
+    }
+}
+
+/// Makes sure a milestone and an epic exist; returns the first epic's `id`.
+fn ensure_milestone_and_epic(state: &mut Value) -> Option<Value> {
+    if !state.t("milestones") {
+        state.set("milestones", json!([]));
+    }
+    if !state.t("epics") {
+        state.set("epics", json!([]));
+    }
+    if !state.arr("milestones").first().map(truthy).unwrap_or(false) {
+        state.arr_mut("milestones").push(json!({
+            "id": "ms-auto",
+            "code": "M1",
+            "title": "自动同步主线",
+            "order": 1,
+            "status": "active",
+        }));
+    }
+    if !state.arr("epics").first().map(truthy).unwrap_or(false) {
+        let ms_id = state.arr("milestones").first().and_then(|ms| ms.get("id")).cloned();
+        let mut epic = Map::new();
+        epic.insert("id".into(), "epic-auto".into());
+        if let Some(ms_id) = ms_id {
+            epic.insert("milestoneId".into(), ms_id);
+        }
+        epic.insert("code".into(), "E1".into());
+        epic.insert("title".into(), "多端并发会话".into());
+        epic.insert("order".into(), 1.into());
+        state.arr_mut("epics").push(Value::Object(epic));
+    }
+    state.arr("epics").first().and_then(|e| e.get("id")).cloned()
+}
+
+fn sync_steps_onto_track(
+    state: &mut Value,
+    track_idx: usize,
+    owner_id: Option<Value>,
+    steps: &[Step],
+    session_busy: bool,
+    clock: &Clock,
+) -> bool {
+    if steps.is_empty() {
+        return false;
+    }
+    let track_id: Option<Value> = state.arr("tracks").get(track_idx).and_then(|t| t.get("id")).cloned();
+    if !state.t("tasks") {
+        state.set("tasks", json!([]));
+    }
+    {
+        let mut existing: Vec<&Value> = state
+            .arr("tasks")
+            .iter()
+            .filter(|t| t.get("trackId") == track_id.as_ref() && t.at("status").as_str() != Some("cancelled"))
+            .collect();
+        existing.sort_by(|a, b| a.n("order").total_cmp(&b.n("order")));
+        let next_signature =
+            steps.iter().map(|s| format!("{}|{}", s.title, s.status)).collect::<Vec<_>>().join("\n");
+        let prev_signature = existing
+            .iter()
+            .map(|t| format!("{}|{}", js_tpl(t.get("title")), js_tpl(t.get("status"))))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if next_signature == prev_signature && existing.len() == steps.len() {
+            return false;
+        }
+    }
+
+    // Replace passive tasks cleanly while preserving track ID & order
+    let ts = clock.iso();
+    let id_tail = track_id.as_ref().map(js_str).unwrap_or_default();
+    let id_tail = u16_suffix(&id_tail, 8).to_string();
+    let tasks = state.arr_mut("tasks");
+    tasks.retain(|t| t.get("trackId") != track_id.as_ref());
+    for (idx, st) in steps.iter().enumerate() {
+        let progress = match st.status {
+            "done" => 100,
+            "running" => 55,
+            "blocked" => 50,
+            _ => 0,
+        };
+        let mut task = Map::new();
+        task.insert("id".into(), format!("task-auto-{}-{}", id_tail, idx + 1).into());
+        if let Some(track_id) = &track_id {
+            task.insert("trackId".into(), track_id.clone());
+        }
+        task.insert("title".into(), st.title.clone().into());
+        task.insert("detail".into(), st.title.clone().into());
+        task.insert("status".into(), st.status.into());
+        task.insert("progress".into(), progress.into());
+        if let Some(owner_id) = &owner_id {
+            task.insert("assignedAgentId".into(), owner_id.clone());
+        }
+        task.insert("order".into(), (idx + 1).into());
+        task.insert("createdAt".into(), ts.clone().into());
+        task.insert("updatedAt".into(), ts.clone().into());
+        if st.status == "running" {
+            task.insert("startedAt".into(), ts.clone().into());
+        }
+        if st.status == "done" {
+            task.insert("completedAt".into(), ts.clone().into());
+        }
+        tasks.push(Value::Object(task));
+    }
+
+    let all_done = steps.iter().all(|s| s.status == "done");
+    let has_blocked = steps.iter().any(|s| s.status == "blocked");
+    let status = if has_blocked {
+        "needs_input"
+    } else if all_done && !session_busy {
+        "done"
+    } else {
+        "running"
+    };
+    if let Some(track) = state.arr_mut("tracks").get_mut(track_idx) {
+        track.set("status", status);
+        track.set("updatedAt", ts);
+    }
+    true
+}
+
+fn alnum_prefix(s: &str, n: usize) -> String {
+    s.chars().filter(char::is_ascii_alphanumeric).take(n).collect()
+}
+
+/// Creates the master agent (if needed), the track and its first steps for a session nobody
+/// registered through MCP. Returns the new track's index.
+fn auto_upsert_passive_track(state: &mut Value, session: &Session, clock: &Clock) -> Option<usize> {
+    // Only auto-create tracks for genuinely interactive or live sessions
+    if session.provider == "claude" && !session.alive {
+        return None;
+    }
+    if session.provider == "claude"
+        && matches!(session.kind.as_deref(), Some(kind) if !kind.is_empty() && kind != "interactive")
+    {
+        return None;
+    }
+
+    for key in ["agents", "tracks", "tasks"] {
+        if !state.t(key) {
+            state.set(key, json!([]));
+        }
+    }
+
+    let ts = clock.iso();
+    let sid = session.session_id.as_str();
+    let desired_name = build_master_display_name(session);
+    let desired_model = match session.model.as_deref().filter(|m| !m.is_empty()) {
+        Some(m) => m.to_string(),
+        None => match session.provider {
+            "antigravity" => "gemini-4-neon-high",
+            "codex" => "gpt-5.4-codex",
+            _ => "claude-opus-4-6",
+        }
+        .to_string(),
+    };
+    let is_busy = session.is_busy();
+    let cwd = session.cwd.as_deref().filter(|c| !c.is_empty());
+    let short_id = alnum_prefix(sid, 10);
+
+    let existing_master = state.arr("agents").iter().position(|a| {
+        a.at("role").as_str() == Some("master") && a.t("sessionId") && a.at("sessionId").as_str() == Some(sid)
+    });
+    let master_id: Option<Value> = match existing_master {
+        Some(i) => state.arr("agents")[i].get("id").cloned(),
+        None => {
+            let (color, label) = match session.provider {
+                "antigravity" => ("#10b981", "Antigravity"),
+                "codex" => ("#3b82f6", "Codex"),
+                _ => ("#a855f7", "Claude"),
+            };
+            let id = format!("agent-auto-{}-{}", session.provider, short_id);
+            let mut master = Map::new();
+            master.insert("id".into(), id.clone().into());
+            master.insert("name".into(), desired_name.clone().into());
+            master.insert("role".into(), "master".into());
+            master.insert("title".into(), format!("{label} 自动同步主控").into());
+            master.insert("tier".into(), "architect".into());
+            master.insert("model".into(), desired_model.into());
+            master.insert("status".into(), if is_busy { "working" } else { "idle" }.into());
+            master.insert("lifecycle".into(), "active".into());
+            master.insert("sessionId".into(), sid.into());
+            master.insert("sessionKey".into(), format!("auto:{sid}").into());
+            if let Some(cwd) = cwd {
+                master.insert("cwd".into(), cwd.into());
+            }
+            master.insert("avatarColor".into(), color.into());
+            master.insert("autoSynced".into(), true.into());
+            state.arr_mut("agents").push(Value::Object(master));
+            Some(Value::String(id))
+        }
+    };
+
+    let epic_id = ensure_milestone_and_epic(state);
+    let next_code_num = state.arr("tracks").len() + 1;
+    let title_raw = [session.title.as_deref(), session.name.as_deref()]
+        .into_iter()
+        .flatten()
+        .find(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| match cwd {
+            Some(cwd) => node_basename(cwd, None),
+            None => desired_name.clone(),
+        });
+    let track_title = clean_short_title(&title_raw, &desired_name, 34);
+    let stamp = if session.updated_at.is_empty() { ts.clone() } else { session.updated_at.clone() };
+
+    let mut track = Map::new();
+    track.insert("id".into(), format!("track-auto-{short_id}").into());
+    if let Some(epic_id) = epic_id {
+        track.insert("epicId".into(), epic_id);
+    }
+    track.insert("lineageId".into(), format!("lineage-auto-{short_id}").into());
+    track.insert("version".into(), 1.into());
+    track.insert("code".into(), format!("T{next_code_num}").into());
+    track.insert("title".into(), track_title.clone().into());
+    track.insert(
+        "description".into(),
+        format!("自动发现的 {} 实时会话（无需手动调用 MCP）", session.provider).into(),
+    );
+    track.insert("status".into(), if is_busy { "running" } else { "done" }.into());
+    if let Some(master_id) = &master_id {
+        track.insert("ownerAgentId".into(), master_id.clone());
+    }
+    track.insert("sessionId".into(), sid.into());
+    track.insert("sessionKey".into(), format!("auto:{sid}").into());
+    if let Some(cwd) = cwd {
+        track.insert("cwd".into(), cwd.into());
+    }
+    track.insert("autoSynced".into(), true.into());
+    track.insert("createdAt".into(), stamp.clone().into());
+    track.insert("updatedAt".into(), stamp.into());
+    track.insert("logs".into(), json!([]));
+    state.arr_mut("tracks").push(Value::Object(track));
+    let track_idx = state.arr("tracks").len() - 1;
+
+    let fallback_steps;
+    let initial_steps: &[Step] = if session.steps.is_empty() {
+        let raw = session.name.as_deref().filter(|n| !n.is_empty()).unwrap_or(&track_title);
+        fallback_steps = vec![Step {
+            title: clean_short_title(raw, "当前会话执行中", 36),
+            status: if is_busy { "running" } else { "done" },
+        }];
+        &fallback_steps
+    } else {
+        &session.steps
+    };
+    sync_steps_onto_track(state, track_idx, master_id, initial_steps, is_busy, clock);
+
+    Some(track_idx)
+}
+
+/// Hash of the serialised state (no intermediate string).
+fn state_fingerprint(state: &Value) -> u64 {
+    use std::hash::Hasher;
+    struct HashWriter(std::collections::hash_map::DefaultHasher);
+    impl std::io::Write for HashWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.write(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut writer = HashWriter(std::collections::hash_map::DefaultHasher::new());
+    let _ = serde_json::to_writer(&mut writer, state);
+    writer.0.finish()
+}
+
+fn json_or_null(v: &Value) -> String {
+    if truthy(v) {
+        v.to_string()
+    } else {
+        "null".to_string()
+    }
+}
+
 /// `options` is the JS options object (test overrides for home/session directories etc.).
-pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Value { todo!() }
+///
+/// Keys: `sessionsDir`, `projectsDir`, `maxSessions`, `includeEphemeral` (Claude);
+/// `brainDir`, `includeAntigravity`; `codexSessionsDir`, `includeCodex`; `maxAgeMs`;
+/// `autoCreateTracks`. Extras: `nowMs`, `homeDir`.
+pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Value {
+    let clock = Clock::from_options(options);
+    let custom_claude_only = (options.t("sessionsDir") || options.t("projectsDir"))
+        && !options.t("brainDir")
+        && !options.t("codexSessionsDir");
+    let auto_create_tracks = match options.get("autoCreateTracks") {
+        Some(v) => truthy(v),
+        None => !custom_claude_only,
+    };
+
+    let claude_sessions: Vec<Session> = list_claude(options, &clock, true)
+        .into_iter()
+        .map(|mut s| {
+            let tail = match &s.jsonl_path {
+                Some(path) => claude_tail(path),
+                None => Arc::new(ClaudeTail::default()),
+            };
+            s.model = tail.plan.model.clone();
+            s.steps = tail.plan.steps.clone();
+            s.title = Some(match s.name.as_deref().filter(|n| !n.is_empty()) {
+                Some(name) => name.to_string(),
+                None => {
+                    let fallback = match s.cwd.as_deref().filter(|c| !c.is_empty()) {
+                        Some(cwd) => node_basename(cwd, None),
+                        None => "Claude 会话".to_string(),
+                    };
+                    clean_short_title(&tail.plan.last_user_prompt, &fallback, 34)
+                }
+            });
+            s
+        })
+        .collect();
+
+    let max_age_ms = if options.t("maxAgeMs") { to_num(options.at("maxAgeMs")) } else { 45.0 * 60_000.0 };
+    let truthy_dir = |key: &str, default_parts: &[&str]| -> Option<String> {
+        if options.t(key) {
+            options.at(key).as_str().map(str::to_string)
+        } else {
+            let mut p = home_base(options);
+            for part in default_parts {
+                p = node_join(&p, part);
+            }
+            Some(p)
+        }
+    };
+
+    let agy_sessions = if options.get("includeAntigravity") == Some(&Value::Bool(false)) || custom_claude_only {
+        Vec::new()
+    } else {
+        list_agy(truthy_dir("brainDir", &[".gemini", "antigravity", "brain"]), max_age_ms, 4.0, &clock)
+    };
+
+    let codex_sessions = if options.get("includeCodex") == Some(&Value::Bool(false)) || custom_claude_only {
+        Vec::new()
+    } else {
+        list_codex(
+            truthy_dir("codexSessionsDir", &[".codex", "sessions"]),
+            max_age_ms,
+            4.0,
+            options.t("includeEphemeral"),
+            &clock,
+        )
+    };
+
+    let mut sessions: Vec<Session> = agy_sessions;
+    sessions.extend(claude_sessions);
+    sessions.extend(codex_sessions);
+    prune_caches(false);
+    if sessions.is_empty() {
+        return json!({ "synced": false, "changed": false, "count": 0 });
+    }
+
+    let before = state_fingerprint(&store.state);
+    let state = &mut store.state;
+    if !state.is_object() {
+        *state = json!({});
+    }
+    let prev_sessions_json = if state.t("harnessSessions") {
+        state.at("harnessSessions").to_string()
+    } else {
+        "[]".to_string()
+    };
+    let next_sessions: Vec<Value> = sessions.iter().map(Session::public_value).collect();
+    let next_sessions_value = Value::Array(next_sessions.clone());
+
+    let mut changed = prev_sessions_json != next_sessions_value.to_string();
+    state.set("harnessSessions", next_sessions_value);
+    let primary = next_sessions
+        .iter()
+        .find(|s| s.at("provider").as_str() == Some("claude"))
+        .or_else(|| next_sessions.first())
+        .cloned()
+        .unwrap_or(Value::Null);
+    state.set("harnessSession", primary);
+    if !state.t("masterMessages") {
+        state.set("masterMessages", json!([]));
+    }
+
+    let mut existing_ext_ids: HashSet<String> = state
+        .arr("masterMessages")
+        .iter()
+        .map(|m| m.at("externalId"))
+        .filter(|v| truthy(v))
+        .map(js_str)
+        .collect();
+
+    for (session_idx, session) in sessions.iter().enumerate() {
+        let sid = session.session_id.as_str();
+        let mut matched = match_session_to_track(state, session);
+        if matched.is_none() && auto_create_tracks {
+            matched = auto_upsert_passive_track(state, session, &clock);
+            if matched.is_some() {
+                changed = true;
+            }
+        }
+
+        let public_session = session.public_value();
+
+        if let Some(ti) = matched {
+            let public_json = public_session.to_string();
+            let (owner_id, auto_synced, track_title) = {
+                let track = &mut state.arr_mut("tracks")[ti];
+                if json_or_null(track.at("harnessSession")) != public_json {
+                    track.set("harnessSession", public_session.clone());
+                    changed = true;
+                }
+                if !track.t("sessionId") {
+                    track.set("sessionId", sid);
+                    changed = true;
+                }
+                (track.get("ownerAgentId").cloned(), track.t("autoSynced"), track.get("title").cloned())
+            };
+            let is_busy = session.is_busy();
+            if let Some(ai) = find_agent_idx(state, owner_id.as_ref()) {
+                let owner = &mut state.arr_mut("agents")[ai];
+                if !owner.t("sessionId") {
+                    owner.set("sessionId", sid);
+                    changed = true;
+                }
+                let owner_auto = owner.t("autoSynced");
+                if let Some(model) = session.model.as_deref().filter(|m| !m.is_empty()) {
+                    if owner_auto && owner.at("model").as_str() != Some(model) {
+                        owner.set("model", model);
+                        changed = true;
+                    }
+                }
+                if owner_auto {
+                    let next_status = if is_busy { "working" } else { "idle" };
+                    if owner.at("status").as_str() != Some(next_status) {
+                        owner.set("status", next_status);
+                        changed = true;
+                    }
+                }
+            }
+
+            // Continuously sync live steps for auto-discovered tracks
+            if auto_synced {
+                let current_title = track_title.as_ref().map(value_or_empty).unwrap_or_default();
+                let raw_title = [session.title.as_deref(), session.name.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .find(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| current_title.clone());
+                let next_title = clean_short_title(&raw_title, &current_title, 34);
+                if !next_title.is_empty()
+                    && track_title.as_ref().and_then(Value::as_str) != Some(next_title.as_str())
+                {
+                    state.arr_mut("tracks")[ti].set("title", next_title);
+                    changed = true;
+                }
+                if !session.steps.is_empty() {
+                    if sync_steps_onto_track(state, ti, owner_id.clone(), &session.steps, is_busy, &clock) {
+                        changed = true;
+                    }
+                } else {
+                    let desired = if is_busy { "running" } else { "done" };
+                    let track = &mut state.arr_mut("tracks")[ti];
+                    if track.at("status").as_str() != Some(desired) {
+                        track.set("status", desired);
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        // Sync conclusion messages into matched track (or top Claude session when workspace has <=1 track)
+        let should_sync_msgs = matched.is_some() || (state.arr("tracks").len() <= 1 && session_idx == 0);
+        if !should_sync_msgs {
+            continue;
+        }
+
+        let extracted: Vec<Msg> = if session.provider == "claude" {
+            match &session.jsonl_path {
+                Some(path) => conclusion_messages(path, 12),
+                None => Vec::new(),
+            }
+        } else {
+            session.messages.clone()
+        };
+        let matched_track_id: Option<Value> =
+            matched.and_then(|ti| state.arr("tracks")[ti].get("id").cloned());
+
+        for item in &extracted {
+            let scoped_ext_id = format!("{}:{}", u16_prefix(sid, 8), item.external_id);
+            if existing_ext_ids.contains(&scoped_ext_id) || existing_ext_ids.contains(&item.external_id) {
+                continue;
+            }
+            let timestamp = item.timestamp_value(&clock);
+            let parsed_ms = date_parse(&timestamp);
+            let item_ms = if parsed_ms.is_nan() || parsed_ms == 0.0 { clock.ms } else { parsed_ms };
+            let item_content = js_trim(&item.content);
+            let dup_recent = state.arr("masterMessages").iter().any(|m| {
+                if m.at("role").as_str() != Some(item.role) {
+                    return false;
+                }
+                if matched.is_some() && m.get("relatedTrackId") != matched_track_id.as_ref() {
+                    return false;
+                }
+                let Some(content) = m.at("content").as_str() else { return false };
+                if js_trim(content) != item_content {
+                    return false;
+                }
+                let m_ms = date_parse(m.at("timestamp"));
+                let m_ms = if m_ms.is_nan() { 0.0 } else { m_ms };
+                (m_ms - item_ms).abs() <= 120_000.0
+            });
+            if dup_recent {
+                continue;
+            }
+
+            let mut msg = Map::new();
+            msg.insert("id".into(), uid("msg").into());
+            msg.insert("externalId".into(), scoped_ext_id.clone().into());
+            msg.insert("source".into(), "harness-sync".into());
+            msg.insert("sessionId".into(), sid.into());
+            if matched.is_some() {
+                if let Some(track_id) = &matched_track_id {
+                    msg.insert("relatedTrackId".into(), track_id.clone());
+                }
+            }
+            msg.insert("role".into(), item.role.into());
+            if let Some(kind) = item.kind {
+                msg.insert("kind".into(), kind.into());
+            }
+            msg.insert("content".into(), item.content.clone().into());
+            msg.insert("timestamp".into(), timestamp);
+            state.arr_mut("masterMessages").push(Value::Object(msg));
+            existing_ext_ids.insert(scoped_ext_id);
+            changed = true;
+        }
+    }
+
+    let active_session_ids: HashSet<&str> = sessions.iter().map(|s| s.session_id.as_str()).collect();
+    let is_inactive = |item: &Value| {
+        item.t("autoSynced")
+            && item.t("sessionId")
+            && !item.at("sessionId").as_str().map(|s| active_session_ids.contains(s)).unwrap_or(false)
+    };
+    if state.at("agents").is_array() {
+        for agent in state.arr_mut("agents") {
+            if is_inactive(agent) && agent.at("status").as_str() == Some("working") {
+                agent.set("status", "idle");
+                changed = true;
+            }
+        }
+    }
+    if state.at("tracks").is_array() {
+        for track in state.arr_mut("tracks") {
+            if is_inactive(track) && track.at("status").as_str() == Some("running") {
+                track.set("status", "done");
+                changed = true;
+            }
+        }
+    }
+
+    let messages = state.arr_mut("masterMessages");
+    if messages.len() > 120 {
+        let drop = messages.len() - 120;
+        messages.drain(..drop);
+    }
+
+    // Tighter than the JS: a tick whose writes all cancel out (e.g. two sessions taking turns
+    // on one track's `harnessSession`) leaves the state byte-identical and is not broadcast.
+    if changed && state_fingerprint(&store.state) == before {
+        changed = false;
+    }
+    if changed {
+        store.broadcast_state();
+    }
+    let mut result = Map::new();
+    result.insert("synced".into(), true.into());
+    result.insert("changed".into(), changed.into());
+    result.insert("count".into(), next_sessions.len().into());
+    result.insert("harnessSession".into(), store.state.at("harnessSession").clone());
+    result.insert("harnessSessions".into(), store.state.at("harnessSessions").clone());
+    Value::Object(result)
+}
+
+// ───────────────────────────────────── chat forwarding ─────────────────────────────────────
+
+#[cfg(unix)]
+fn is_executable_file(path: &str) -> bool {
+    let Ok(c_path) = std::ffi::CString::new(path) else { return false };
+    // SAFETY: `c_path` is a valid NUL-terminated string that outlives the call.
+    let ok = unsafe { access(c_path.as_ptr(), 1) } == 0;
+    ok && fs::metadata(path).map(|m| m.is_file()).unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(path: &str) -> bool {
+    fs::metadata(path).map(|m| m.is_file()).unwrap_or(false)
+}
+
+/// First executable `claude` on `PATH`, with `~/.local/bin` tried first when it is not listed.
+fn find_claude_bin(home: &str) -> Option<String> {
+    let path_var = std::env::var("PATH").unwrap_or_default();
+    let mut dirs: Vec<String> = path_var.split(':').filter(|d| !d.is_empty()).map(str::to_string).collect();
+    let local_bin = node_join(&node_join(home, ".local"), "bin");
+    if !dirs.contains(&local_bin) {
+        dirs.insert(0, local_bin);
+    }
+    dirs.iter().map(|dir| node_join(dir, "claude")).find(|full| is_executable_file(full))
+}
+
+struct PipeBuf {
+    data: Mutex<Vec<u8>>,
+    done: AtomicBool,
+    overflow: AtomicBool,
+}
+
+fn drain_pipe(mut pipe: impl Read + Send + 'static) -> Arc<PipeBuf> {
+    let shared = Arc::new(PipeBuf {
+        data: Mutex::new(Vec::new()),
+        done: AtomicBool::new(false),
+        overflow: AtomicBool::new(false),
+    });
+    let sink = shared.clone();
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let mut data = lock(&sink.data);
+                    let room = FORWARD_MAX_BUFFER.saturating_sub(data.len());
+                    data.extend_from_slice(&chunk[..n.min(room)]);
+                    if n > room {
+                        sink.overflow.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+        }
+        sink.done.store(true, Ordering::SeqCst);
+    });
+    shared
+}
+
+fn terminate(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        // SAFETY: plain SIGTERM to a child we spawned and have not reaped yet.
+        unsafe {
+            kill(child.id() as i32, 15);
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let _ = child.kill();
+}
+
 /// Blocking (`claude --resume ... -p`, up to 120s). Callers must not hold the store lock.
-pub fn forward_chat_to_claude_session(harness_session: &Value, message: &str, options: &Value) -> Value { todo!() }
+///
+/// Returns `{mode:'unavailable'}`, `{mode:'busy', reason}`, `{mode:'failed', error}` or
+/// `{mode:'resumed', reply}`. Options: those of `list_active_claude_sessions`, plus the extras
+/// `homeDir` and `timeoutMs`.
+pub fn forward_chat_to_claude_session(harness_session: &Value, message: &str, options: &Value) -> Value {
+    let sid_value = harness_session.at("sessionId");
+    if !truthy(sid_value) || std::env::var("VIBEPLAN_DISABLE_WAKE").ok().as_deref() == Some("1") {
+        return json!({ "mode": "unavailable" });
+    }
+    let sid = js_str(sid_value);
+
+    let clock = Clock::from_options(options);
+    let live_sessions = list_claude(options, &clock, false);
+    let live = live_sessions.iter().find(|s| sid_value.as_str() == Some(s.session_id.as_str()));
+    if matches!(live, Some(s) if s.status != "idle") {
+        return json!({
+            "mode": "busy",
+            "reason": format!("主控会话 {} 正在执行中，消息已转入通信总线防冲突", u16_prefix(&sid, 8)),
+        });
+    }
+
+    let Some(claude_bin) = find_claude_bin(&home_base(options)) else {
+        return json!({ "mode": "unavailable" });
+    };
+
+    let args = [
+        "--resume",
+        sid.as_str(),
+        "-p",
+        message,
+        "--append-system-prompt",
+        APPEND_SYSTEM_PROMPT,
+    ];
+    let mut command = std::process::Command::new(&claude_bin);
+    command
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if let Some(cwd) = harness_session.opt_s("cwd") {
+        if fs::metadata(cwd).map(|m| m.is_dir()).unwrap_or(false) {
+            command.current_dir(cwd);
+        }
+    }
+
+    let failed = |stderr: &str, message: String| -> Value {
+        let text = if stderr.is_empty() { message.as_str() } else { stderr };
+        json!({ "mode": "failed", "error": u16_prefix(js_trim(text), 300) })
+    };
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            let code = match err.kind() {
+                std::io::ErrorKind::NotFound => "ENOENT".to_string(),
+                std::io::ErrorKind::PermissionDenied => "EACCES".to_string(),
+                _ => err.to_string(),
+            };
+            return failed("", format!("spawn {claude_bin} {code}"));
+        }
+    };
+    // Node leaves the child's stdin as an open pipe for the whole run; keep it until the end.
+    let stdin = child.stdin.take();
+    let (Some(out_pipe), Some(err_pipe)) = (child.stdout.take(), child.stderr.take()) else {
+        terminate(&mut child);
+        let _ = child.wait();
+        return failed("", "spawn failed".to_string());
+    };
+    let stdout = drain_pipe(out_pipe);
+    let stderr = drain_pipe(err_pipe);
+
+    let timeout_ms = options.opt_n("timeoutMs").filter(|t| *t > 0.0).map(|t| t as u64).unwrap_or(FORWARD_TIMEOUT_MS);
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let mut overflow: Option<&'static str> = None;
+    let mut killed = false;
+    let exit_ok = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) => {}
+            Err(_) => break false,
+        }
+        if stdout.overflow.load(Ordering::SeqCst) {
+            overflow = Some("stdout");
+        } else if stderr.overflow.load(Ordering::SeqCst) {
+            overflow = Some("stderr");
+        }
+        if overflow.is_some() || Instant::now() >= deadline {
+            terminate(&mut child);
+            let _ = child.wait();
+            killed = true;
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    drop(stdin);
+
+    // Give the readers a moment to reach EOF (a grandchild may still hold the pipes open).
+    let grace = Instant::now() + Duration::from_secs(2);
+    while !(stdout.done.load(Ordering::SeqCst) && stderr.done.load(Ordering::SeqCst)) && Instant::now() < grace {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let stdout_text = String::from_utf8_lossy(&lock(&stdout.data)).into_owned();
+    let stderr_text = String::from_utf8_lossy(&lock(&stderr.data)).into_owned();
+
+    if !killed && overflow.is_none() {
+        if stdout.overflow.load(Ordering::SeqCst) {
+            overflow = Some("stdout");
+        } else if stderr.overflow.load(Ordering::SeqCst) {
+            overflow = Some("stderr");
+        }
+    }
+    if let Some(stream) = overflow {
+        return failed(&stderr_text, format!("{stream} maxBuffer length exceeded"));
+    }
+    if !exit_ok {
+        let command_line = std::iter::once(claude_bin.as_str()).chain(args).collect::<Vec<_>>().join(" ");
+        return failed(&stderr_text, format!("Command failed: {command_line}\n{stderr_text}"));
+    }
+    json!({ "mode": "resumed", "reply": u16_prefix(js_trim(&stdout_text), 2000) })
+}
+
+// ───────────────────────────────────── tests ─────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> TempDir {
+            static N: AtomicU64 = AtomicU64::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "vp-sync-{tag}-{}-{}-{}",
+                std::process::id(),
+                now_ms(),
+                N.fetch_add(1, Ordering::SeqCst)
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            // Resolve /var → /private/var style links so paths match what the code reports.
+            TempDir(dir.canonicalize().unwrap())
+        }
+        fn path(&self, rel: &str) -> String {
+            self.0.join(rel).to_string_lossy().into_owned()
+        }
+        fn mkdir(&self, rel: &str) -> String {
+            let p = self.0.join(rel);
+            fs::create_dir_all(&p).unwrap();
+            p.to_string_lossy().into_owned()
+        }
+        /// Writes a file and back-dates it so it is outside the "racy" window.
+        fn write(&self, rel: &str, body: impl AsRef<[u8]>) -> String {
+            self.write_aged(rel, body, 10)
+        }
+        fn write_aged(&self, rel: &str, body: impl AsRef<[u8]>, age_secs: u64) -> String {
+            let p = self.0.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, body).unwrap();
+            set_age(&p, age_secs);
+            p.to_string_lossy().into_owned()
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn set_mtime(path: &Path, t: SystemTime) {
+        // The owner may set times through a read-only handle, which also works for directories.
+        fs::File::open(path).unwrap().set_modified(t).unwrap();
+    }
+
+    fn set_age(path: &Path, age_secs: u64) {
+        set_mtime(path, SystemTime::now() - Duration::from_secs(age_secs));
+    }
+
+    fn parses(path: &str, kind: u8) -> u64 {
+        lock(file_cache()).get(&(PathBuf::from(path), kind)).map(|s| s.parses).unwrap_or(0)
+    }
+
+    fn dir_reads(path: &str, suffix: &'static str) -> u64 {
+        lock(dir_cache()).get(&(PathBuf::from(path), suffix)).map(|s| s.reads).unwrap_or(0)
+    }
+
+    fn lines(items: &[Value]) -> String {
+        items.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")
+    }
+
+    fn me() -> u32 {
+        std::process::id()
+    }
+
+    #[test]
+    fn string_helpers_match_js() {
+        assert_eq!(clean_short_title("  「<b>修复</b> 登录  问题」 ", "x", 28), "修复 登录 问题");
+        assert_eq!(clean_short_title("", "进行中任务", 28), "进行中任务");
+        assert_eq!(clean_short_title("abcdefghij", "x", 5), "abcd…");
+        assert_eq!(clean_short_title("\"quoted\"", "x", 28), "quoted");
+        assert_eq!(map_step_status("In_Progress"), "running");
+        assert_eq!(map_step_status("completed"), "done");
+        assert_eq!(map_step_status("needs_input"), "blocked");
+        assert_eq!(map_step_status("whatever"), "pending");
+        assert_eq!(u16_prefix("a😀b", 2), "a");
+        assert_eq!(u16_prefix("a😀b", 3), "a😀");
+        assert_eq!(u16_suffix("track-auto-abcdef1234", 8), "cdef1234");
+        assert_eq!(u16_len("a😀"), 3);
+        assert_eq!(node_basename("/Users/dev/billing-api/", None), "billing-api");
+        assert_eq!(node_basename("/x/rollout-1.jsonl", Some(".jsonl")), "rollout-1");
+        assert_eq!(node_join("/a//b/", "c"), "/a/b/c");
+        assert_eq!(node_join("/a/b/../c", "d.json"), "/a/c/d.json");
+        assert_eq!(js_str(&json!(3.0)), "3");
+        assert_eq!(js_tpl(None), "undefined");
+        assert_eq!(slice_end(5, -2.0), 3);
+        assert_eq!(slice_end(5, 12.0), 5);
+        assert_eq!(
+            extract_user_request_text(&json!("pre <user_request>\n 做这个 \n</USER_REQUEST> post")),
+            "做这个"
+        );
+    }
+
+    #[test]
+    fn ephemeral_paths() {
+        assert!(is_ephemeral_temp_path("/private/var/folders/57/abc/T/tmp12345"));
+        assert!(is_ephemeral_temp_path("/var/folders/x/y"));
+        assert!(is_ephemeral_temp_path("/tmp/foo"));
+        assert!(is_ephemeral_temp_path("/PRIVATE/TMP/foo"));
+        assert!(is_ephemeral_temp_path("/Users/a/scratch-workspaces/b"));
+        assert!(!is_ephemeral_temp_path("/tmp"));
+        assert!(!is_ephemeral_temp_path("/Users/dev/tmp/project"));
+        assert!(!is_ephemeral_temp_path(""));
+    }
+
+    #[test]
+    fn lone_surrogates_do_not_drop_the_line() {
+        let line = r#"{"message":{"role":"user","content":"bad \ud83d tail \\ud83d ok 😀"}}"#;
+        assert!(serde_json::from_str::<Value>(line).is_err());
+        let v = parse_json(line).unwrap();
+        assert_eq!(v.at("message").s("content"), "bad \u{FFFD} tail \\ud83d ok 😀");
+    }
+
+    /// e2e test 14: only user prompts and tool-free assistant turns survive.
+    #[test]
+    fn conclusion_messages_skip_tool_turns() {
+        let tmp = TempDir::new("concl");
+        let body = lines(&[
+            json!({"uuid":"u1","timestamp":"2026-12-07T01:00:00Z","message":{"role":"user","content":"Refactor auth middleware"}}),
+            json!({"uuid":"a1","timestamp":"2026-12-07T01:00:05Z","message":{"id":"msg_tool_turn","role":"assistant","content":[
+                {"type":"thinking","thinking":"Internal secret reasoning..."},
+                {"type":"tool_use","id":"t1","name":"Read","input":{"file":"auth.ts"}}]}}),
+            json!({"uuid":"u2","timestamp":"2026-12-07T01:00:06Z","message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"t1","content":"file contents..."}]}}),
+            json!({"uuid":"a2","timestamp":"2026-12-07T01:00:10Z","message":{"id":"msg_final","role":"assistant","content":[
+                {"type":"thinking","thinking":"Final verification thought..."},
+                {"type":"text","text":"Refactored auth.ts; tsc 0 err, 12/12 pass."}]}}),
+        ]);
+        let path = tmp.write("s.jsonl", body);
+        let extracted = extract_conclusion_messages_from_claude_jsonl(&path, 10);
+        let items = extracted.as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            items[0].to_string(),
+            r#"{"externalId":"claude-u:u1","role":"user","content":"Refactor auth middleware","timestamp":"2026-12-07T01:00:00Z"}"#
+        );
+        assert_eq!(
+            items[1].to_string(),
+            r#"{"externalId":"claude-a:msg_final","role":"master","kind":"brief","content":"Refactored auth.ts; tsc 0 err, 12/12 pass.","timestamp":"2026-12-07T01:00:10Z"}"#
+        );
+        // `slice(-1)` keeps the last one only.
+        assert_eq!(extract_conclusion_messages_from_claude_jsonl(&path, 1).as_array().unwrap().len(), 1);
+        // Missing file → empty list, no panic.
+        assert_eq!(extract_conclusion_messages_from_claude_jsonl(&tmp.path("nope.jsonl"), 16), json!([]));
+    }
+
+    #[test]
+    fn claude_plan_and_streamed_assistant_dedupe() {
+        let tmp = TempDir::new("plan");
+        let body = lines(&[
+            json!({"uuid":"u0","message":{"role":"user","content":"<system-reminder>noise</system-reminder>"}}),
+            json!({"uuid":"u1","message":{"role":"user","content":[{"type":"text","text":" 做一个 "},{"type":"text","text":"看板"}]}}),
+            json!({"uuid":"a1","message":{"id":"m1","role":"assistant","model":"claude-fable-5-2","content":[{"type":"text","text":"短"}]}}),
+            json!({"uuid":"a2","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"更长的结论"}]}}),
+            json!({"uuid":"a3","message":{"id":"m2","role":"assistant","content":[
+                {"type":"tool_use","id":"toolu_1","name":"TaskCreate","input":{"subject":"第一步"}},
+                {"type":"tool_use","id":"toolu_2","name":"TaskCreate","input":{"description":"第二步"}},
+                {"type":"tool_use","id":"toolu_3","name":"TaskUpdate","input":{"taskId":"toolu_1","status":"completed"}}]}}),
+        ]);
+        let path = tmp.write("p.jsonl", body);
+        let plan = extract_plan_from_claude_jsonl(&path);
+        assert_eq!(
+            plan.to_string(),
+            r#"{"steps":[{"title":"第一步","status":"done"},{"title":"第二步","status":"pending"}],"model":"claude-fable-5-2","lastUserPrompt":"做一个 看板"}"#
+        );
+        let msgs = conclusion_messages(&path, 16);
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].content, "做一个\n看板");
+        assert_eq!(msgs[1].external_id, "claude-a:m1");
+        assert_eq!(msgs[1].content, "更长的结论");
+        // Both views come from one parse of the tail.
+        assert_eq!(parses(&path, KIND_CLAUDE_TAIL), 1);
+
+        // TodoWrite replaces the TaskCreate-derived list.
+        let more = format!(
+            "{}\n{}\n",
+            fs::read_to_string(&path).unwrap(),
+            json!({"uuid":"a4","message":{"role":"assistant","content":[
+                {"type":"tool_use","name":"TodoWrite","input":{"todos":[{"content":"并入主线","status":"completed"},{"title":"收尾","status":"in_progress"}]}}]}})
+        );
+        let path = tmp.write("p.jsonl", more);
+        assert_eq!(
+            extract_plan_from_claude_jsonl(&path).at("steps").to_string(),
+            r#"[{"title":"并入主线","status":"done"},{"title":"收尾","status":"running"}]"#
+        );
+        assert_eq!(parses(&path, KIND_CLAUDE_TAIL), 2);
+    }
+
+    #[test]
+    fn malformed_logs_never_panic() {
+        let tmp = TempDir::new("garbage");
+        let mut body: Vec<u8> = Vec::new();
+        body.extend_from_slice(b"{\"type\":\"USER_INPUT\",\"source\":\"USER_EXPLICIT\",\"content\":\"hi\"}\n");
+        body.extend_from_slice(b"null\n42\n\"str\"\n[1,2]\n{\"truncated\": \n");
+        body.extend_from_slice(&[0xff, 0xfe, 0x80, b'\n']);
+        body.extend_from_slice(b"{\"message\":null}\n{\"message\":\"x\"}\n{\"message\":{\"role\":5,\"content\":7}}\n");
+        body.extend_from_slice(b"{\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[null,5,{\"name\":\"update_steps\",\"args\":{\"steps\":\"not json\"}}]}\n");
+        body.extend_from_slice(b"{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"update_plan\",\"arguments\":\"{bad\"}}\n");
+        body.extend_from_slice(b"{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[null,{\"text\":5}]}}\n");
+        body.extend_from_slice(&vec![b'x'; 700 * 1024]);
+        let path = tmp.write("junk.jsonl", &body);
+        assert_eq!(extract_conclusion_messages_from_claude_jsonl(&path, 16), json!([]));
+        assert_eq!(extract_plan_from_claude_jsonl(&path).at("steps"), &json!([]));
+        // The 512 KB tail is one giant unparseable line, so nothing is extracted.
+        let agy = parse_antigravity_transcript(&path, None);
+        assert_eq!(agy.s("lastUserPrompt"), "hi");
+        assert_eq!(agy.at("messages"), &json!([]));
+        assert_eq!(parse_codex_rollout(&path, None), Value::Null);
+        // Directories and empty files.
+        assert_eq!(parse_antigravity_transcript(&tmp.0.to_string_lossy(), None), Value::Null);
+        let empty = tmp.write("empty.jsonl", "");
+        assert_eq!(parse_codex_rollout(&empty, None), Value::Null);
+        assert_eq!(extract_plan_from_claude_jsonl(&empty).at("model"), &Value::Null);
+
+        let small = tmp.write(
+            "small.jsonl",
+            b"{\"type\":\"USER_INPUT\",\"source\":\"USER_EXPLICIT\",\"content\":\"hi\"}\nnull\n\xff\xfe\n{\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[null,5,{\"name\":\"update_steps\",\"args\":{\"steps\":\"not json\"}}]}\n".as_slice(),
+        );
+        let agy = parse_antigravity_transcript(&small, None);
+        assert_eq!(agy.s("status"), "busy");
+        assert_eq!(agy.at("steps"), &json!([]));
+        assert_eq!(agy.arr("messages").len(), 1);
+    }
+
+    #[test]
+    fn only_the_tail_of_a_large_transcript_is_parsed() {
+        let tmp = TempDir::new("tail");
+        let mut body = String::new();
+        body.push_str(&json!({"uuid":"old","timestamp":"2026-12-07T00:00:00Z","message":{"role":"user","content":"OLD PROMPT"}}).to_string());
+        body.push('\n');
+        let filler = json!({"uuid":"f","message":{"role":"assistant","content":[{"type":"tool_use","name":"Read","input":{"pad":"x".repeat(1000)}}]}}).to_string();
+        while body.len() < 800 * 1024 {
+            body.push_str(&filler);
+            body.push('\n');
+        }
+        body.push_str(&json!({"uuid":"new","timestamp":"2026-12-07T02:00:00Z","message":{"role":"user","content":"NEW PROMPT"}}).to_string());
+        body.push('\n');
+        let path = tmp.write("big.jsonl", body);
+        let msgs = conclusion_messages(&path, 16);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].content, "NEW PROMPT");
+        assert_eq!(read_tail_text(Path::new(&path), MAX_TAIL_BYTES).len(), MAX_TAIL_BYTES as usize);
+    }
+
+    #[test]
+    fn cache_reuses_unchanged_files_and_never_serves_stale_data() {
+        let tmp = TempDir::new("cache");
+        let line = |text: &str| {
+            json!({"uuid":"u1","timestamp":"2026-12-07T01:00:00Z","message":{"role":"user","content":text}}).to_string() + "\n"
+        };
+        let path = tmp.write("c.jsonl", line("first"));
+        let p = Path::new(&path);
+        assert_eq!(conclusion_messages(&path, 16)[0].content, "first");
+        for _ in 0..5 {
+            assert_eq!(conclusion_messages(&path, 16)[0].content, "first");
+            let _ = extract_plan_from_claude_jsonl(&path);
+        }
+        assert_eq!(parses(&path, KIND_CLAUDE_TAIL), 1, "unchanged file must be parsed once");
+
+        // Same size, different mtime → re-parsed.
+        let old_mtime = fs::metadata(p).unwrap().modified().unwrap();
+        fs::write(p, line("third")).unwrap();
+        set_mtime(p, old_mtime + Duration::from_millis(1));
+        assert_eq!(conclusion_messages(&path, 16)[0].content, "third");
+        assert_eq!(parses(&path, KIND_CLAUDE_TAIL), 2);
+
+        // Same mtime, different size → re-parsed.
+        let keep = fs::metadata(p).unwrap().modified().unwrap();
+        fs::write(p, line("a longer second prompt")).unwrap();
+        set_mtime(p, keep);
+        assert_eq!(conclusion_messages(&path, 16)[0].content, "a longer second prompt");
+        assert_eq!(parses(&path, KIND_CLAUDE_TAIL), 3);
+
+        // Appending (the normal case) → re-parsed and both lines visible.
+        let mut f = fs::File::options().append(true).open(p).unwrap();
+        use std::io::Write;
+        f.write_all(
+            (json!({"uuid":"u2","timestamp":"2026-12-07T01:01:00Z","message":{"role":"user","content":"appended"}}).to_string() + "\n")
+                .as_bytes(),
+        )
+        .unwrap();
+        drop(f);
+        let msgs = conclusion_messages(&path, 16);
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[1].content, "appended");
+
+        // A just-written file is "racy": rewriting it with the same size AND the same mtime is
+        // still noticed, because entries that young are never trusted.
+        let racy = tmp.path("racy.jsonl");
+        let rp = Path::new(&racy);
+        fs::write(rp, line("AAAA")).unwrap();
+        let stamp = fs::metadata(rp).unwrap().modified().unwrap();
+        assert_eq!(conclusion_messages(&racy, 16)[0].content, "AAAA");
+        fs::write(rp, line("BBBB")).unwrap();
+        set_mtime(rp, stamp);
+        assert_eq!(fs::metadata(rp).unwrap().modified().unwrap(), stamp);
+        assert_eq!(conclusion_messages(&racy, 16)[0].content, "BBBB");
+
+        // Deleting the file evicts the entry (immediately on access, and via prune otherwise).
+        fs::remove_file(p).unwrap();
+        assert!(conclusion_messages(&path, 16).is_empty());
+        assert_eq!(parses(&path, KIND_CLAUDE_TAIL), 0);
+        let other = tmp.write("gone.jsonl", line("x"));
+        assert_eq!(conclusion_messages(&other, 16).len(), 1);
+        assert_eq!(parses(&other, KIND_CLAUDE_TAIL), 1);
+        fs::remove_file(&other).unwrap();
+        prune_caches(true);
+        assert_eq!(parses(&other, KIND_CLAUDE_TAIL), 0);
+    }
+
+    fn claude_fixture(tmp: &TempDir) -> (String, String) {
+        let sess = tmp.mkdir("sessions");
+        let proj = tmp.mkdir("projects");
+        let now = now_ms();
+        tmp.write(
+            "sessions/s1.json",
+            json!({"sessionId":"sid-alpha-111","pid":me(),"cwd":"/work/alpha","status":"idle","updatedAt":now}).to_string(),
+        );
+        tmp.write(
+            "sessions/s2.json",
+            json!({"sessionId":"sid-beta-222","pid":me(),"cwd":"/work/beta","status":"running","updatedAt":now - 1000}).to_string(),
+        );
+        tmp.write(
+            "projects/sid-alpha-111.jsonl",
+            json!({"uuid":"a1","timestamp":iso_from_ms(now),"message":{"id":"ma1","role":"assistant","content":[{"type":"text","text":"Alpha final conclusion"}]}}).to_string() + "\n",
+        );
+        tmp.write(
+            "projects/nested/deeper/sid-beta-222.jsonl",
+            json!({"uuid":"b1","timestamp":iso_from_ms(now),"message":{"id":"mb1","role":"assistant","content":[{"type":"text","text":"Beta final conclusion"}]}}).to_string() + "\n",
+        );
+        set_age(Path::new(&sess), 10);
+        set_age(Path::new(&proj), 10);
+        set_age(Path::new(&tmp.path("projects/nested")), 10);
+        set_age(Path::new(&tmp.path("projects/nested/deeper")), 10);
+        (sess, proj)
+    }
+
+    #[test]
+    fn claude_session_listing() {
+        let tmp = TempDir::new("list");
+        let (sess, proj) = claude_fixture(&tmp);
+        let now = now_ms();
+        // Dead + stale (>24h) is dropped; dead + recent is kept; ephemeral is filtered;
+        // malformed and id-less files are ignored; a duplicate id keeps the newer record.
+        tmp.write("sessions/dead-old.json", json!({"sessionId":"dead-old","pid":1,"updatedAt":now - 25 * 3_600_000}).to_string());
+        tmp.write("sessions/dead-new.json", json!({"sessionId":"dead-new","pid":"nope","startedAt":now - 3_600_000,"kind":"sdk","name":"worker"}).to_string());
+        tmp.write("sessions/tmp.json", json!({"sessionId":"tmp-noise","pid":me(),"cwd":"/private/tmp/x","updatedAt":now}).to_string());
+        tmp.write("sessions/broken.json", "{\"sessionId\": ");
+        tmp.write("sessions/noid.json", "{\"pid\": 5}");
+        tmp.write("sessions/binary.json", [0xffu8, 0x00, 0x12]);
+        tmp.write("sessions/ignored.txt", json!({"sessionId":"txt","pid":me()}).to_string());
+        tmp.write("sessions/s1-dup.json", json!({"sessionId":"sid-alpha-111","pid":me(),"cwd":"/work/alpha2","status":"idle","updatedAt":now + 5}).to_string());
+        set_age(Path::new(&sess), 10);
+
+        let opts = json!({"sessionsDir": sess, "projectsDir": proj});
+        let list = list_active_claude_sessions(&opts);
+        let ids: Vec<&str> = list.as_array().unwrap().iter().map(|s| s.s("sessionId")).collect();
+        // alive first; busy/running before idle; then newest first; dead last.
+        assert_eq!(ids, ["sid-beta-222", "sid-alpha-111", "dead-new"]);
+        let beta = &list[0];
+        assert_eq!(beta.s("jsonlPath"), tmp.path("projects/nested/deeper/sid-beta-222.jsonl"));
+        let keys: Vec<&String> = beta.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["provider", "sessionId", "cwd", "status", "alive", "updatedAt", "jsonlPath"]);
+        assert_eq!(list[1].s("cwd"), "/work/alpha2");
+        assert_eq!(list[1].s("updatedAt"), iso_from_ms(now + 5));
+        let dead = &list[2];
+        assert_eq!(dead.at("alive"), &json!(false));
+        assert_eq!(dead.s("status"), "idle");
+        assert_eq!(dead.s("kind"), "sdk");
+        assert_eq!(dead.at("jsonlPath"), &Value::Null);
+
+        let with_tmp = list_active_claude_sessions(&json!({"sessionsDir": sess, "projectsDir": proj, "includeEphemeral": true, "maxSessions": 1}));
+        assert_eq!(with_tmp.as_array().unwrap().len(), 1);
+        assert_eq!(find_active_claude_session(&opts).s("sessionId"), "sid-beta-222");
+        assert_eq!(list_active_claude_sessions(&json!({"sessionsDir": null})), json!([]));
+        assert_eq!(list_active_claude_sessions(&json!({"sessionsDir": tmp.path("missing")})), json!([]));
+        assert_eq!(find_active_claude_session(&json!({"sessionsDir": tmp.path("missing")})), Value::Null);
+
+        // Second listing: no directory re-read, no file re-parse.
+        let reads = dir_reads(&sess, ".json");
+        let meta_parses = parses(&tmp.path("sessions/s1.json"), KIND_CLAUDE_META);
+        let _ = list_active_claude_sessions(&opts);
+        assert_eq!(dir_reads(&sess, ".json"), reads);
+        assert_eq!(parses(&tmp.path("sessions/s1.json"), KIND_CLAUDE_META), meta_parses);
+
+        // A status flip of identical size is picked up through the mtime.
+        let s1 = tmp.path("sessions/s1-dup.json");
+        fs::write(&s1, json!({"sessionId":"sid-alpha-111","pid":me(),"cwd":"/work/alpha2","status":"busy","updatedAt":now + 5}).to_string()).unwrap();
+        set_age(Path::new(&s1), 5);
+        let list = list_active_claude_sessions(&opts);
+        assert_eq!(list[0].s("sessionId"), "sid-alpha-111");
+        assert_eq!(list[0].s("status"), "busy");
+
+        // A new transcript appearing in a cached directory is found (directory mtime moved).
+        tmp.write("sessions/s3.json", json!({"sessionId":"sid-gamma","pid":me(),"status":"idle","updatedAt":now - 50_000}).to_string());
+        set_age(Path::new(&sess), 4);
+        let list = list_active_claude_sessions(&opts);
+        let gamma = list.as_array().unwrap().iter().find(|s| s.s("sessionId") == "sid-gamma").unwrap();
+        assert_eq!(gamma.at("jsonlPath"), &Value::Null);
+        tmp.write("projects/nested/sid-gamma.jsonl", "{}\n");
+        set_age(Path::new(&tmp.path("projects/nested")), 3);
+        let list = list_active_claude_sessions(&opts);
+        let gamma = list.as_array().unwrap().iter().find(|s| s.s("sessionId") == "sid-gamma").unwrap();
+        assert_eq!(gamma.s("jsonlPath"), tmp.path("projects/nested/sid-gamma.jsonl"));
+    }
+
+    /// e2e test 18: each live Claude session binds to its own track, messages do not cross.
+    #[test]
+    fn multi_session_sync_binds_each_session_to_its_own_track() {
+        let tmp = TempDir::new("multi");
+        let (sess, proj) = claude_fixture(&tmp);
+        let now_iso = iso_from_ms(now_ms());
+        let mut store = Store::in_memory(json!({
+            "agents": [
+                {"id":"m1","name":"Claude · alpha","role":"master","cwd":"/work/alpha"},
+                {"id":"m2","name":"Claude · beta","role":"master","cwd":"/work/beta"},
+            ],
+            "tracks": [
+                {"id":"tr-alpha","status":"running","ownerAgentId":"m1","cwd":"/work/alpha","updatedAt":now_iso},
+                {"id":"tr-beta","status":"running","ownerAgentId":"m2","cwd":"/work/beta","updatedAt":now_iso},
+            ],
+            "masterMessages": [],
+        }));
+        let rx = store.subscribe();
+        let opts = json!({"sessionsDir": sess, "projectsDir": proj});
+        let res = sync_harness_session_into_store(&mut store, &opts);
+        assert_eq!(res.at("synced"), &json!(true));
+        assert_eq!(res.at("changed"), &json!(true));
+        assert_eq!(res.at("count"), &json!(2));
+        let state = &store.state;
+        assert_eq!(state.arr("tracks")[0].s("sessionId"), "sid-alpha-111");
+        assert_eq!(state.arr("tracks")[1].s("sessionId"), "sid-beta-222");
+        assert_eq!(state.arr("agents")[0].s("sessionId"), "sid-alpha-111");
+        // Custom Claude dirs only → no auto-created tracks.
+        assert_eq!(state.arr("tracks").len(), 2);
+        let for_track = |id: &str| -> Vec<&Value> {
+            state.arr("masterMessages").iter().filter(|m| m.s("relatedTrackId") == id).collect()
+        };
+        let alpha = for_track("tr-alpha");
+        let beta = for_track("tr-beta");
+        assert_eq!(alpha.len(), 1);
+        assert_eq!(alpha[0].s("content"), "Alpha final conclusion");
+        assert_eq!(beta.len(), 1);
+        assert_eq!(beta[0].s("content"), "Beta final conclusion");
+        assert_eq!(beta[0].s("externalId"), "sid-beta:claude-a:mb1");
+        let keys: Vec<&String> = beta[0].as_object().unwrap().keys().collect();
+        assert_eq!(
+            keys,
+            ["id", "externalId", "source", "sessionId", "relatedTrackId", "role", "kind", "content", "timestamp"]
+        );
+        // The running session is listed first and is the primary harness session.
+        assert_eq!(state.at("harnessSession").s("sessionId"), "sid-beta-222");
+        assert_eq!(
+            state.arr("tracks")[1].at("harnessSession").to_string(),
+            state.arr("harnessSessions")[0].to_string()
+        );
+        assert_eq!(rx.try_iter().count(), 1, "one broadcast for the tick that changed things");
+
+        // No-op ticks: nothing changes, nothing is broadcast, nothing is re-read.
+        let snapshot = store.state.to_string();
+        let tail_parses = parses(&tmp.path("projects/sid-alpha-111.jsonl"), KIND_CLAUDE_TAIL);
+        let reads = dir_reads(&proj, ".jsonl");
+        for _ in 0..3 {
+            let res = sync_harness_session_into_store(&mut store, &opts);
+            assert_eq!(res.at("changed"), &json!(false));
+            assert_eq!(res.at("count"), &json!(2));
+        }
+        assert_eq!(store.state.to_string(), snapshot);
+        assert_eq!(rx.try_iter().count(), 0, "idle ticks must not broadcast");
+        assert_eq!(parses(&tmp.path("projects/sid-alpha-111.jsonl"), KIND_CLAUDE_TAIL), tail_parses);
+        assert_eq!(dir_reads(&proj, ".jsonl"), reads);
+
+        // A new conclusion appended to one transcript shows up on the next tick only for its track.
+        let alpha_log = tmp.path("projects/sid-alpha-111.jsonl");
+        let mut body = fs::read_to_string(&alpha_log).unwrap();
+        body.push_str(&(json!({"uuid":"a2","timestamp":iso_from_ms(now_ms() + 600_000),"message":{"id":"ma2","role":"assistant","content":[{"type":"text","text":"Alpha follow-up"}]}}).to_string() + "\n"));
+        tmp.write_aged("projects/sid-alpha-111.jsonl", body, 5);
+        let res = sync_harness_session_into_store(&mut store, &opts);
+        assert_eq!(res.at("changed"), &json!(true));
+        assert_eq!(rx.try_iter().count(), 1);
+        let contents: Vec<&str> = store.state.arr("masterMessages").iter().map(|m| m.s("content")).collect();
+        assert_eq!(contents, ["Beta final conclusion", "Alpha final conclusion", "Alpha follow-up"]);
+
+        // No sessions at all → not synced, state untouched.
+        let empty = tmp.mkdir("empty-sessions");
+        let res = sync_harness_session_into_store(&mut store, &json!({"sessionsDir": empty, "projectsDir": proj}));
+        assert_eq!(res.to_string(), r#"{"synced":false,"changed":false,"count":0}"#);
+    }
+
+    fn discovery_fixture(tmp: &TempDir) -> Value {
+        let now = now_ms();
+        let iso_now = iso_from_ms(now);
+        tmp.write(
+            "claude-sessions/real.json",
+            json!({"sessionId":"claude-real-1","pid":me(),"cwd":"/Users/dev/hospoloop","kind":"interactive","name":"HospoLoop 语音下单","status":"busy","updatedAt":now}).to_string(),
+        );
+        tmp.write(
+            "claude-sessions/tmp-worker.json",
+            json!({"sessionId":"claude-tmp-noise","pid":me(),"cwd":"/private/var/folders/57/abc/T/tmp12345","kind":"interactive","name":"tmp12345","status":"busy","updatedAt":now}).to_string(),
+        );
+        tmp.write(
+            "claude-projects/claude-real-1.jsonl",
+            lines(&[
+                json!({"uuid":"c1","timestamp":iso_now,"message":{"id":"cm1","role":"assistant","model":"claude-fable-5-2","content":[
+                    {"type":"tool_use","id":"tw1","name":"TodoWrite","input":{"todos":[
+                        {"content":"并入主线","status":"completed"},
+                        {"content":"回归验证","status":"in_progress"}]}}]}}),
+            ]) + "\n",
+        );
+        tmp.write(
+            "agy-brain/conv-main-001/.system_generated/logs/transcript.jsonl",
+            lines(&[
+                json!({"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":iso_now,"content":"<USER_REQUEST>\n自动同步任务进度\n</USER_REQUEST>"}),
+                json!({"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":iso_now,"model":"gemini-4-neon-high","tool_calls":[
+                    {"name":"update_steps","args":{"steps": json!([
+                        {"title":"分析日志结构","status":"done"},
+                        {"title":"实现零提示自动发现","status":"in_progress"}]).to_string()}}]}),
+            ]) + "\n",
+        );
+        tmp.write(
+            "agy-brain/conv-sub-002/.system_generated/logs/transcript.jsonl",
+            json!({"step_index":1,"source":"AGENT","type":"SYSTEM_MESSAGE","created_at":iso_now,"content":"Subagent task prompt"}).to_string() + "\n",
+        );
+        tmp.write(
+            "codex-sessions/2026/12/11/rollout-main.jsonl",
+            lines(&[
+                json!({"timestamp":iso_now,"ordinal":0,"type":"session_meta","payload":{"id":"codex-main-99","cwd":"/Users/dev/billing-api"}}),
+                json!({"timestamp":iso_now,"ordinal":1,"type":"response_item","payload":{"type":"function_call","name":"update_plan","arguments": json!({"plan":[
+                    {"step":"Fix webhook signature","status":"completed"},
+                    {"step":"Run regression tests","status":"in_progress"}]}).to_string()}}),
+                json!({"timestamp":iso_now,"ordinal":2,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>ignored</environment_context>"}]}}),
+                json!({"timestamp":iso_now,"ordinal":3,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"修复 webhook 签名"}]}}),
+                json!({"timestamp":iso_now,"ordinal":4,"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"已修复，测试中"}]}}),
+            ]) + "\n",
+        );
+        tmp.write(
+            "codex-sessions/2026/12/11/rollout-sub.jsonl",
+            json!({"timestamp":iso_now,"ordinal":0,"type":"session_meta","payload":{"id":"codex-sub-1","parent_thread_id":"codex-main-99","cwd":"/Users/dev/billing-api"}}).to_string() + "\n",
+        );
+        for rel in [
+            "claude-sessions",
+            "claude-projects",
+            "agy-brain",
+            "codex-sessions",
+            "codex-sessions/2026",
+            "codex-sessions/2026/12",
+            "codex-sessions/2026/12/11",
+        ] {
+            set_age(Path::new(&tmp.path(rel)), 10);
+        }
+        json!({
+            "sessionsDir": tmp.path("claude-sessions"),
+            "projectsDir": tmp.path("claude-projects"),
+            "brainDir": tmp.path("agy-brain"),
+            "codexSessionsDir": tmp.path("codex-sessions"),
+            "autoCreateTracks": true,
+        })
+    }
+
+    /// e2e test 19: zero-prompt discovery of all three providers, noise filtered.
+    #[test]
+    fn passive_auto_discovery_of_three_providers() {
+        let tmp = TempDir::new("auto");
+        let opts = discovery_fixture(&tmp);
+        let mut store = Store::in_memory(json!({
+            "milestones": [], "epics": [], "agents": [], "tracks": [], "tasks": [], "masterMessages": [],
+        }));
+        let rx = store.subscribe();
+        let res = sync_harness_session_into_store(&mut store, &opts);
+        assert_eq!(res.at("synced"), &json!(true));
+        assert_eq!(res.at("count"), &json!(3));
+        let state = &store.state;
+        assert_eq!(state.arr("tracks").len(), 3);
+        assert_eq!(state.arr("agents").iter().filter(|a| a.s("role") == "master").count(), 3);
+        let task = |title: &str| state.arr("tasks").iter().find(|t| t.s("title") == title);
+        assert_eq!(task("并入主线").unwrap().s("status"), "done");
+        assert_eq!(task("实现零提示自动发现").unwrap().s("status"), "running");
+        assert_eq!(task("Fix webhook signature").unwrap().s("status"), "done");
+        assert!(!state.arr("tracks").iter().any(|t| t.s("sessionId").contains("tmp-noise")));
+        assert!(!state.arr("tracks").iter().any(|t| t.s("sessionId").contains("sub")));
+
+        // Order: Antigravity, Claude, Codex; ids and shapes as the JS builds them.
+        let ids: Vec<&str> = state.arr("tracks").iter().map(|t| t.s("id")).collect();
+        assert_eq!(ids, ["track-auto-agyconvmai", "track-auto-claudereal", "track-auto-codexcodex"]);
+        let agy_track = &state.arr("tracks")[0];
+        let keys: Vec<&String> = agy_track.as_object().unwrap().keys().collect();
+        assert_eq!(
+            keys,
+            ["id", "epicId", "lineageId", "version", "code", "title", "description", "status", "ownerAgentId",
+             "sessionId", "sessionKey", "autoSynced", "createdAt", "updatedAt", "logs", "harnessSession"]
+        );
+        assert_eq!(agy_track.s("title"), "自动同步任务进度");
+        assert_eq!(agy_track.s("description"), "自动发现的 antigravity 实时会话（无需手动调用 MCP）");
+        assert_eq!(agy_track.s("status"), "running");
+        assert_eq!(agy_track.s("code"), "T1");
+        assert_eq!(agy_track.s("epicId"), "epic-auto");
+        assert_eq!(state.arr("milestones")[0].to_string(), r#"{"id":"ms-auto","code":"M1","title":"自动同步主线","order":1,"status":"active"}"#);
+        assert_eq!(state.arr("epics")[0].to_string(), r#"{"id":"epic-auto","milestoneId":"ms-auto","code":"E1","title":"多端并发会话","order":1}"#);
+
+        let claude_master = &state.arr("agents")[1];
+        assert_eq!(
+            claude_master.to_string(),
+            r##"{"id":"agent-auto-claude-claudereal","name":"Claude · HospoLoop 语音下单","role":"master","title":"Claude 自动同步主控","tier":"architect","model":"claude-fable-5-2","status":"working","lifecycle":"active","sessionId":"claude-real-1","sessionKey":"auto:claude-real-1","cwd":"/Users/dev/hospoloop","avatarColor":"#a855f7","autoSynced":true}"##
+        );
+        let codex_master = &state.arr("agents")[2];
+        assert_eq!(codex_master.s("name"), "Codex · billing-api");
+        assert_eq!(codex_master.s("model"), "gpt-5.4-codex");
+        assert_eq!(codex_master.s("avatarColor"), "#3b82f6");
+        let codex_track = &state.arr("tracks")[2];
+        assert_eq!(codex_track.s("title"), "修复 webhook 签名");
+        assert_eq!(codex_track.s("cwd"), "/Users/dev/billing-api");
+        assert_eq!(codex_track.s("sessionId"), "codex-codex-main-99");
+
+        let first_task = &state.arr("tasks")[0];
+        let keys: Vec<&String> = first_task.as_object().unwrap().keys().collect();
+        assert_eq!(
+            keys,
+            ["id", "trackId", "title", "detail", "status", "progress", "assignedAgentId", "order", "createdAt", "updatedAt", "completedAt"]
+        );
+        assert_eq!(first_task.s("id"), "task-auto-yconvmai-1");
+        assert_eq!(first_task.at("progress"), &json!(100));
+        assert_eq!(state.arr("tasks")[1].at("progress"), &json!(55));
+        assert!(state.arr("tasks")[1].get("startedAt").is_some());
+
+        // Messages from every provider, scoped ids.
+        let ext: Vec<&str> = state.arr("masterMessages").iter().map(|m| m.s("externalId")).collect();
+        assert_eq!(ext, ["agy-conv:agy-u:1", "codex-co:codex-u:3", "codex-co:codex-a:4"]);
+        assert!(state.arr("masterMessages")[0].get("kind").is_none());
+        assert_eq!(state.arr("masterMessages")[2].s("kind"), "brief");
+        assert_eq!(rx.try_iter().count(), 1);
+
+        // Idle ticks afterwards are silent and leave the state byte-identical.
+        let snapshot = store.state.to_string();
+        for _ in 0..3 {
+            let res = sync_harness_session_into_store(&mut store, &opts);
+            assert_eq!(res.at("changed"), &json!(false), "state diff: {}", store.state);
+        }
+        assert_eq!(store.state.to_string(), snapshot);
+        assert_eq!(rx.try_iter().count(), 0);
+        let agy_log = tmp.path("agy-brain/conv-main-001/.system_generated/logs/transcript.jsonl");
+        let codex_log = tmp.path("codex-sessions/2026/12/11/rollout-main.jsonl");
+        assert_eq!(parses(&agy_log, KIND_AGY), 1);
+        assert_eq!(parses(&codex_log, KIND_CODEX), 1);
+
+        // Steps advancing in the Codex rollout replace that track's tasks only.
+        let mut body = fs::read_to_string(&codex_log).unwrap();
+        body.push_str(&(json!({"timestamp":iso_from_ms(now_ms()),"ordinal":5,"type":"response_item","payload":{"type":"function_call","name":"update_plan","arguments":{"plan":[
+            {"step":"Fix webhook signature","status":"completed"},
+            {"step":"Run regression tests","status":"completed"}]}}}).to_string() + "\n"));
+        body.push_str(&(json!({"timestamp":iso_from_ms(now_ms()),"type":"event_msg","payload":{"type":"task_complete"}}).to_string() + "\n"));
+        tmp.write_aged("codex-sessions/2026/12/11/rollout-main.jsonl", body, 5);
+        let res = sync_harness_session_into_store(&mut store, &opts);
+        assert_eq!(res.at("changed"), &json!(true));
+        assert_eq!(parses(&codex_log, KIND_CODEX), 2);
+        assert_eq!(parses(&agy_log, KIND_AGY), 1);
+        let state = &store.state;
+        assert_eq!(state.arr("tracks")[2].s("status"), "done");
+        assert_eq!(state.arr("agents")[2].s("status"), "idle");
+        let codex_tasks: Vec<&str> = state
+            .arr("tasks")
+            .iter()
+            .filter(|t| t.s("trackId") == "track-auto-codexcodex")
+            .map(|t| t.s("status"))
+            .collect();
+        assert_eq!(codex_tasks, ["done", "done"]);
+        assert_eq!(state.arr("tasks").len(), 6);
+
+        // The Antigravity conversation ages out of the window → its agent/track wind down.
+        let res = sync_harness_session_into_store(
+            &mut store,
+            &{
+                let mut o = opts.clone();
+                o.set("nowMs", (now_ms() + 3 * 3_600_000) as f64);
+                o
+            },
+        );
+        assert_eq!(res.at("count"), &json!(1), "only the live Claude process is still listed");
+        assert_eq!(store.state.arr("tracks")[0].s("status"), "done");
+        assert_eq!(store.state.arr("agents")[0].s("status"), "idle");
+    }
+
+    #[test]
+    fn transcript_listing_shapes() {
+        let tmp = TempDir::new("shapes");
+        let opts = discovery_fixture(&tmp);
+        let agy = list_active_antigravity_sessions(&json!({"brainDir": opts.s("brainDir")}));
+        assert_eq!(agy.as_array().unwrap().len(), 1);
+        let a = &agy[0];
+        let keys: Vec<&String> = a.as_object().unwrap().keys().collect();
+        assert_eq!(
+            keys,
+            ["provider", "sessionId", "rawConversationId", "name", "title", "model", "status", "alive",
+             "updatedAtMs", "updatedAt", "jsonlPath", "steps", "messages"]
+        );
+        assert_eq!(a.s("sessionId"), "agy-conv-main-001");
+        assert_eq!(a.s("status"), "busy");
+        assert_eq!(a.at("alive"), &json!(true));
+        assert_eq!(a.at("steps").to_string(), r#"[{"title":"分析日志结构","status":"done"},{"title":"实现零提示自动发现","status":"running"}]"#);
+        assert_eq!(a.arr("messages").len(), 1);
+        assert_eq!(a.arr("messages")[0].s("content"), "自动同步任务进度");
+        // Older than maxAgeMs → not listed (and not opened).
+        assert_eq!(list_active_antigravity_sessions(&json!({"brainDir": opts.s("brainDir"), "maxAgeMs": 1000})), json!([]));
+        assert_eq!(list_active_antigravity_sessions(&json!({"brainDir": opts.s("brainDir"), "maxSessions": 0})), json!([]));
+
+        let codex = list_active_codex_sessions(&json!({"codexSessionsDir": opts.s("codexSessionsDir")}));
+        assert_eq!(codex.as_array().unwrap().len(), 1);
+        let c = &codex[0];
+        let keys: Vec<&String> = c.as_object().unwrap().keys().collect();
+        assert_eq!(
+            keys,
+            ["provider", "sessionId", "cwd", "name", "title", "model", "status", "alive",
+             "updatedAtMs", "updatedAt", "jsonlPath", "steps", "messages"]
+        );
+        assert_eq!(c.s("name"), "billing-api");
+        assert_eq!(c.s("title"), "修复 webhook 签名");
+        assert_eq!(c.s("status"), "busy");
+        assert_eq!(c.arr("messages").len(), 2);
+        let rollout = c.s("jsonlPath").to_string();
+        // Same file through the single-file entry point, with an old mtime → idle and not alive.
+        let old = parse_codex_rollout(&rollout, Some((now_ms() - 3_600_000) as f64));
+        assert_eq!(old.s("status"), "idle");
+        assert_eq!(old.at("alive"), &json!(false));
+        assert!(old.at("updatedAtMs").is_i64(), "whole-millisecond values serialise as integers");
+        let sub = tmp.path("codex-sessions/2026/12/11/rollout-sub.jsonl");
+        assert_eq!(parse_codex_rollout(&sub, None), Value::Null);
+
+        // A Codex session in a temp directory is noise unless asked for.
+        tmp.write(
+            "codex-sessions/2026/12/11/rollout-tmp.jsonl",
+            json!({"type":"session_meta","payload":{"cwd":"/tmp/job-1"}}).to_string() + "\n",
+        );
+        set_age(Path::new(&tmp.path("codex-sessions/2026/12/11")), 5);
+        let codex = list_active_codex_sessions(&json!({"codexSessionsDir": opts.s("codexSessionsDir")}));
+        assert_eq!(codex.as_array().unwrap().len(), 1);
+        let codex = list_active_codex_sessions(&json!({"codexSessionsDir": opts.s("codexSessionsDir"), "includeEphemeral": true}));
+        assert_eq!(codex.as_array().unwrap().len(), 2);
+        let tmp_session = codex.as_array().unwrap().iter().find(|s| s.s("cwd") == "/tmp/job-1").unwrap();
+        // No id in the meta line → the file name is the id.
+        assert_eq!(tmp_session.s("sessionId"), "codex-rollout-tmp");
+        assert_eq!(tmp_session.s("title"), "job-1 任务");
+    }
+
+    #[cfg(unix)]
+    fn fake_claude(tmp: &TempDir, script: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tmp.write(".local/bin/claude", format!("#!/bin/sh\n{script}\n"));
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        tmp.0.to_string_lossy().into_owned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn forward_chat_modes() {
+        if std::env::var("VIBEPLAN_DISABLE_WAKE").ok().as_deref() == Some("1") {
+            return;
+        }
+        let tmp = TempDir::new("fwd");
+        let (sess, proj) = claude_fixture(&tmp);
+        let base = json!({"sessionsDir": sess, "projectsDir": proj});
+        let with_home = |home: &str, extra: Value| {
+            let mut o = base.clone();
+            o.set("homeDir", home);
+            crate::store::merge_into(&mut o, &extra);
+            o
+        };
+
+        // No session id → unavailable, before anything else is looked at.
+        assert_eq!(forward_chat_to_claude_session(&json!({}), "hi", &base).to_string(), r#"{"mode":"unavailable"}"#);
+        assert_eq!(forward_chat_to_claude_session(&Value::Null, "hi", &base).s("mode"), "unavailable");
+
+        // A live, non-idle session is never interrupted.
+        let busy = forward_chat_to_claude_session(&json!({"sessionId":"sid-beta-222"}), "hi", &base);
+        assert_eq!(
+            busy.to_string(),
+            r#"{"mode":"busy","reason":"主控会话 sid-beta 正在执行中，消息已转入通信总线防冲突"}"#
+        );
+
+        // Idle session + a `claude` on the lookup path → resumed with the trimmed stdout.
+        let ok_home = TempDir::new("fwd-ok");
+        let home = fake_claude(&ok_home, r#"printf '  reply to [%s] [%s] [%s] [%s] in %s  \n' "$1" "$2" "$3" "$4" "$(pwd)""#);
+        let cwd = tmp.mkdir("workdir");
+        let res = forward_chat_to_claude_session(
+            &json!({"sessionId":"sid-alpha-111","cwd":cwd}),
+            "你好 world",
+            &with_home(&home, json!({})),
+        );
+        assert_eq!(
+            res.to_string(),
+            json!({"mode":"resumed","reply":format!("reply to [--resume] [sid-alpha-111] [-p] [你好 world] in {cwd}")}).to_string()
+        );
+
+        // Non-zero exit → failed with stderr (trimmed, capped at 300 UTF-16 units).
+        let fail_home = TempDir::new("fwd-fail");
+        let home = fake_claude(&fail_home, r#"echo "  boom: $2  " >&2; exit 3"#);
+        let res = forward_chat_to_claude_session(&json!({"sessionId":"unknown-session"}), "x", &with_home(&home, json!({})));
+        assert_eq!(res.to_string(), r#"{"mode":"failed","error":"boom: unknown-session"}"#);
+
+        // Non-zero exit without stderr → Node's "Command failed: <command line>" message.
+        let quiet_home = TempDir::new("fwd-quiet");
+        let home = fake_claude(&quiet_home, "exit 1");
+        let res = forward_chat_to_claude_session(&json!({"sessionId":"s"}), "x", &with_home(&home, json!({})));
+        assert_eq!(res.s("mode"), "failed");
+        assert!(res.s("error").starts_with(&format!("Command failed: {home}/.local/bin/claude --resume s -p x --append-system-prompt 若是新功能")));
+        assert!(res.s("error").ends_with("过程复述。") && u16_len(res.s("error")) <= 300);
+
+        // A hung child is killed at the timeout.
+        let slow_home = TempDir::new("fwd-slow");
+        let home = fake_claude(&slow_home, "exec sleep 30");
+        let started = Instant::now();
+        let res = forward_chat_to_claude_session(&json!({"sessionId":"s"}), "x", &with_home(&home, json!({"timeoutMs": 300})));
+        assert_eq!(res.s("mode"), "failed");
+        assert!(started.elapsed() < Duration::from_secs(10), "took {:?}", started.elapsed());
+
+        // Output beyond 1 MiB kills the child and fails.
+        let loud_home = TempDir::new("fwd-loud");
+        let home = fake_claude(&loud_home, "exec yes aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let res = forward_chat_to_claude_session(&json!({"sessionId":"s"}), "x", &with_home(&home, json!({})));
+        assert_eq!(res.to_string(), r#"{"mode":"failed","error":"stdout maxBuffer length exceeded"}"#);
+    }
+
+    /// Manual, read-only comparison helper: `VP_SYNC_DUMP=<out.json> [VP_SYNC_OPTS=<json>]
+    /// cargo test session_sync::tests::dump_for_comparison -- --ignored`.
+    #[test]
+    #[ignore]
+    fn dump_for_comparison() {
+        let Ok(out) = std::env::var("VP_SYNC_DUMP") else { return };
+        let options: Value = std::env::var("VP_SYNC_OPTS")
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| json!({}));
+        let seed: Value = std::env::var("VP_SYNC_STATE")
+            .ok()
+            .and_then(|p| fs::read_to_string(p).ok())
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| json!({"milestones":[],"epics":[],"agents":[],"tracks":[],"tasks":[],"masterMessages":[]}));
+        let mut store = Store::in_memory(seed);
+        let claude = list_active_claude_sessions(&options);
+        let agy = list_active_antigravity_sessions(&options);
+        let codex = list_active_codex_sessions(&options);
+        let started = Instant::now();
+        let result = sync_harness_session_into_store(&mut store, &options);
+        let first = started.elapsed();
+        let started = Instant::now();
+        let mut later_changed = 0;
+        for _ in 0..20 {
+            if sync_harness_session_into_store(&mut store, &options).t("changed") {
+                later_changed += 1;
+            }
+        }
+        let later = started.elapsed() / 20;
+        eprintln!("first sync {first:?}, cached sync {later:?}, later ticks that changed: {later_changed}");
+        let plans: Vec<Value> = claude
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s.opt_s("jsonlPath"))
+            .map(|p| json!({"path": p, "plan": extract_plan_from_claude_jsonl(p), "conclusions": extract_conclusion_messages_from_claude_jsonl(p, 12)}))
+            .collect();
+        let dump = json!({"claude": claude, "agy": agy, "codex": codex, "plans": plans, "result": result, "state": store.state});
+        fs::write(out, serde_json::to_string_pretty(&dump).unwrap()).unwrap();
+    }
+}

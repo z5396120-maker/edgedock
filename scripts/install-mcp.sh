@@ -2,20 +2,20 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MCP_SCRIPT="$ROOT_DIR/bin/vibeplan-mcp.mjs"
+MCP_BIN="$ROOT_DIR/backend/target/release/vibeplan"
+# node is only used below to edit the clients' config files safely.
 NODE_BIN="$(command -v node)"
 
-if [ ! -x "$MCP_SCRIPT" ]; then
-  chmod +x "$MCP_SCRIPT"
+if [ ! -x "$MCP_BIN" ]; then
+  (cd "$ROOT_DIR/backend" && cargo build --release)
 fi
 
-echo "Using node: $NODE_BIN"
-echo "Using MCP server: $MCP_SCRIPT"
+echo "Using MCP server: $MCP_BIN mcp"
 
 # 1. Register into Claude Code (user scope)
 if command -v claude >/dev/null 2>&1; then
   claude mcp remove -s user vibeplan >/dev/null 2>&1 || true
-  claude mcp add --scope user vibeplan -- "$NODE_BIN" "$MCP_SCRIPT"
+  claude mcp add --scope user vibeplan -- "$MCP_BIN" mcp
   echo "[OK] Registered 'vibeplan' MCP server in Claude Code (user scope)."
 else
   echo "[SKIP] 'claude' CLI not found in PATH."
@@ -30,10 +30,10 @@ if [ -f "$CODEX_CFG" ]; then
   if [ ! -f "$CODEX_CFG.bak" ]; then
     cp "$CODEX_CFG" "$CODEX_CFG.bak"
   fi
-  "$NODE_BIN" - "$CODEX_CFG" "$NODE_BIN" "$MCP_SCRIPT" <<'EOF'
+  "$NODE_BIN" - "$CODEX_CFG" "$MCP_BIN" <<'EOF'
 import fs from 'node:fs';
 
-const [cfgPath, nodeBin, mcpScript] = process.argv.slice(2);
+const [cfgPath, mcpBin] = process.argv.slice(2);
 const raw = fs.readFileSync(cfgPath, 'utf8');
 const lines = raw.split(/\r?\n/);
 
@@ -59,8 +59,8 @@ while (out.length > 0 && out[out.length - 1].trim() === '') {
 
 out.push('');
 out.push('[mcp_servers.vibeplan]');
-out.push(`command = ${JSON.stringify(nodeBin)}`);
-out.push(`args = [${JSON.stringify(mcpScript)}]`);
+out.push(`command = ${JSON.stringify(mcpBin)}`);
+out.push('args = ["mcp"]');
 out.push('');
 
 fs.writeFileSync(cfgPath, out.join('\n'), 'utf8');
@@ -69,8 +69,8 @@ EOF
 else
   cat >"$CODEX_CFG" <<EOF
 [mcp_servers.vibeplan]
-command = "$NODE_BIN"
-args = ["$MCP_SCRIPT"]
+command = "$MCP_BIN"
+args = ["mcp"]
 EOF
   echo "[OK] Created $CODEX_CFG with 'vibeplan' MCP server."
 fi
@@ -82,10 +82,10 @@ if [ -d "$HOME/.gemini/config" ] || [ -f "$GEMINI_CFG" ]; then
   if [ -f "$GEMINI_CFG" ] && [ ! -f "$GEMINI_CFG.bak" ]; then
     cp "$GEMINI_CFG" "$GEMINI_CFG.bak"
   fi
-  "$NODE_BIN" - "$GEMINI_CFG" "$NODE_BIN" "$MCP_SCRIPT" <<'EOF'
+  "$NODE_BIN" - "$GEMINI_CFG" "$MCP_BIN" <<'EOF'
 import fs from 'node:fs';
 
-const [cfgPath, nodeBin, mcpScript] = process.argv.slice(2);
+const [cfgPath, mcpBin] = process.argv.slice(2);
 let parsed = { mcpServers: {} };
 if (fs.existsSync(cfgPath)) {
   const raw = fs.readFileSync(cfgPath, 'utf8').trim();
@@ -93,8 +93,8 @@ if (fs.existsSync(cfgPath)) {
 }
 parsed.mcpServers = parsed.mcpServers && typeof parsed.mcpServers === 'object' ? parsed.mcpServers : {};
 parsed.mcpServers.vibeplan = {
-  command: nodeBin,
-  args: [mcpScript],
+  command: mcpBin,
+  args: ['mcp'],
 };
 const tmp = `${cfgPath}.tmp`;
 fs.writeFileSync(tmp, JSON.stringify(parsed, null, 2) + '\n', 'utf8');
