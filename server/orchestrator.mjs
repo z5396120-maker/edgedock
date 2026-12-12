@@ -928,18 +928,33 @@ export async function chatWithMaster(store, { message, trackId, selectedOption, 
     }
   }
 
-  // Case 2c-pre: Forward directly to active linked Harness session (Claude Code) when idle
+  // Case 2c-pre: Forward directly to the SPECIFIC bound Harness session for this track (never cross-talk!)
+  const targetTrackForChat = trackId
+    ? state.tracks.find((t) => t.id === trackId) || null
+    : null;
+  const targetHarnessSession =
+    targetTrackForChat?.harnessSession ||
+    (targetTrackForChat?.sessionId
+      ? (state.harnessSessions || []).find((s) => s.sessionId === targetTrackForChat.sessionId)
+      : null) ||
+    (targetTrackForChat?.cwd
+      ? (state.harnessSessions || []).find((s) => s.cwd === targetTrackForChat.cwd)
+      : null) ||
+    (!targetTrackForChat ? state.harnessSession : null);
+
   if (
-    state.harnessSession?.provider === 'claude' &&
-    state.harnessSession?.sessionId &&
+    targetHarnessSession?.provider === 'claude' &&
+    targetHarnessSession?.sessionId &&
     !state.llmConfig?.enabled
   ) {
-    const fwd = await forwardChatToClaudeSession(state.harnessSession, cleanText);
+    const fwd = await forwardChatToClaudeSession(targetHarnessSession, cleanText);
     if (fwd.mode === 'resumed' && fwd.reply) {
       store.pushMasterMessage({
         role: 'master',
         kind: 'reply',
         source: 'harness-sync',
+        sessionId: targetHarnessSession.sessionId,
+        ...(targetTrackForChat ? { relatedTrackId: targetTrackForChat.id } : {}),
         content: fwd.reply,
       });
       store.broadcastState();
@@ -951,12 +966,15 @@ export async function chatWithMaster(store, { message, trackId, selectedOption, 
         to: 'claude',
         content: cleanText,
         kind: 'chat',
+        ...(targetTrackForChat ? { trackId: targetTrackForChat.id } : {}),
         pushToast: false,
       });
       store.pushMasterMessage({
         role: 'master',
         kind: 'brief',
         source: 'harness-sync',
+        sessionId: targetHarnessSession.sessionId,
+        ...(targetTrackForChat ? { relatedTrackId: targetTrackForChat.id } : {}),
         content: fwd.reason,
       });
       store.broadcastState();
@@ -1693,7 +1711,34 @@ export function quickStartPlan(store, payload = {}) {
 
   const prev = store.getState();
   const seed = createSeedState();
-  const replace = payload.replaceWorkspace !== false;
+  const incomingSessionKey =
+    typeof payload.sessionKey === 'string' && payload.sessionKey.trim()
+      ? payload.sessionKey.trim()
+      : undefined;
+  const incomingSessionId =
+    typeof payload.sessionId === 'string' && payload.sessionId.trim()
+      ? payload.sessionId.trim()
+      : undefined;
+  const incomingCwd =
+    typeof payload.cwd === 'string' && payload.cwd.trim() ? payload.cwd.trim() : undefined;
+
+  // Smart multi-thread protection: NEVER wipe another active session's concurrent main thread
+  // unless replaceWorkspace: true is explicitly requested!
+  const hasOtherActiveSessionTrack = Boolean(
+    incomingSessionKey &&
+      (prev.tracks || []).some(
+        (tr) =>
+          (tr.status === 'running' || tr.status === 'needs_input' || tr.status === 'pending') &&
+          tr.sessionKey &&
+          tr.sessionKey !== incomingSessionKey
+      )
+  );
+  const replace =
+    payload.replaceWorkspace === true
+      ? true
+      : payload.replaceWorkspace === false
+      ? false
+      : !hasOtherActiveSessionTrack;
   const projectName =
     typeof payload.projectName === 'string' && payload.projectName.trim()
       ? payload.projectName.trim()
@@ -1712,6 +1757,9 @@ export function quickStartPlan(store, payload = {}) {
   if (replace) {
     const realOrg = buildRealOrgForPlan(payload, modelQuotas);
     master = realOrg.masterAgent;
+    if (incomingSessionKey) master.sessionKey = incomingSessionKey;
+    if (incomingSessionId) master.sessionId = incomingSessionId;
+    if (incomingCwd) master.cwd = incomingCwd;
     agents = realOrg.agents;
     departments = realOrg.departments;
     commChannels = realOrg.commChannels;
@@ -1733,6 +1781,7 @@ export function quickStartPlan(store, payload = {}) {
       simulationRunning: false,
       quotaBalanceEnabled: Boolean(prev.quotaBalanceEnabled),
       harnessSession: prev.harnessSession || null,
+      harnessSessions: prev.harnessSessions || [],
       taskDurations: prev.taskDurations || {},
       agentMessages: prev.agentMessages || [],
       llmConfig,
@@ -1762,17 +1811,50 @@ export function quickStartPlan(store, payload = {}) {
       (typeof payload.master?.model === 'string' && payload.master.model.trim()) ||
       inferModelForClient(incomingMasterName, modelQuotas);
 
-    master = store.state.agents.find(
-      (a) => a.role === 'master' && a.name.toLowerCase() === incomingMasterName.toLowerCase()
-    );
+    // Match Master by exact (sessionKey/sessionId + client name) first so:
+    // (a) 2 concurrent windows of the SAME client (different sessionKeys) get separate Master threads;
+    // (b) a single MCP test/client explicitly starting a different Master (e.g., Codex App) creates a 2nd Master!
+    const masterNameMatches = (a) => {
+      const an = (a.name || '').toLowerCase();
+      const inc = incomingMasterName.toLowerCase();
+      return an === inc || an.startsWith(`${inc} ·`) || an.startsWith(`${inc} #`);
+    };
+    master =
+      (incomingSessionKey &&
+        store.state.agents.find(
+          (a) => a.role === 'master' && a.sessionKey === incomingSessionKey && masterNameMatches(a)
+        )) ||
+      (incomingSessionId &&
+        store.state.agents.find(
+          (a) => a.role === 'master' && a.sessionId === incomingSessionId && masterNameMatches(a)
+        )) ||
+      (!incomingSessionKey
+        ? store.state.agents.find((a) => a.role === 'master' && masterNameMatches(a))
+        : store.state.agents.find(
+            (a) => a.role === 'master' && !a.sessionKey && masterNameMatches(a)
+          )) ||
+      null;
 
     if (!master) {
       const masterCount = store.state.agents.filter((a) => a.role === 'master').length;
-      const baseId = makeMasterId(incomingMasterName);
+      const sameNameCount = store.state.agents.filter(
+        (a) => a.role === 'master' && a.name.toLowerCase().startsWith(incomingMasterName.toLowerCase())
+      ).length;
+      const folderTag =
+        sameNameCount > 0 && incomingCwd
+          ? incomingCwd.split(/[\\/]/).filter(Boolean).pop()
+          : '';
+      const displayName =
+        sameNameCount > 0
+          ? folderTag && !incomingMasterName.includes(folderTag)
+            ? `${incomingMasterName} · ${folderTag}`
+            : `${incomingMasterName} #${sameNameCount + 1}`
+          : incomingMasterName;
+      const baseId = makeMasterId(displayName);
       const uniqueId = store.state.agents.some((a) => a.id === baseId) ? uid('agent-master') : baseId;
       master = {
         id: uniqueId,
-        name: incomingMasterName,
+        name: displayName,
         role: 'master',
         title:
           (typeof payload.master?.title === 'string' && payload.master.title.trim()) ||
@@ -1781,11 +1863,19 @@ export function quickStartPlan(store, payload = {}) {
         tier: 'flagship',
         status: 'planning',
         avatarColor: MASTER_COLORS[masterCount % MASTER_COLORS.length],
+        ...(incomingSessionKey ? { sessionKey: incomingSessionKey } : {}),
+        ...(incomingSessionId ? { sessionId: incomingSessionId } : {}),
+        ...(incomingCwd ? { cwd: incomingCwd } : {}),
         createdAt: nowIso(),
       };
       store.state.agents.push(master);
-    } else if (typeof payload.master?.model === 'string' && payload.master.model.trim()) {
-      master.model = payload.master.model.trim();
+    } else {
+      if (typeof payload.master?.model === 'string' && payload.master.model.trim()) {
+        master.model = payload.master.model.trim();
+      }
+      if (incomingSessionKey && !master.sessionKey) master.sessionKey = incomingSessionKey;
+      if (incomingSessionId && !master.sessionId) master.sessionId = incomingSessionId;
+      if (incomingCwd && !master.cwd) master.cwd = incomingCwd;
     }
 
     // Collect sub-agents requested for this task segment
@@ -1945,6 +2035,11 @@ export function quickStartPlan(store, payload = {}) {
 
   const nextTrackNum = (state.tracks?.length || 0) + 1;
   const trackId = uid('track');
+  const matchedLiveSession =
+    (incomingSessionId &&
+      (state.harnessSessions || []).find((s) => s.sessionId === incomingSessionId)) ||
+    (incomingCwd && (state.harnessSessions || []).find((s) => s.cwd === incomingCwd)) ||
+    null;
   const track = {
     id: trackId,
     epicId,
@@ -1959,6 +2054,10 @@ export function quickStartPlan(store, payload = {}) {
         ? `来源：${payload.sourceClient}`
         : planTitle,
     ownerAgentId: master?.id || 'agent-atlas',
+    ...(incomingSessionKey ? { sessionKey: incomingSessionKey } : {}),
+    ...(incomingSessionId ? { sessionId: incomingSessionId } : {}),
+    ...(incomingCwd ? { cwd: incomingCwd } : {}),
+    ...(matchedLiveSession ? { harnessSession: matchedLiveSession } : {}),
     createdAt: nowIso(),
     updatedAt: nowIso(),
     logs: [

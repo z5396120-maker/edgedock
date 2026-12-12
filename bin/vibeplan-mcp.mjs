@@ -8,6 +8,14 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const BASE_URL = (process.env.VIBEPLAN_URL || 'http://127.0.0.1:3456').replace(/\/$/, '');
+const MCP_SESSION_KEY =
+  process.env.VIBEPLAN_SESSION_KEY ||
+  process.env.CLAUDE_SESSION_ID ||
+  process.env.CODEX_SESSION_ID ||
+  `mcp-${process.pid}-${Date.now().toString(36)}`;
+const MCP_SESSION_ID = process.env.CLAUDE_SESSION_ID || process.env.CODEX_SESSION_ID || undefined;
+const MCP_CWD = process.cwd();
+let boundTrackId = null;
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2025-03-26', '2024-11-05']);
 
@@ -16,7 +24,7 @@ const SERVER_INSTRUCTIONS = [
   'Rules:',
   '1. Align Before Coding (New Features/Tasks): First restate the user\'s desired outcome in plain, non-technical language, then ask clarifying questions one by one for every unclear point (with recommended options). Do NOT edit code or start execution until all points are clear and confirmed.',
   '2. Conclusion-Only: During execution, NEVER output intermediate thinking or process narration; output final conclusions only.',
-  '3. Tasks >=2 steps: call vibeplan_start_plan once with real master(name,model) & sourceClient; set steps[].agent/org[] only for real collaborators (omit for solo); keep replaceWorkspace:true.',
+  '3. Multi-Thread Safe Plans (>=2 steps): call vibeplan_start_plan once with real master(name,model) & sourceClient; omit replaceWorkspace (auto-isolates concurrent main tasks by session/cwd); set steps[].agent/org[] only for real sub-agent collaborators.',
   '4. Save Tokens, Cache-Aware Dispatch & Balance Quotas: follow routing.disp.act ("solo" keeps hot cache in Master; "spawn_*" dispatches Sub-Agent by difficulty); if routing.bal=true, prefer routing.pick / routing.peer to balance quotas.',
   '5. Low-token updates: call vibeplan_update on step done/blocked or batch updates[]; scale 0%/15%/50%/80%/100%; summary<=40 chars.',
   '6. Finish via report + reportKind:"review" on final vibeplan_update.',
@@ -310,9 +318,12 @@ async function checkHumanResponse({ trackId, waitSeconds = 0, sinceTimestamp }) 
     if (!track) {
       throw new Error(`Track not found: ${trackId}`);
     }
+    const activeTracks = (state.tracks || []).filter((t) => t.status !== 'superseded');
+    const isSingleTrack = activeTracks.length <= 1;
     const userMessages = (state.masterMessages || []).filter(
       (m) =>
         m.role === 'user' &&
+        (m.relatedTrackId === trackId || (isSingleTrack && !m.relatedTrackId)) &&
         (!sinceTimestamp || (m.timestamp && m.timestamp > sinceTimestamp))
     );
     const latestUserMsg = userMessages[userMessages.length - 1] || null;
@@ -372,7 +383,14 @@ async function fetchCompactRouting(planArgs = null) {
 async function handleToolCall(name, args = {}) {
   switch (name) {
     case 'vibeplan_start_plan': {
-      const res = await apiJson('POST', '/api/plans/quick-start', args);
+      const enriched = {
+        ...args,
+        sessionKey: args.sessionKey || MCP_SESSION_KEY,
+        ...(args.sessionId || MCP_SESSION_ID ? { sessionId: args.sessionId || MCP_SESSION_ID } : {}),
+        cwd: args.cwd || MCP_CWD,
+      };
+      const res = await apiJson('POST', '/api/plans/quick-start', enriched);
+      if (res.track?.id) boundTrackId = res.track.id;
       const routing = await fetchCompactRouting(args);
       return {
         ok: true,
@@ -412,7 +430,7 @@ async function handleToolCall(name, args = {}) {
       let updated = 0;
       let pct;
       let trackStatus;
-      let lastTrackId = args.trackId;
+      let lastTrackId = args.trackId || boundTrackId;
 
       for (const item of items) {
         const res = await apiJson(
@@ -511,6 +529,7 @@ async function handleToolCall(name, args = {}) {
         changeReason: reason || changeReason || 'Plan updated',
         tasks: normalizedTasks,
       });
+      if (res.track?.id) boundTrackId = res.track.id;
       return {
         ok: true,
         trackId: res.id,
