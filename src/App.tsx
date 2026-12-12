@@ -2,18 +2,16 @@ import { useEffect, useState } from 'react';
 import {
   Building2,
   GitFork,
-  SkipForward,
+  Palette,
   Sparkles,
 } from 'lucide-react';
 import { api } from './api';
-import type { NotificationItem, WorkspaceState } from './types';
+import type { NotificationItem, UiSkin, WorkspaceState } from './types';
 import { HeaderBar } from './components/HeaderBar';
 import { AgentRoster, type ViewMode } from './components/AgentRoster';
 import { PlanGraphView } from './components/PlanGraphView';
 import { TrackDetailDrawer } from './components/TrackDetailDrawer';
 import { ForkTrackModal } from './components/ForkTrackModal';
-import { NewFeatureModal } from './components/NewFeatureModal';
-import { SpawnAgentModal } from './components/SpawnAgentModal';
 import { ActionInboxDrawer } from './components/ActionInboxDrawer';
 import { SettingsModal } from './components/SettingsModal';
 import { ToastStack } from './components/ToastStack';
@@ -25,6 +23,13 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
 
   const [layoutMode, setLayoutMode] = useState<'dock' | 'full'>('dock');
+  const [uiSkin, setUiSkin] = useState<UiSkin>(() => {
+    if (typeof window === 'undefined') return 'midnight';
+    const param = new URLSearchParams(window.location.search).get('skin');
+    if (param === 'orca' || param === 'midnight') return param;
+    const saved = window.localStorage.getItem('vibeplan-ui-skin');
+    return saved === 'orca' ? 'orca' : 'midnight';
+  });
   const [dockState, setDockState] = useState<DockState>('peek');
   const [dockSide, setDockSide] = useState<DockSide>('right');
   const [dockSelectedTrackId, setDockSelectedTrackId] = useState<string | null>(null);
@@ -38,8 +43,6 @@ export default function App() {
   const [detailTrackId, setDetailTrackId] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<'tasks' | 'lineage' | 'logs'>('tasks');
   const [forkTrackId, setForkTrackId] = useState<string | null>(null);
-  const [newFeatureOpen, setNewFeatureOpen] = useState(false);
-  const [spawnAgentOpen, setSpawnAgentOpen] = useState(false);
   const [inboxOpen, setInboxOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toasts, setToasts] = useState<NotificationItem[]>([]);
@@ -51,6 +54,19 @@ export default function App() {
         (window as unknown as { webkit?: { messageHandlers?: { vibeplan?: unknown } } })
           .webkit?.messageHandlers?.vibeplan
       ));
+
+  const toggleUiSkin = () => {
+    setUiSkin((prev) => (prev === 'midnight' ? 'orca' : 'midnight'));
+  };
+
+  useEffect(() => {
+    document.documentElement.dataset.skin = uiSkin;
+    try {
+      window.localStorage.setItem('vibeplan-ui-skin', uiSkin);
+    } catch {
+      // ignore storage errors
+    }
+  }, [uiSkin]);
 
   useEffect(() => {
     if (!isDesktopApp) return;
@@ -72,6 +88,8 @@ export default function App() {
         setLayoutMode('full');
       } else if (cmd === 'toggleSide') {
         setDockSide((s) => (s === 'right' ? 'left' : 'right'));
+      } else if (cmd === 'toggleSkin') {
+        setUiSkin((s) => (s === 'midnight' ? 'orca' : 'midnight'));
       }
     };
     return () => {
@@ -93,18 +111,14 @@ export default function App() {
       layoutMode,
       dockState,
       dockSide,
-      hasModal: Boolean(
-        newFeatureOpen || forkTrackId || spawnAgentOpen || settingsOpen || inboxOpen
-      ),
+      hasModal: Boolean(forkTrackId || settingsOpen || inboxOpen),
     });
   }, [
     isDesktopApp,
     layoutMode,
     dockState,
     dockSide,
-    newFeatureOpen,
     forkTrackId,
-    spawnAgentOpen,
     settingsOpen,
     inboxOpen,
   ]);
@@ -221,12 +235,13 @@ export default function App() {
                 路线图谱
               </button>
               <button
-                className="btn btn-glass-tinted"
+                className="btn btn-glass"
                 style={{ padding: '4px 10px', fontSize: 11.5 }}
-                onClick={() => api.stepSimulation()}
+                onClick={toggleUiSkin}
+                title="切换界面皮肤（玻璃 ↔ Orca 极简哑光）"
               >
-                <SkipForward size={12} />
-                单步
+                <Palette size={12} />
+                {uiSkin === 'orca' ? 'Orca' : '玻璃'}
               </button>
             </div>
           )}
@@ -234,6 +249,8 @@ export default function App() {
           <SideDockWidget
             dockState={dockState}
             dockSide={dockSide}
+            uiSkin={uiSkin}
+            onToggleSkin={toggleUiSkin}
             selectedTrackId={dockSelectedTrackId}
             milestones={state.milestones}
             epics={state.epics}
@@ -247,9 +264,9 @@ export default function App() {
             masterMessages={state.masterMessages || []}
             masterChatOpen={masterChatOpen}
             openMasterNonce={openMasterNonce}
-            simulationRunning={state.simulationRunning}
             quotaBalanceEnabled={Boolean(state.quotaBalanceEnabled)}
             harnessSession={state.harnessSession || null}
+            harnessSessions={state.harnessSessions || []}
             onToggleQuotaBalance={async () => {
               await api.toggleQuotaBalance();
             }}
@@ -261,9 +278,6 @@ export default function App() {
               setLayoutMode('full');
             }}
             onToggleMasterChat={() => setMasterChatOpen((v) => !v)}
-            onOpenNewFeature={() => setNewFeatureOpen(true)}
-            onToggleSim={() => api.toggleSimulation()}
-            onStepSim={() => api.stepSimulation()}
             onOpenFork={(id) => setForkTrackId(id)}
             onRestoreTrack={async (id) => {
               await api.restoreTrack(id);
@@ -285,22 +299,19 @@ export default function App() {
             agents={state.agents}
             selectedAgentId={selectedAgentId}
             onSelectAgent={setSelectedAgentId}
-            onOpenSpawnAgent={() => setSpawnAgentOpen(true)}
             onOpenSettings={() => setSettingsOpen(true)}
           />
 
           <div className="workspace-main">
             <HeaderBar
               activeView={activeView}
+              uiSkin={uiSkin}
+              onToggleSkin={toggleUiSkin}
               totalTracks={state.tracks.length}
               supersededCount={supersededCount}
               showSuperseded={showSuperseded}
               onToggleSuperseded={() => setShowSuperseded((v) => !v)}
               unreadInboxCount={unreadInboxCount}
-              simulationRunning={state.simulationRunning}
-              onToggleSim={() => api.toggleSimulation()}
-              onStepSim={() => api.stepSimulation()}
-              onOpenNewFeature={() => setNewFeatureOpen(true)}
               onOpenInbox={() => setInboxOpen(true)}
               onEnterDockMode={() => {
                 setLayoutMode('dock');
@@ -334,7 +345,7 @@ export default function App() {
                 onDeleteChannel={async (channelId) => {
                   await api.deleteCommChannel(channelId);
                 }}
-                onOpenSpawnAgent={() => setSpawnAgentOpen(true)}
+                onOpenSpawnAgent={() => {}}
               />
             )}
 
@@ -392,25 +403,6 @@ export default function App() {
         onClose={() => setForkTrackId(null)}
         onSubmit={async (id, payload) => {
           await api.forkTrack(id, payload);
-        }}
-      />
-
-      <NewFeatureModal
-        open={newFeatureOpen}
-        milestones={state.milestones}
-        onClose={() => setNewFeatureOpen(false)}
-        onSubmit={async (payload) => {
-          await api.createFeature(payload);
-        }}
-      />
-
-      <SpawnAgentModal
-        open={spawnAgentOpen}
-        departments={state.departments || []}
-        agents={state.agents}
-        onClose={() => setSpawnAgentOpen(false)}
-        onSubmit={async (payload) => {
-          await api.spawnAgent(payload);
         }}
       />
 

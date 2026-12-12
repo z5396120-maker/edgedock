@@ -2,7 +2,6 @@ import {
   Building2,
   Crown,
   GitFork,
-  Plus,
   Settings,
   Sparkles,
 } from 'lucide-react';
@@ -17,7 +16,6 @@ interface AgentRosterProps {
   agents: Agent[];
   selectedAgentId: string | null;
   onSelectAgent: (agentId: string | null) => void;
-  onOpenSpawnAgent: () => void;
   onOpenSettings: () => void;
 }
 
@@ -28,7 +26,6 @@ export function AgentRoster({
   agents,
   selectedAgentId,
   onSelectAgent,
-  onOpenSpawnAgent,
   onOpenSettings,
 }: AgentRosterProps) {
   const masterAgents = agents.filter((a) => a.role === 'master');
@@ -112,15 +109,7 @@ export function AgentRoster({
 
       <div className="rail-roster">
         <div className="sidebar-section-header" style={{ padding: '0 4px' }}>
-          <span className="sidebar-title">团队 · {agents.length} 人</span>
-          <button
-            className="btn btn-ghost"
-            style={{ padding: '2px 6px', fontSize: 11 }}
-            onClick={onOpenSpawnAgent}
-          >
-            <Plus size={12} />
-            派生
-          </button>
+          <span className="sidebar-title">实时成员 · {agents.length}</span>
         </div>
 
         <div className="rail-agent-list">

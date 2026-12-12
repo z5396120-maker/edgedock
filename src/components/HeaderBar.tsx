@@ -1,38 +1,35 @@
-import { Bell, Download, GitBranch, PanelRight, Pause, Play, Plus, SkipForward } from 'lucide-react';
+import { Bell, Download, GitBranch, Palette, PanelRight } from 'lucide-react';
 import { api } from '../api';
+import type { UiSkin } from '../types';
 import type { ViewMode } from './AgentRoster';
 
 interface HeaderBarProps {
   activeView: ViewMode;
+  uiSkin: UiSkin;
+  onToggleSkin: () => void;
   totalTracks: number;
   supersededCount: number;
   showSuperseded: boolean;
   onToggleSuperseded: () => void;
   unreadInboxCount: number;
-  simulationRunning: boolean;
-  onToggleSim: () => void;
-  onStepSim: () => void;
-  onOpenNewFeature: () => void;
   onOpenInbox: () => void;
   onEnterDockMode: () => void;
 }
 
 const VIEW_TITLES: Record<ViewMode, string> = {
-  org: '组织架构图',
+  org: '多主线拓扑与跨端总线',
   graph: '路线图谱 · 详细计划与进度',
 };
 
 export function HeaderBar({
   activeView,
+  uiSkin,
+  onToggleSkin,
   totalTracks,
   supersededCount,
   showSuperseded,
   onToggleSuperseded,
   unreadInboxCount,
-  simulationRunning,
-  onToggleSim,
-  onStepSim,
-  onOpenNewFeature,
   onOpenInbox,
   onEnterDockMode,
 }: HeaderBarProps) {
@@ -41,7 +38,7 @@ export function HeaderBar({
       <div className="header-left">
         <span className="header-view-title">{VIEW_TITLES[activeView]}</span>
         <span className="header-stats">
-          {totalTracks} 条线 · {supersededCount} 条已作废
+          {totalTracks} 条主线 · {supersededCount} 条已作废
         </span>
       </div>
 
@@ -56,17 +53,6 @@ export function HeaderBar({
             作废分支 ({supersededCount})
           </button>
         )}
-
-        <div className="sim-group">
-          <button className="btn" onClick={onToggleSim} title="自动推进运行中的子任务">
-            {simulationRunning ? <Pause size={13} /> : <Play size={13} />}
-            {simulationRunning ? '暂停' : '推演'}
-          </button>
-          <button className="btn" onClick={onStepSim} title="手动推进一个执行步长">
-            <SkipForward size={13} />
-            单步
-          </button>
-        </div>
 
         <a
           className="btn"
@@ -86,9 +72,13 @@ export function HeaderBar({
           )}
         </button>
 
-        <button className="btn btn-primary" onClick={onOpenNewFeature}>
-          <Plus size={13} />
-          新功能
+        <button
+          className="btn"
+          onClick={onToggleSkin}
+          title="切换界面皮肤（Midnight 玻璃 ↔ Orca 哑光极简）"
+        >
+          <Palette size={13} />
+          {uiSkin === 'orca' ? '皮肤 · Orca' : '皮肤 · 玻璃'}
         </button>
 
         <button

@@ -18,6 +18,9 @@ export interface Agent {
   lastActiveTrackId?: string;
   currentTaskId?: string;
   currentTrackId?: string;
+  sessionKey?: string;
+  sessionId?: string;
+  cwd?: string;
   createdAt: string;
 }
 
@@ -70,6 +73,8 @@ export interface Epic {
   order: number;
 }
 
+export type UiSkin = 'midnight' | 'orca';
+
 export type TrackStatus =
   | 'pending'
   | 'running'
@@ -103,6 +108,10 @@ export interface Track {
   title: string;
   description: string;
   ownerAgentId?: string;
+  sessionKey?: string;
+  sessionId?: string;
+  cwd?: string;
+  harnessSession?: HarnessSession | null;
   version: number;
   lineageId: string;
   status: TrackStatus;
@@ -180,6 +189,7 @@ export interface MasterMessage {
   id: string;
   externalId?: string;
   source?: string;
+  sessionId?: string;
   role: 'master' | 'user';
   timestamp: string;
   content: string;
@@ -195,6 +205,7 @@ export interface HarnessSession {
   cwd?: string;
   name?: string;
   status?: string;
+  alive?: boolean;
   updatedAt?: string;
 }
 
@@ -247,6 +258,7 @@ export interface WorkspaceState {
   agentMessages?: AgentBusMessage[];
   quotaBalanceEnabled?: boolean;
   harnessSession?: HarnessSession | null;
+  harnessSessions?: HarnessSession[];
   pendingAlignment?: PendingAlignment | null;
 }
 

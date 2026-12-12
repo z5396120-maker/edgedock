@@ -15,15 +15,12 @@ import {
   Info,
   Maximize2,
   MessageSquare,
-  Pause,
+  Palette,
   Pin,
-  Play,
-  Plus,
   RotateCcw,
   Scale,
   Send,
   Shield,
-  SkipForward,
   Sparkles,
   User,
   X,
@@ -43,6 +40,7 @@ import {
   type RevisionEvent,
   type Task,
   type Track,
+  type UiSkin,
 } from '../types';
 import { ProgressRing } from './ProgressRing';
 
@@ -54,6 +52,8 @@ type BookmarkTarget = { kind: 'master' } | { kind: 'agent'; agentId: string } | 
 interface SideDockWidgetProps {
   dockState: DockState;
   dockSide: DockSide;
+  uiSkin?: UiSkin;
+  onToggleSkin?: () => void;
   selectedTrackId: string | null;
   milestones: Milestone[];
   epics: Epic[];
@@ -67,18 +67,15 @@ interface SideDockWidgetProps {
   masterMessages: MasterMessage[];
   masterChatOpen: boolean;
   openMasterNonce: number;
-  simulationRunning: boolean;
   quotaBalanceEnabled?: boolean;
   harnessSession?: HarnessSession | null;
+  harnessSessions?: HarnessSession[];
   onToggleQuotaBalance?: () => Promise<void>;
   onChangeDockState: (state: DockState) => void;
   onToggleSide: () => void;
   onSelectTrack: (trackId: string | null) => void;
   onEnterFullMode: (initialView?: 'org' | 'graph') => void;
   onToggleMasterChat: () => void;
-  onOpenNewFeature: () => void;
-  onToggleSim: () => void;
-  onStepSim: () => void;
   onOpenFork: (trackId: string) => void;
   onRestoreTrack: (trackId: string) => Promise<void>;
   onRespond: (
@@ -141,6 +138,8 @@ function quotaTone(pct: number): string {
 export function SideDockWidget({
   dockState,
   dockSide,
+  uiSkin = 'midnight',
+  onToggleSkin,
   selectedTrackId,
   milestones,
   epics,
@@ -154,18 +153,15 @@ export function SideDockWidget({
   masterMessages,
   masterChatOpen,
   openMasterNonce,
-  simulationRunning,
   quotaBalanceEnabled = false,
   harnessSession = null,
+  harnessSessions = [],
   onToggleQuotaBalance,
   onChangeDockState,
   onToggleSide,
   onSelectTrack,
   onEnterFullMode,
   onToggleMasterChat,
-  onOpenNewFeature,
-  onToggleSim,
-  onStepSim,
   onOpenFork,
   onRestoreTrack,
   onRespond,
@@ -184,6 +180,7 @@ export function SideDockWidget({
   const [showClosedSubs, setShowClosedSubs] = useState(false);
   const [expandedAgents, setExpandedAgents] = useState<Record<string, boolean>>({});
   const [showAllQuotas, setShowAllQuotas] = useState(false);
+  const [showThreadList, setShowThreadList] = useState(true);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -329,6 +326,41 @@ export function SideDockWidget({
   const supersededTracks = selectedScope.mSupersededTracks;
   const overallProgress = selectedScope.mProgress;
 
+  // Sort parallel Master threads cleanly: Needs You (alert) > Working > Idle
+  const orderedMasters = [...effectiveMasters].sort((a, b) => {
+    const sa = getMasterScope(a);
+    const sb = getMasterScope(b);
+    if (sa.mHasAlert !== sb.mHasAlert) return sa.mHasAlert ? -1 : 1;
+    if (sa.mIsWorking !== sb.mIsWorking) return sa.mIsWorking ? -1 : 1;
+    return 0;
+  });
+
+  // Resolve the EXACT bound live session & scoped messages for the currently selected Main Thread
+  const currentPrimaryTrack =
+    (selectedTrackId ? tracks.find((t) => t.id === selectedTrackId) : null) ||
+    activeTracks[0] ||
+    null;
+  const activeThreadSession: HarnessSession | null =
+    currentPrimaryTrack?.harnessSession ||
+    (currentPrimaryTrack?.sessionId
+      ? harnessSessions.find((s) => s.sessionId === currentPrimaryTrack.sessionId) || null
+      : null) ||
+    (master?.sessionId
+      ? harnessSessions.find((s) => s.sessionId === master.sessionId) || null
+      : null) ||
+    (currentPrimaryTrack?.cwd
+      ? harnessSessions.find((s) => s.cwd === currentPrimaryTrack.cwd) || null
+      : null) ||
+    (effectiveMasters.length <= 1 ? harnessSession : null);
+
+  const scopedMasterMessages = masterMessages.filter((m) => {
+    if (effectiveMasters.length <= 1) return true;
+    if (m.relatedTrackId && selectedScope.mTrackIds.has(m.relatedTrackId)) return true;
+    if (activeThreadSession?.sessionId && m.sessionId === activeThreadSession.sessionId) return true;
+    if (master?.sessionId && m.sessionId === master.sessionId) return true;
+    return false;
+  });
+
   const isTucked = dockState === 'collapsed';
   const showPopover = dockState === 'expanded' && effectiveBookmark !== null;
 
@@ -402,7 +434,10 @@ export function SideDockWidget({
     setChatInput('');
     setSubmitting(true);
     try {
-      await onMasterChat({ message: text });
+      await onMasterChat({
+        message: text,
+        ...(currentPrimaryTrack ? { trackId: currentPrimaryTrack.id } : {}),
+      });
     } finally {
       setSubmitting(false);
     }
@@ -571,13 +606,6 @@ export function SideDockWidget({
                     )}
                   </div>
                 )}
-              </div>
-
-              <div className="panel-footer">
-                <button className="btn btn-primary" onClick={onOpenNewFeature}>
-                  <Plus size={12} />
-                  主控出新功能
-                </button>
               </div>
             </>
           )}
@@ -931,17 +959,17 @@ export function SideDockWidget({
                   <strong style={{ fontSize: 12.5 }}>
                     与 {master?.name || '主控'} 对话
                   </strong>
-                  {harnessSession && (
+                  {activeThreadSession && (
                     <span
                       className="dock-sync-pill"
-                      title={`已关联原会话 ${harnessSession.sessionId}（仅同步结论）`}
+                      title={`已精准绑定会话 ${activeThreadSession.sessionId}${activeThreadSession.cwd ? ` (${activeThreadSession.cwd})` : ''}（仅同步结论）`}
                     >
                       <span
                         className={`dot ${
-                          harnessSession.status === 'idle' ? 'idle' : 'working'
+                          activeThreadSession.status === 'idle' ? 'idle' : 'working'
                         }`}
                       />
-                      同步 {harnessSession.provider === 'claude' ? 'Claude Code' : harnessSession.provider} · 仅结论
+                      同步 {activeThreadSession.provider === 'claude' ? 'Claude' : activeThreadSession.provider} · {activeThreadSession.sessionId.slice(0, 6)}
                     </span>
                   )}
                   <span className="model-chip">{master?.model}</span>
@@ -951,7 +979,12 @@ export function SideDockWidget({
                     className="btn btn-glass-tinted"
                     style={{ padding: '3px 9px', fontSize: 11 }}
                     disabled={submitting}
-                    onClick={() => onMasterChat({ message: '汇报一下当前进度' })}
+                    onClick={() =>
+                      onMasterChat({
+                        message: '汇报一下当前进度',
+                        ...(currentPrimaryTrack ? { trackId: currentPrimaryTrack.id } : {}),
+                      })
+                    }
                   >
                     汇报进度
                   </button>
@@ -967,7 +1000,11 @@ export function SideDockWidget({
               </div>
 
               <div className="popover-chat-list" style={{ padding: '10px 12px' }}>
-                {masterMessages.map((msg) => (
+                {scopedMasterMessages.length === 0 ? (
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)', padding: '12px 4px', textAlign: 'center' }}>
+                    此主线暂无对话记录，直接输入即可精准发送给 {master?.name || '当前主控'}。
+                  </div>
+                ) : scopedMasterMessages.map((msg) => (
                   <div key={msg.id} className={`chat-bubble ${msg.role}`}>
                     <div className="chat-meta">
                       <span>{msg.role === 'master' ? `${master?.name || 'Atlas'}（主控）` : '你'}</span>
@@ -1173,7 +1210,7 @@ export function SideDockWidget({
             <ChevronsUpDown size={14} />
           </button>
 
-          {effectiveMasters.map((m) => {
+          {orderedMasters.map((m) => {
             const scope = getMasterScope(m);
             const isSelected = selectedMaster?.id === m.id;
             const accent = m.avatarColor || '#3b82f6';
@@ -1208,14 +1245,18 @@ export function SideDockWidget({
           })}
 
           <div className="dock-rail-quotas" title="模型额度">
-            {modelQuotas.slice(0, 3).map((q, idx) => (
-              <div key={q.model} className="dock-rail-qtrack">
-                <div
-                  className={`dock-rail-qfill q-${idx}`}
-                  style={{ width: `${typeof q.remainingPct === 'number' ? q.remainingPct : 100}%` }}
-                />
-              </div>
-            ))}
+            {modelQuotas.slice(0, 3).map((q, idx) => {
+              const hasPct = typeof q.remainingPct === 'number' && Number.isFinite(q.remainingPct);
+              const low = hasPct && (q.remainingPct as number) <= 15;
+              return (
+                <div key={q.model} className="dock-rail-qtrack">
+                  <div
+                    className={`dock-rail-qfill q-${idx} ${low ? 'is-low' : ''} ${hasPct ? '' : 'is-usage-only'}`}
+                    style={{ width: `${hasPct ? Math.max(4, q.remainingPct as number) : 40}%` }}
+                  />
+                </div>
+              );
+            })}
           </div>
         </div>
       ) : (
@@ -1235,24 +1276,20 @@ export function SideDockWidget({
             </button>
 
             <div className="dock-top-actions">
-              <button
-                className={`dock-top-icon-btn ${simulationRunning ? 'is-active-amber' : ''}`}
-                onClick={onToggleSim}
-                title={simulationRunning ? '暂停自动推演' : '开启自动推演'}
-              >
-                {simulationRunning ? <Pause size={13} /> : <Play size={13} />}
-              </button>
-              <button
-                className="dock-top-icon-btn"
-                onClick={onStepSim}
-                title="单步推进"
-              >
-                <SkipForward size={13} />
-              </button>
+              {onToggleSkin && (
+                <button
+                  className={`dock-skin-pill ${uiSkin === 'orca' ? 'is-orca' : ''}`}
+                  onClick={onToggleSkin}
+                  title={`当前皮肤：${uiSkin === 'orca' ? 'Orca 哑光极简' : 'Midnight 暗夜玻璃'}（点击切换）`}
+                >
+                  <Palette size={11} />
+                  <span>{uiSkin === 'orca' ? 'Orca' : '玻璃'}</span>
+                </button>
+              )}
               <button
                 className="dock-top-icon-btn"
                 onClick={() => onEnterFullMode('org')}
-                title="全屏工作台（组织架构与路线图谱）"
+                title="全屏工作台（多主线拓扑、总线与路线图谱）"
               >
                 <Maximize2 size={13} />
               </button>
@@ -1266,29 +1303,96 @@ export function SideDockWidget({
             </div>
           </div>
 
-          {/* Parallel Master Switcher (only shown when >= 2 Master Agents run in parallel) */}
-          {effectiveMasters.length > 1 && (
-            <div className="dock-master-switcher">
-              {effectiveMasters.map((m) => {
-                const scope = getMasterScope(m);
-                const active = selectedMaster?.id === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    className={`dock-master-tab ${active ? 'is-active' : ''} ${
-                      scope.mIsWorking ? 'is-working-breathe' : ''
-                    }`}
-                    onClick={() => selectMaster(m.id, false)}
-                    title={`切换查看 ${m.name} 的计划与 Sub-Agent`}
-                  >
-                    {scope.mIsWorking && <span className="dock-live-pulse-dot" />}
-                    <span className="dock-master-tab-name">{m.name}</span>
-                    <span className="dock-master-tab-pct">{scope.mProgress}%</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          {/* Parallel Main-Thread Switcher (Clear Vertical List: Needs You > Running > Idle) */}
+          {orderedMasters.length > 1 && (() => {
+            const runningCnt = orderedMasters.filter((m) => getMasterScope(m).mIsWorking).length;
+            const alertCnt = orderedMasters.filter((m) => getMasterScope(m).mHasAlert).length;
+            const clientTagFor = (m: Agent) => {
+              const label = `${m.name} ${m.model}`.toLowerCase();
+              if (label.includes('antigravity') || label.includes('gemini')) return { text: 'AGY', cls: 'agy' };
+              if (label.includes('codex') || label.includes('gpt')) return { text: 'CDX', cls: 'codex' };
+              return { text: 'CC', cls: 'claude' };
+            };
+
+            return (
+              <div className="dock-thread-list-wrap">
+                <button
+                  className="dock-thread-list-head"
+                  onClick={() => setShowThreadList((v) => !v)}
+                  title="展开或折叠并行主线切换列表"
+                >
+                  <span className="dock-thread-list-title">
+                    <span>并行主线</span>
+                    <span className="dock-thread-count-pill">{orderedMasters.length}</span>
+                    {alertCnt > 0 && (
+                      <span className="dock-thread-stat-pill is-alert">{alertCnt} 需拍板</span>
+                    )}
+                    {runningCnt > 0 && (
+                      <span className="dock-thread-stat-pill is-running">{runningCnt} 运行中</span>
+                    )}
+                  </span>
+                  {showThreadList ? (
+                    <ChevronUp size={12} className="dock-chevron-muted" />
+                  ) : (
+                    <ChevronDown size={12} className="dock-chevron-muted" />
+                  )}
+                </button>
+
+                {showThreadList && (
+                  <div className="dock-thread-rows">
+                    {orderedMasters.map((m) => {
+                      const scope = getMasterScope(m);
+                      const active = selectedMaster?.id === m.id;
+                      const activeBranches = scope.mSubs.filter((s) => s.lifecycle !== 'closed').length;
+                      const primaryTrack =
+                        scope.mActiveTracks.find((tr) => tr.status === 'needs_input' || tr.status === 'running') ||
+                        scope.mActiveTracks[0];
+                      const doneTasks = scope.mTasks.filter((t) => t.status === 'done').length;
+                      const totalTasks = scope.mTasks.length;
+                      const allDone = totalTasks > 0 && doneTasks === totalTasks && !scope.mIsWorking;
+                      const client = clientTagFor(m);
+                      const rowTitle = primaryTrack?.title || m.name;
+
+                      return (
+                        <button
+                          key={m.id}
+                          className={`dock-thread-row ${active ? 'is-active' : ''} ${
+                            scope.mHasAlert ? 'is-alert' : scope.mIsWorking ? 'is-running' : allDone ? 'is-done' : ''
+                          }`}
+                          onClick={() => selectMaster(m.id, false)}
+                          title={`${m.name} (${compactModelLabel(m.model)}) · ${rowTitle} · ${doneTasks}/${totalTasks} (${scope.mProgress}%)`}
+                        >
+                          <span className="dock-thread-row-left">
+                            {scope.mHasAlert ? (
+                              <span className="dock-thread-status-dot is-alert" />
+                            ) : scope.mIsWorking ? (
+                              <span className="dock-thread-status-dot is-running" />
+                            ) : allDone ? (
+                              <span className="dock-thread-status-dot is-done" />
+                            ) : (
+                              <span className="dock-thread-status-dot is-idle" />
+                            )}
+                            <span className={`dock-thread-client-tag is-${client.cls}`}>
+                              {client.text}
+                            </span>
+                            <span className="dock-thread-row-title">{rowTitle}</span>
+                          </span>
+                          <span className="dock-thread-row-right">
+                            {activeBranches > 0 && (
+                              <span className="dock-thread-branch-badge">+{activeBranches}</span>
+                            )}
+                            <span className="dock-thread-row-meta">
+                              {totalTasks > 0 ? `${doneTasks}/${totalTasks}` : `${scope.mProgress}%`}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Hero Selected Master Agent Card */}
           {master && (
@@ -1696,14 +1800,6 @@ export function SideDockWidget({
                 </>
               );
             })()}
-
-            <button
-              className="dock-add-btn"
-              onClick={() => onEnterFullMode('org')}
-            >
-              <Plus size={13} />
-              <span>添加 Agent / 部门</span>
-            </button>
           </div>
 
           {/* Model Quota Footer */}
@@ -1735,6 +1831,11 @@ export function SideDockWidget({
                           : `查看全部 ${modelQuotas.length} 个模型及过去 1 小时用量`
                       }
                     >
+                      {modelQuotas.length > 3 && (
+                        <span className="dock-quota-more-count">
+                          {showAllQuotas ? '收起' : `全部${modelQuotas.length}`}
+                        </span>
+                      )}
                       <Info size={13} />
                     </button>
                   </div>
@@ -1758,7 +1859,15 @@ export function SideDockWidget({
                     const isCodex = /gpt|codex|^o[134]/i.test(q.model);
                     const isGemini = /gemini/i.test(q.model);
                     const isClaude = /claude|fable|opus|sonnet|haiku/i.test(q.model);
-                    const tone = isCodex
+                    const hasProviderPct =
+                      typeof q.remainingPct === 'number' && Number.isFinite(q.remainingPct);
+                    const isLowQuota = hasProviderPct && (q.remainingPct as number) <= 15;
+                    const isWarnQuota = hasProviderPct && !isLowQuota && (q.remainingPct as number) <= 35;
+                    const tone = isLowQuota
+                      ? 'rose'
+                      : isWarnQuota
+                      ? 'amber'
+                      : isCodex
                       ? 'blue'
                       : isGemini
                       ? 'green'
@@ -1767,8 +1876,9 @@ export function SideDockWidget({
                       : 'amber';
                     const displayLabel = compactModelLabel(q.model);
                     const hourK = Math.round((q.usageLastHourTokens || 0) / 1000);
-                    const hasProviderPct =
-                      typeof q.remainingPct === 'number' && Number.isFinite(q.remainingPct);
+                    const shortReset = (q.resetLabel || '')
+                      .replace(/后重置$/, '')
+                      .replace(/^5h 已重置$/, '已重置');
 
                     return (
                       <div
@@ -1776,7 +1886,7 @@ export function SideDockWidget({
                         className="dock-quota-item-wrap"
                         title={`${q.model} (${q.provider}): ${q.remainingLabel} · 过去1h ${hourK}K tok / ${q.usageLastHourCalls}次 · ${q.resetLabel}`}
                       >
-                        <div className={`dock-quota-row ${hasProviderPct ? '' : 'is-usage-only'}`}>
+                        <div className={`dock-quota-row ${hasProviderPct ? 'has-reset' : 'is-usage-only'}`}>
                           <span className="dock-quota-name">
                             {isCodex ? (
                               <Cpu size={12} className="q-ico blue" />
@@ -1794,15 +1904,20 @@ export function SideDockWidget({
                               <div className="dock-quota-bar-track">
                                 <div
                                   className={`dock-quota-bar-fill ${tone}`}
-                                  style={{ width: `${q.remainingPct}%` }}
+                                  style={{ width: `${Math.max(2, q.remainingPct as number)}%` }}
                                 />
                               </div>
-                              <span className="dock-quota-pct">{q.remainingPct}%</span>
+                              <span className={`dock-quota-pct ${isLowQuota ? 'is-low' : ''}`}>
+                                {q.remainingPct}%
+                                {shortReset && shortReset !== '5h 滚动窗口' && (
+                                  <span className="dock-quota-reset-tag">{shortReset}</span>
+                                )}
+                              </span>
                             </>
                           ) : (
                             <span
                               className="dock-quota-usage-pill"
-                              title="供应商未在本地返回剩余百分比，仅显示实测 Token 用量"
+                              title="Anthropic 本地不返回官方剩余百分比，显示 5h 实测用量"
                             >
                               {q.remainingLabel}
                             </span>

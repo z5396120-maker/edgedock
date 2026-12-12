@@ -4983,3 +4983,905 @@ html.desktop-app .sidebar-rail {
 html.desktop-app .header-bar {
   padding-top: 8px;
 }
+
+/* =====================================================
+   SKIN SWITCHER PILL (SHARED)
+   ===================================================== */
+.dock-skin-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  margin-right: 3px;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.dock-skin-pill:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: var(--text);
+}
+
+.dock-skin-pill.is-orca {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: #262629;
+  color: #f0f0f2;
+}
+
+/* =====================================================
+   ORCA LIGHTWEIGHT SKIN (MATTE OBSIDIAN IDE)
+   Inspired by stablyai/orca — pure neutral charcoal,
+   1px hairlines, flat high-contrast rows, zero glass glow
+   ===================================================== */
+html[data-skin="orca"] {
+  --bg: #1b1b1d;
+  --bg-canvas: #121213;
+  --bg-subtle: #161618;
+  --bg-surface: #222225;
+  --bg-muted: rgba(255, 255, 255, 0.055);
+  --bg-hover: rgba(255, 255, 255, 0.09);
+  --border: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text: #ededef;
+  --text-muted: #9898a0;
+  --text-dim: #6a6a72;
+  --ink-master: #2c2c30;
+  --primary: #e8e8ec;
+  --primary-hover: #ffffff;
+  --accent-blue: #eab308;
+  --accent-blue-soft: rgba(255, 255, 255, 0.08);
+  --amber: #f59e0b;
+  --amber-accent: #eab308;
+  --amber-soft: rgba(234, 179, 8, 0.12);
+  --amber-border: rgba(234, 179, 8, 0.30);
+  --emerald: #34d399;
+  --emerald-accent: #22c55e;
+  --emerald-solid: #16a34a;
+  --emerald-soft: rgba(34, 197, 94, 0.13);
+  --emerald-border: rgba(34, 197, 94, 0.30);
+  --blue: #d4d4d8;
+  --blue-soft: rgba(255, 255, 255, 0.07);
+  --purple: #e07a5f;
+  --purple-soft: rgba(224, 122, 95, 0.14);
+  --rose: #f87171;
+  --rose-soft: rgba(248, 113, 113, 0.13);
+  --rose-border: rgba(248, 113, 113, 0.28);
+  --glass-bg: #19191b;
+  --glass-bg-strong: #18181a;
+  --glass-border: rgba(255, 255, 255, 0.10);
+  --glass-specular: none;
+  --glass-blur: none;
+  --glass-shadow: 0 18px 44px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.32);
+  --radius: 8px;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow: 0 16px 40px rgba(0, 0, 0, 0.56);
+}
+
+html[data-skin="orca"] .dock-open-desktop {
+  background-color: #101012;
+  background-image: none;
+}
+
+/* Flat Matte Dock Panel & Tucked Edge Rail */
+html[data-skin="orca"] .glass-dock-panel {
+  background: #1a1a1c;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 12px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.54);
+}
+
+html.desktop-app[data-skin="orca"] .glass-dock-panel {
+  background: rgba(26, 26, 28, 0.97);
+  box-shadow: none !important;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+html[data-skin="orca"] .glass-dock-rail {
+  background: #1a1a1c;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 11px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+html.desktop-app[data-skin="orca"] .glass-dock-rail {
+  background: rgba(26, 26, 28, 0.97);
+  box-shadow: none !important;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+html[data-skin="orca"] .dock-panel-topbar {
+  padding: 8px 11px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  background: #161618;
+}
+
+html[data-skin="orca"] .dock-top-icon-btn {
+  border-radius: 6px;
+}
+
+html[data-skin="orca"] .dock-skin-pill {
+  border-radius: 6px;
+}
+
+/* Parallel Main-Thread Switcher (Orca Sidebar Workspace Tabs) */
+html[data-skin="orca"] .dock-master-switcher {
+  padding: 8px 10px 4px;
+  gap: 5px;
+}
+
+html[data-skin="orca"] .dock-master-tab {
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: #202022;
+  color: #9898a0;
+  padding: 4px 8px;
+}
+
+html[data-skin="orca"] .dock-master-tab:hover {
+  background: #27272a;
+  color: #ededef;
+}
+
+html[data-skin="orca"] .dock-master-tab.is-active {
+  border-color: rgba(255, 255, 255, 0.18);
+  background: #2b2b2f;
+  color: #ffffff;
+}
+
+html[data-skin="orca"] .dock-master-tab.is-working-breathe {
+  animation: none;
+  border-color: rgba(234, 179, 8, 0.35);
+}
+
+/* Selected Master Header Card (Flat Obsidian Row, No Blue Glow) */
+html[data-skin="orca"] .dock-master-hero {
+  margin: 6px 10px 8px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: #212124;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: none;
+  gap: 7px;
+}
+
+html[data-skin="orca"] .dock-master-hero:hover,
+html[data-skin="orca"] .dock-master-hero.is-selected {
+  background: #26262a;
+  border-color: rgba(255, 255, 255, 0.20);
+  box-shadow: none;
+}
+
+html[data-skin="orca"] .dock-master-hero.is-working-breathe {
+  animation: none;
+  border-color: rgba(234, 179, 8, 0.34);
+}
+
+html[data-skin="orca"] .dock-master-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: #2c2c30;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: none;
+}
+
+html[data-skin="orca"] .dock-master-icon svg {
+  color: #e07a5f !important;
+  stroke: #e07a5f;
+}
+
+html[data-skin="orca"] .dock-master-sub {
+  color: #7c7c85;
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 10.5px;
+}
+
+html[data-skin="orca"] .dock-live-pulse-dot {
+  background: #eab308;
+  box-shadow: none;
+}
+
+html[data-skin="orca"] .dock-live-pulse-dot.emerald {
+  background: #22c55e;
+}
+
+html[data-skin="orca"] .dock-master-progress-track {
+  height: 3px;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+html[data-skin="orca"] .dock-master-progress-fill {
+  background: #e4e4e7;
+  box-shadow: none;
+}
+
+html[data-skin="orca"] .dock-master-progress-fill.is-working-breathe {
+  background: #eab308;
+  animation: none;
+}
+
+/* Tree Scroll, Stage Cards & Task Leaves */
+html[data-skin="orca"] .dock-tree-scroll {
+  padding: 2px 10px 10px;
+  gap: 8px;
+}
+
+html[data-skin="orca"] .dock-stage-card {
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: #171719;
+  padding: 2px 2px 4px;
+}
+
+html[data-skin="orca"] .dock-stage-card.is-rework {
+  border-color: rgba(234, 179, 8, 0.30);
+  background: rgba(234, 179, 8, 0.04);
+}
+
+html[data-skin="orca"] .dock-plan-drop-head {
+  background: transparent;
+  border-radius: 6px;
+  padding: 5px 7px;
+}
+
+html[data-skin="orca"] .dock-plan-drop-head:hover {
+  background: rgba(255, 255, 255, 0.045);
+}
+
+html[data-skin="orca"] .dock-plan-drop-meta {
+  color: #9898a0;
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 5px;
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+}
+
+html[data-skin="orca"] .dock-stage-badge {
+  border-radius: 4px;
+  font-weight: 600;
+}
+
+html[data-skin="orca"] .dock-stage-badge.is-running {
+  background: rgba(234, 179, 8, 0.14);
+  color: #facc15;
+}
+
+html[data-skin="orca"] .dock-stage-badge.is-done {
+  background: rgba(34, 197, 94, 0.14);
+  color: #4ade80;
+}
+
+html[data-skin="orca"] .dock-task-subtree {
+  border-left-color: rgba(255, 255, 255, 0.08);
+}
+
+html[data-skin="orca"] .dock-task-leaf {
+  border-radius: 6px;
+  padding: 5px 7px;
+}
+
+html[data-skin="orca"] .dock-task-leaf::before {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+html[data-skin="orca"] .dock-task-leaf:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+html[data-skin="orca"] .dock-task-leaf.is-running,
+html[data-skin="orca"] .dock-task-leaf.is-running.is-working-breathe {
+  background: #242428;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: none;
+  animation: none;
+}
+
+html[data-skin="orca"] .dock-task-glyph.is-done {
+  background: #22c55e;
+  color: #0b140d;
+}
+
+html[data-skin="orca"] .dock-task-glyph.is-running {
+  border: 2px solid #eab308;
+  box-shadow: none;
+}
+
+html[data-skin="orca"] .dock-task-pill {
+  border-radius: 5px;
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-weight: 500;
+}
+
+html[data-skin="orca"] .dock-task-pill.is-running {
+  background: rgba(234, 179, 8, 0.13);
+  color: #facc15;
+}
+
+html[data-skin="orca"] .dock-task-pill.is-done {
+  background: rgba(34, 197, 94, 0.13);
+  color: #4ade80;
+}
+
+html[data-skin="orca"] .dock-task-title {
+  color: #e4e4e7;
+}
+
+html[data-skin="orca"] .dock-task-assignee-tag {
+  background: rgba(255, 255, 255, 0.06);
+  color: #a1a1aa;
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+}
+
+/* Dynamic Sub-Agents Branch */
+html[data-skin="orca"] .dock-dept-branch {
+  border-left-color: rgba(255, 255, 255, 0.10);
+}
+
+html[data-skin="orca"] .dock-member-branch::before {
+  background: rgba(255, 255, 255, 0.10);
+}
+
+html[data-skin="orca"] .dock-subagent-card {
+  border-radius: 7px;
+  background: #1d1d20;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+html[data-skin="orca"] .dock-subagent-card.is-working-breathe {
+  background: #212125;
+  border-color: rgba(234, 179, 8, 0.28);
+  animation: none;
+  box-shadow: none;
+}
+
+html[data-skin="orca"] .dock-member-bar-track {
+  height: 3px;
+}
+
+html[data-skin="orca"] .dock-member-bar-fill.emerald {
+  background: #22c55e;
+  box-shadow: none;
+}
+
+html[data-skin="orca"] .dock-member-bar-fill.amber {
+  background: #eab308;
+  box-shadow: none;
+}
+
+/* Orca Bottom Quota Telemetry Bar */
+html[data-skin="orca"] .dock-quota-footer {
+  background: #141416;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 9px 11px 11px;
+  gap: 6px;
+}
+
+html[data-skin="orca"] .dock-quota-head {
+  font-size: 11px;
+  color: #9898a0;
+}
+
+html[data-skin="orca"] .dock-balance-btn {
+  border-radius: 5px;
+  border-color: rgba(255, 255, 255, 0.11);
+  background: #1f1f22;
+}
+
+html[data-skin="orca"] .dock-balance-btn.is-on {
+  border-color: rgba(34, 197, 94, 0.40);
+  background: rgba(34, 197, 94, 0.12);
+  color: #4ade80;
+  box-shadow: none;
+}
+
+html[data-skin="orca"] .dock-quota-bar-track {
+  height: 3px;
+  background: rgba(255, 255, 255, 0.09);
+}
+
+html[data-skin="orca"] .dock-quota-bar-fill.purple {
+  background: #e07a5f;
+  box-shadow: none;
+}
+
+html[data-skin="orca"] .dock-quota-bar-fill.blue {
+  background: #d4d4d8;
+  box-shadow: none;
+}
+
+html[data-skin="orca"] .dock-quota-bar-fill.green {
+  background: #22c55e;
+  box-shadow: none;
+}
+
+html[data-skin="orca"] .dock-quota-bar-fill.amber {
+  background: #eab308;
+  box-shadow: none;
+}
+
+html[data-skin="orca"] .q-ico.purple {
+  color: #e07a5f;
+}
+
+html[data-skin="orca"] .q-ico.blue {
+  color: #d4d4d8;
+}
+
+html[data-skin="orca"] .q-ico.green {
+  color: #22c55e;
+}
+
+html[data-skin="orca"] .dock-quota-name,
+html[data-skin="orca"] .dock-quota-pct {
+  color: #c8c8cf;
+  font-size: 11px;
+}
+
+html[data-skin="orca"] .dock-quota-pct,
+html[data-skin="orca"] .dock-quota-usage-pill {
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+}
+
+html[data-skin="orca"] .dock-quota-usage-pill {
+  background: #1e1e21;
+  border-color: rgba(255, 255, 255, 0.08);
+  color: #a1a1aa;
+  border-radius: 5px;
+}
+
+/* Popover, Chat Cards & Orca White-Pill Primary CTA */
+html[data-skin="orca"] .bookmark-popover {
+  background: #18181a;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 12px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.56);
+}
+
+html.desktop-app[data-skin="orca"] .bookmark-popover {
+  background: rgba(24, 24, 26, 0.98);
+  box-shadow: none !important;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+html[data-skin="orca"] .popover-header {
+  background: #151517;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+html[data-skin="orca"] .chat-bubble {
+  border-radius: 10px;
+}
+
+html[data-skin="orca"] .chat-bubble.master {
+  background: #1f1f22;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom-left-radius: 10px;
+}
+
+html[data-skin="orca"] .chat-bubble.user {
+  background: #2b2b30;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f4f4f5;
+  border-bottom-right-radius: 10px;
+}
+
+html[data-skin="orca"] .btn {
+  border-radius: 7px;
+  background: #222225;
+  border-color: rgba(255, 255, 255, 0.10);
+  box-shadow: none;
+}
+
+html[data-skin="orca"] .btn:hover {
+  background: #2a2a2e;
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+html[data-skin="orca"] .btn-primary {
+  background: #ececef;
+  border-color: #ececef;
+  color: #111113;
+  font-weight: 600;
+  box-shadow: none;
+}
+
+html[data-skin="orca"] .btn-primary:hover {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #09090b;
+}
+
+html[data-skin="orca"] .chat-option-btn {
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #252529;
+  color: #ececef;
+}
+
+html[data-skin="orca"] .chat-option-btn:hover {
+  background: #2e2e33;
+}
+
+html[data-skin="orca"] .dock-sync-pill {
+  color: #a1a1aa;
+  background: #222225;
+  border-color: rgba(255, 255, 255, 0.10);
+  border-radius: 5px;
+}
+
+/* Full Workspace Shell, Sidebar, Header, Drawer, Modal, Org Canvas */
+html[data-skin="orca"] .sidebar-rail {
+  background: #18181a;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+html[data-skin="orca"] .header-bar {
+  background: #141416;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+html[data-skin="orca"] .dock-corner-bar {
+  background: #19191b;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 10px;
+}
+
+html[data-skin="orca"] .drawer,
+html[data-skin="orca"] .modal {
+  background: #18181a;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-color: rgba(255, 255, 255, 0.10);
+}
+
+html[data-skin="orca"] .org-chart-canvas {
+  background: #151517;
+  border-radius: 10px;
+}
+
+html[data-skin="orca"] .dock-rail-badge.master {
+  background: #2c2c30 !important;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+html[data-skin="orca"] .dock-rail-qfill.q-0 {
+  background: #e07a5f;
+}
+
+html[data-skin="orca"] .dock-rail-qfill.q-1 {
+  background: #d4d4d8;
+}
+
+html[data-skin="orca"] .dock-rail-qfill.q-2 {
+  background: #22c55e;
+}
+
+/* =====================================================
+   CLEAR VERTICAL MULTI-TASK SWITCHER & ACCURATE QUOTA UI
+   ===================================================== */
+.dock-thread-list-wrap {
+  margin: 2px 10px 6px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.025);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.dock-thread-list-head {
+  width: 100%;
+  border: none;
+  background: rgba(255, 255, 255, 0.025);
+  padding: 5px 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.dock-thread-list-head:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+}
+
+.dock-thread-list-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dock-thread-count-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.dock-thread-stat-pill {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.dock-thread-stat-pill.is-running {
+  background: rgba(59, 130, 246, 0.18);
+  color: #60a5fa;
+}
+
+.dock-thread-stat-pill.is-alert {
+  background: rgba(245, 158, 11, 0.20);
+  color: #fbbf24;
+}
+
+.dock-thread-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  max-height: 156px;
+  overflow-y: auto;
+}
+
+.dock-thread-row {
+  position: relative;
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 7px;
+  padding: 5px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.dock-thread-row:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.dock-thread-row.is-active {
+  background: rgba(59, 130, 246, 0.16);
+  border-color: rgba(59, 130, 246, 0.40);
+  box-shadow: inset 3px 0 0 #38bdf8;
+}
+
+.dock-thread-row-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.dock-thread-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.dock-thread-status-dot.is-running {
+  background: #38bdf8;
+  animation: workBreatheDot 1.5s ease-in-out infinite;
+}
+
+.dock-thread-status-dot.is-alert {
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.22);
+}
+
+.dock-thread-status-dot.is-done {
+  background: #34d399;
+}
+
+.dock-thread-status-dot.is-idle {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+.dock-thread-client-tag {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  padding: 1px 4px;
+  border-radius: 4px;
+  flex-shrink: 0;
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+}
+
+.dock-thread-client-tag.is-agy {
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+}
+
+.dock-thread-client-tag.is-claude {
+  background: rgba(168, 85, 247, 0.18);
+  color: #c4b5fd;
+}
+
+.dock-thread-client-tag.is-codex {
+  background: rgba(59, 130, 246, 0.18);
+  color: #93c5fd;
+}
+
+.dock-thread-row-title {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dock-thread-row.is-active .dock-thread-row-title {
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.dock-thread-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.dock-thread-branch-badge {
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.dock-thread-row-meta {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+}
+
+.dock-thread-row.is-active .dock-thread-row-meta {
+  color: #93c5fd;
+}
+
+/* Accurate Quota Row Enhancements */
+.dock-quota-info-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 5px;
+}
+
+.dock-quota-more-count {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.dock-quota-row.has-reset {
+  grid-template-columns: 94px 1fr auto;
+  gap: 8px;
+}
+
+.dock-quota-pct {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.dock-quota-pct.is-low {
+  color: #fb7185;
+  font-weight: 700;
+}
+
+.dock-quota-reset-tag {
+  font-size: 9.5px;
+  font-weight: 500;
+  color: var(--text-dim);
+}
+
+.dock-quota-bar-fill.rose {
+  background: linear-gradient(90deg, #e11d48 0%, #fb7185 100%);
+  box-shadow: 0 0 8px rgba(251, 113, 133, 0.42);
+}
+
+.dock-rail-qfill.is-low {
+  background: #fb7185 !important;
+}
+
+.dock-rail-qfill.is-usage-only {
+  opacity: 0.38;
+}
+
+/* Orca Skin Overrides for Vertical Thread Switcher & Low-Quota Alert */
+html[data-skin="orca"] .dock-thread-list-wrap {
+  border-radius: 8px;
+  border-color: rgba(255, 255, 255, 0.08);
+  background: #151517;
+}
+
+html[data-skin="orca"] .dock-thread-list-head {
+  background: #18181b;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+html[data-skin="orca"] .dock-thread-stat-pill.is-running {
+  background: rgba(234, 179, 8, 0.14);
+  color: #facc15;
+}
+
+html[data-skin="orca"] .dock-thread-row {
+  border-radius: 6px;
+}
+
+html[data-skin="orca"] .dock-thread-row.is-active {
+  background: #252529;
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 3px 0 0 #ededef;
+}
+
+html[data-skin="orca"] .dock-thread-row.is-active .dock-thread-row-meta {
+  color: #e4e4e7;
+}
+
+html[data-skin="orca"] .dock-thread-status-dot.is-running {
+  background: #eab308;
+}
+
+html[data-skin="orca"] .dock-thread-status-dot.is-done {
+  background: #22c55e;
+}
+
+html[data-skin="orca"] .dock-thread-client-tag.is-claude {
+  background: rgba(224, 122, 95, 0.16);
+  color: #e07a5f;
+}
+
+html[data-skin="orca"] .dock-thread-client-tag.is-codex {
+  background: rgba(255, 255, 255, 0.09);
+  color: #d4d4d8;
+}
+
+html[data-skin="orca"] .dock-thread-client-tag.is-agy {
+  background: rgba(34, 197, 94, 0.15);
+  color: #4ade80;
+}
+
+html[data-skin="orca"] .dock-quota-bar-fill.rose {
+  background: #f87171;
+  box-shadow: none;
+}
+
+html[data-skin="orca"] .dock-quota-pct.is-low {
+  color: #f87171;
+}
