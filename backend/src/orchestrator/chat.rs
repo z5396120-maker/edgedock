@@ -832,7 +832,9 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
                             && m.get("sessionId") == Some(&bg_sid)
                             && m.s("timestamp") > started.as_str()
                     });
-                    let content = if fwd.s("mode") == "resumed" {
+                    let content = if fwd.s("mode") == "queued" {
+                        format!("{label} 桌面应用正开着这条会话，消息已排进它的待处理队列；它处理后回复会出现在这里。")
+                    } else if fwd.s("mode") == "resumed" {
                         if mirrored || !fwd.t("reply") {
                             return;
                         }

@@ -3035,7 +3035,18 @@ pub fn forward_chat_to_cli_session(harness_session: &Value, bin: &str, message: 
     } else {
         vec!["--conversation", raw_id, "-p", message]
     };
-    run_forward_cli(bin, &args, harness_session.opt_s("cwd"), timeout_ms)
+    let res = run_forward_cli(bin, &args, harness_session.opt_s("cwd"), timeout_ms);
+    // The Codex desktop app keeps the conversations it has open to itself; a second writer is
+    // refused. Leave the message in that conversation's queue for the app to pick up instead.
+    let held = res.s("error").contains("active writer") || res.s("error").contains("thread-store conflict");
+    if harness_session.s("provider") == "codex" && res.s("mode") == "failed" && held {
+        let queued = run_forward_cli(bin, &["queue", "--thread", raw_id, "--message", message], None, 60_000);
+        if queued.s("mode") == "resumed" {
+            return json!({ "mode": "queued" });
+        }
+        return queued;
+    }
+    res
 }
 
 // ───────────────────────────────────── tests ─────────────────────────────────────
@@ -3988,6 +3999,15 @@ mod tests {
             forward_chat_to_cli_session(&codex, &bin, "再审", &opts).s("reply"),
             "got [exec] [resume] [--skip-git-repo-check] [--] [abc-123] [再审]"
         );
+        // A conversation the desktop app holds open refuses a second writer → queued instead.
+        let held_dir = TempDir::new("fwd-held");
+        let held = fake_claude(
+            &held_dir,
+            r#"if [ "$1" = exec ]; then echo "thread-store conflict: thread x already has an active writer" >&2; exit 1; fi; printf 'Queued [%s] [%s] [%s] [%s]' "$1" "$2" "$3" "$5""#,
+        );
+        let held_bin = format!("{held}/.local/bin/claude");
+        assert_eq!(forward_chat_to_cli_session(&codex, &held_bin, "再审", &opts).to_string(), r#"{"mode":"queued"}"#);
+
         let agy = json!({"provider":"antigravity","sessionId":"agy-def-456"});
         let bin = cli_session_forward_target(&agy, &opts).unwrap().unwrap();
         assert_eq!(
