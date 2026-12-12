@@ -7011,3 +7011,18 @@ html[data-skin] .bookmark-dock-root .chat-bubble.user {
   background: #2f6df6;
   color: #ffffff;
 }
+
+/* The quota card can open over other bookmarks. The shell's glass sits under all the words,
+   so the card carries its own near-solid sheet to keep their words from showing through. */
+html.desktop-app .bookmark-dock-root .dock-tab-flyout {
+  background: rgba(34, 38, 50, 0.985) !important;
+}
+
+html.desktop-app .bookmark-dock-root.is-light .dock-tab-flyout {
+  background: rgba(247, 248, 251, 0.985) !important;
+}
+
+/* …and it has to sit above a popped-out bookmark to cover it. */
+.bookmark-dock-root .dock-tab-quota:has(.dock-tab-flyout) {
+  z-index: 6;
+}

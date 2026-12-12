@@ -129,7 +129,7 @@ export default function App() {
         ...document.querySelectorAll<HTMLElement>('.dock-tab'),
         ...document.querySelectorAll<HTMLElement>('.dock-tab-flyout, .bookmark-popover'),
       ]
-        .map((el) => {
+        .map((el, index) => {
           const r = el.getBoundingClientRect();
           const cs = getComputedStyle(el);
           const isTab = el.classList.contains('dock-tab');
@@ -141,6 +141,13 @@ export default function App() {
           const alert = el.classList.contains('is-alert');
           const error = el.classList.contains('is-error');
           return {
+            // A name that stays with the thing it backs, so the shell never slides one
+            // bookmark's glass over to become another's.
+            id: isTab
+              ? `tab-${index}`
+              : el.classList.contains('dock-tab-flyout')
+                ? 'flyout'
+                : `pop-${el.className}`,
             x: Math.round(r.left),
             y: Math.round(r.top - (isTab ? nowY - goalY : 0)),
             w: Math.round(r.width),

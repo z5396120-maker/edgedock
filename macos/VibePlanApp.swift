@@ -13,26 +13,32 @@ final class GlassBox: NSView {
     private let blur = NSVisualEffectView()
     private let sheet = NSView()
     private var pulseKey = ""
+    var leaving = false
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         layer?.masksToBounds = true
         blur.frame = bounds
-        blur.autoresizingMask = [.width, .height]
         blur.blendingMode = .behindWindow
         blur.state = .active
         blur.wantsLayer = true
         blur.layer?.masksToBounds = true
         addSubview(blur)
         sheet.frame = bounds
-        sheet.autoresizingMask = [.width, .height]
         sheet.wantsLayer = true
         sheet.layer?.borderWidth = 1
         addSubview(sheet)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    // Sized by hand: springs-and-struts cannot grow a view that started with no size, which
+    // left some boxes without their blur or with it in the wrong place.
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        blur.frame = bounds
+        sheet.frame = bounds
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -74,6 +80,7 @@ final class GlassBox: NSView {
 }
 
 struct BoxSpec {
+    var id: String
     var rect: NSRect
     var left: CGFloat
     var right: CGFloat
@@ -120,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     /// Left and right corner radius of each box, for the frosted backing behind it.
     private var currentBoxes: [BoxSpec] = []
     private var currentTone = "dark"
-    private var glassBoxes: [GlassBox] = []
+    private var glassBoxes: [String: GlassBox] = [:]
     private var lastBoxKey = ""
     /// Holds the frosted backing with the web view on top of it.
     private var floatingContainer: NSView!
@@ -416,6 +423,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             guard let x = b["x"] as? Double, let y = b["y"] as? Double,
                   let w = b["w"] as? Double, let h = b["h"] as? Double, w > 0, h > 0 else { return nil }
             return BoxSpec(
+                id: (b["id"] as? String) ?? "",
                 rect: NSRect(x: x, y: y, width: w, height: h),
                 left: CGFloat((b["rl"] as? Double) ?? 0),
                 right: CGFloat((b["rr"] as? Double) ?? 0),
@@ -449,34 +457,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     /// same timing the page uses for the words inside it.
     private func updateGlassBoxes() {
         guard currentLayoutMode == "dock" else {
-            glassBoxes.forEach { $0.isHidden = true }
+            glassBoxes.values.forEach { $0.isHidden = true }
             lastBoxKey = ""
             return
         }
         let height = floatingContainer.bounds.height
-        let key = "\(currentTone)|\(height)|\(currentBoxes.map { "\($0.rect)\($0.left)\($0.right)\($0.fill)\($0.ring)\($0.pulse)" })"
+        let key = "\(currentTone)|\(height)|\(currentBoxes.map { "\($0.id)\($0.rect)\($0.left)\($0.right)\($0.fill)\($0.ring)\($0.pulse)" })"
         if key == lastBoxKey { return }
         lastBoxKey = key
 
-        while glassBoxes.count < currentBoxes.count {
-            let box = GlassBox(frame: .zero)
-            box.isHidden = true
-            floatingContainer.addSubview(box, positioned: .below, relativeTo: webView)
-            glassBoxes.append(box)
-        }
         let light = currentTone == "light"
-        for (i, box) in glassBoxes.enumerated() {
-            guard i < currentBoxes.count else {
+        var wanted = Set<String>()
+        for spec in currentBoxes {
+            wanted.insert(spec.id)
+            let box: GlassBox
+            if let existing = glassBoxes[spec.id] {
+                box = existing
+            } else {
+                box = GlassBox(frame: .zero)
                 box.isHidden = true
-                continue
+                floatingContainer.addSubview(box, positioned: .below, relativeTo: webView)
+                glassBoxes[spec.id] = box
             }
-            let spec = currentBoxes[i]
             let frame = NSRect(x: spec.rect.minX, y: height - spec.rect.maxY, width: spec.rect.width, height: spec.rect.height)
-            if box.isHidden {
+            if box.isHidden || box.leaving {
                 // Just appeared: in place at once, faded in.
+                box.leaving = false
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
+                box.layer?.removeAllAnimations()
                 box.frame = frame
+                box.resizeSubviews(withOldSize: .zero)
                 box.style(left: spec.left, right: spec.right, fill: spec.fill, ring: spec.ring, light: light, pulse: spec.pulse)
                 box.alphaValue = 0
                 box.isHidden = false
@@ -486,14 +497,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                     box.animator().alphaValue = 1
                 }
             } else {
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 0.34
-                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
-                    ctx.allowsImplicitAnimation = true
-                    if box.frame != frame { box.animator().frame = frame }
-                    box.style(left: spec.left, right: spec.right, fill: spec.fill, ring: spec.ring, light: light, pulse: spec.pulse)
+                if box.frame != frame {
+                    // Turned round mid-move: carry on from where it is on screen, not from
+                    // where it was last told to go.
+                    if let shown = box.layer?.presentation()?.frame, shown != box.frame {
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        box.layer?.removeAllAnimations()
+                        box.frame = shown
+                        box.resizeSubviews(withOldSize: .zero)
+                        CATransaction.commit()
+                    }
+                    NSAnimationContext.runAnimationGroup { ctx in
+                        ctx.duration = 0.34
+                        ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
+                        ctx.allowsImplicitAnimation = true
+                        box.animator().frame = frame
+                        box.resizeSubviews(withOldSize: .zero)
+                    }
                 }
+                box.style(left: spec.left, right: spec.right, fill: spec.fill, ring: spec.ring, light: light, pulse: spec.pulse)
             }
+        }
+        // Gone from the page: fade out where it stands instead of being reused elsewhere.
+        for (id, box) in glassBoxes where !wanted.contains(id) && !box.isHidden && !box.leaving {
+            box.leaving = true
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.14
+                box.animator().alphaValue = 0
+            }, completionHandler: { [weak box] in
+                guard let box = box, box.leaving else { return }
+                box.leaving = false
+                box.isHidden = true
+            })
         }
     }
 
