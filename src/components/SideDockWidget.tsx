@@ -170,7 +170,6 @@ export function SideDockWidget({
   onMasterChat,
 }: SideDockWidgetProps) {
   const [activeBookmark, setActiveBookmark] = useState<BookmarkTarget>(null);
-  const [showSupersededList, setShowSupersededList] = useState(false);
   const [detailTab, setDetailTab] = useState<'plan' | 'lineage' | 'logs'>('plan');
   const [selectedOption, setSelectedOption] = useState('');
   const [replyText, setReplyText] = useState('');
@@ -183,7 +182,8 @@ export function SideDockWidget({
   const [expandedAgents, setExpandedAgents] = useState<Record<string, boolean>>({});
   const [showAllQuotas, setShowAllQuotas] = useState(false);
   const [openVendors, setOpenVendors] = useState<Set<string>>(new Set());
-  const [showThreadList, setShowThreadList] = useState(true);
+  const [showSteps, setShowSteps] = useState(false);
+  const [showSubs, setShowSubs] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -326,7 +326,6 @@ export function SideDockWidget({
 
   const selectedScope = getMasterScope(selectedMaster);
   const activeTracks = selectedScope.mActiveTracks;
-  const supersededTracks = selectedScope.mSupersededTracks;
   const overallProgress = selectedScope.mProgress;
 
   // Sort parallel Master threads cleanly: Needs You (alert) > Working > Idle
@@ -376,32 +375,30 @@ export function SideDockWidget({
     }
   };
 
+  // The bookmark whose chat is open, if any.
+  const openMasterId =
+    dockState === 'expanded' && effectiveBookmark?.kind === 'master' ? selectedMaster?.id ?? null : null;
+
+  const toggleBookmark = (masterId: string) => {
+    if (openMasterId === masterId) {
+      closePopover();
+      return;
+    }
+    setSelectedMasterId(masterId);
+    setShowHistoryStages(false);
+    setShowSteps(false);
+    setShowSubs(false);
+    onSelectTrack(null);
+    setActiveBookmark({ kind: 'master' });
+    onChangeDockState('expanded');
+    if (!masterChatOpen) onToggleMasterChat();
+  };
+
   const shortMasterBadge = (name: string) => {
     const clean = name.replace(/\s*Agent\s*/i, '').trim();
     if (/claude/i.test(clean)) return 'Claude';
     if (/codex/i.test(clean)) return 'Codex';
     return clean.slice(0, 6) || '主控';
-  };
-
-  const openBookmark = (target: BookmarkTarget) => {
-    if (target?.kind !== 'master') {
-      onSelectTrack(null);
-    }
-    if (
-      dockState === 'expanded' &&
-      effectiveBookmark &&
-      target &&
-      effectiveBookmark.kind === target.kind &&
-      (target.kind !== 'agent' ||
-        (effectiveBookmark.kind === 'agent' && effectiveBookmark.agentId === target.agentId))
-    ) {
-      setActiveBookmark(null);
-      onSelectTrack(null);
-      onChangeDockState('peek');
-      return;
-    }
-    setActiveBookmark(target);
-    onChangeDockState('expanded');
   };
 
   const closePopover = () => {
@@ -490,129 +487,8 @@ export function SideDockWidget({
       {/* State 3: Compact Floating Popover beside the Bookmark Stack */}
       {showPopover && effectiveBookmark?.kind === 'master' && (
         <div className="master-popover-stack">
+          {selectedTrack && (
           <section className="bookmark-popover plan-card">
-            {/* Popover A: Master Atlas -> Opens the Plan List */}
-            {!selectedTrack && (
-            <>
-              <div className="popover-header">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <div className="agent-avatar" style={{ background: 'var(--ink-master)' }}>
-                    <Crown size={11} />
-                  </div>
-                  <div>
-                    <strong style={{ fontSize: 13 }}>
-                      {master?.name || 'Atlas'} · 工程计划列表
-                    </strong>
-                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                      {activeTracks.length} 条生效中 · {supersededTracks.length} 条已作废
-                    </div>
-                  </div>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <button
-                    className="btn"
-                    style={{ padding: '4px 9px', fontSize: 11.5 }}
-                    onClick={onToggleMasterChat}
-                  >
-                    <MessageSquare size={12} />
-                    {masterChatOpen ? '收纳对话' : `与 ${master?.name || 'Atlas'} 对话`}
-                    {unresolved.length > 0 && (
-                      <span className="badge-attention">{unresolved.length}</span>
-                    )}
-                  </button>
-                  <button className="btn btn-ghost" style={{ padding: 4 }} onClick={closePopover}>
-                    <X size={14} />
-                  </button>
-                </div>
-              </div>
-
-              <div className="popover-body">
-                <div className="dock-compact-list">
-                  {activeTracks.map((track) => {
-                    const tTasks = tasks.filter(
-                      (t) => t.trackId === track.id && t.status !== 'cancelled'
-                    );
-                    const doneCount = tTasks.filter((t) => t.status === 'done').length;
-                    const pct = calcTrackProgress(tTasks);
-                    return (
-                      <button
-                        key={track.id}
-                        className={`dock-compact-row status-${track.status}`}
-                        onClick={() => {
-                          setDetailTab('plan');
-                          onSelectTrack(track.id);
-                        }}
-                      >
-                        <div className="dock-compact-top">
-                          <div className="dock-item-title-wrap">
-                            <span className="version-pill">
-                              {track.code} v{track.version}
-                            </span>
-                            <span className={`status-pill pill-${track.status}`}>
-                              {TRACK_STATUS_LABEL[track.status]}
-                            </span>
-                            <span className="dock-item-title">{track.title}</span>
-                          </div>
-                          <span className="dock-step-badge">
-                            {doneCount}/{tTasks.length} · {pct}%
-                          </span>
-                        </div>
-                        <div className="dock-item-progress">
-                          <div
-                            className={`dock-item-progress-fill st-${track.status}`}
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {supersededTracks.length > 0 && (
-                  <div className="dock-superseded-mini">
-                    <button
-                      className="dock-superseded-toggle"
-                      onClick={() => setShowSupersededList((v) => !v)}
-                    >
-                      {showSupersededList ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                      <span>已作废旧条线 ({supersededTracks.length})</span>
-                    </button>
-                    {showSupersededList && (
-                      <div className="dock-superseded-list">
-                        {supersededTracks.map((old) => (
-                          <div
-                            key={old.id}
-                            className="dock-item superseded"
-                            onClick={() => {
-                              setDetailTab('lineage');
-                              onSelectTrack(old.id);
-                            }}
-                          >
-                            <div className="dock-item-top">
-                              <span className="dock-item-title superseded-strike">
-                                {old.code} v{old.version} · {old.title}
-                              </span>
-                              <button
-                                className="btn"
-                                style={{ padding: '2px 7px', fontSize: 10.5 }}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onRestoreTrack(old.id);
-                                }}
-                              >
-                                <RotateCcw size={10} /> 恢复
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-
           {/* Popover A2: Selected Track Plan Detail inside Master Atlas */}
           {effectiveBookmark?.kind === 'master' && selectedTrack && (() => {
             const epic = epicsById.get(selectedTrack.epicId);
@@ -952,8 +828,9 @@ export function SideDockWidget({
             );
           })()}
           </section>
+          )}
 
-          {/* Stacked Chat Window directly underneath Atlas Plan Window */}
+          {/* Chat with the opened task's master */}
           {masterChatOpen && (
             <section className="bookmark-popover master-chat-subcard">
               <div className="popover-header" style={{ padding: '8px 12px' }}>
@@ -1306,139 +1183,90 @@ export function SideDockWidget({
             </div>
           </div>
 
-          {/* Parallel Main-Thread Switcher (Clear Vertical List: Needs You > Running > Idle) */}
-          {orderedMasters.length > 1 && (() => {
-            const runningCnt = orderedMasters.filter((m) => getMasterScope(m).mIsWorking).length;
-            const alertCnt = orderedMasters.filter((m) => getMasterScope(m).mHasAlert).length;
-            const clientTagFor = (m: Agent) => {
-              const label = `${m.name} ${m.model}`.toLowerCase();
-              if (label.includes('antigravity') || label.includes('gemini')) return { text: 'AGY', cls: 'agy' };
-              if (label.includes('codex') || label.includes('gpt')) return { text: 'CDX', cls: 'codex' };
-              return { text: 'CC', cls: 'claude' };
-            };
+          {/* Task bookmarks: thin strips that grow on hover; a click opens the chat with that task's master */}
+          {orderedMasters.length > 0 && (
+            <div className="dock-bookmarks">
+              {orderedMasters.map((m) => {
+                const scope = getMasterScope(m);
+                const label = `${m.name} ${m.model}`.toLowerCase();
+                const client =
+                  label.includes('antigravity') || label.includes('gemini')
+                    ? { text: 'AGY', cls: 'agy' }
+                    : label.includes('codex') || label.includes('gpt')
+                    ? { text: 'CDX', cls: 'codex' }
+                    : { text: 'CC', cls: 'claude' };
+                const primaryTrack =
+                  scope.mActiveTracks.find((tr) => tr.status === 'needs_input' || tr.status === 'running') ||
+                  scope.mActiveTracks[0];
+                const doneTasks = scope.mTasks.filter((t) => t.status === 'done').length;
+                const totalTasks = scope.mTasks.length;
+                const hasError = scope.mTasks.some((t) => t.status === 'blocked');
+                const needsReview = scope.mActiveTracks.some((tr) => tr.status === 'review_ready');
+                const tone = hasError
+                  ? 'error'
+                  : scope.mHasAlert || needsReview
+                  ? 'alert'
+                  : scope.mIsWorking
+                  ? 'running'
+                  : 'done';
+                const statusText = hasError
+                  ? '出错 / 卡住'
+                  : scope.mHasAlert
+                  ? '等你回复'
+                  : needsReview
+                  ? '等你验收'
+                  : scope.mIsWorking
+                  ? '正在运行'
+                  : totalTasks > 0 && doneTasks === totalTasks
+                  ? '已完成'
+                  : '空闲';
+                const runningSubs = scope.mSubs.filter(
+                  (sub) => sub.lifecycle !== 'closed' && sub.status === 'working'
+                ).length;
+                const isOpen = openMasterId === m.id;
+                const rowTitle = primaryTrack?.title || m.name;
 
-            return (
-              <div className="dock-thread-list-wrap">
-                <button
-                  className="dock-thread-list-head"
-                  onClick={() => setShowThreadList((v) => !v)}
-                  title="展开或折叠并行主线切换列表"
-                >
-                  <span className="dock-thread-list-title">
-                    <span>并行主线</span>
-                    <span className="dock-thread-count-pill">{orderedMasters.length}</span>
-                    {alertCnt > 0 && (
-                      <span className="dock-thread-stat-pill is-alert">{alertCnt} 需拍板</span>
-                    )}
-                    {runningCnt > 0 && (
-                      <span className="dock-thread-stat-pill is-running">{runningCnt} 运行中</span>
-                    )}
-                  </span>
-                  {showThreadList ? (
-                    <ChevronUp size={12} className="dock-chevron-muted" />
-                  ) : (
-                    <ChevronDown size={12} className="dock-chevron-muted" />
-                  )}
-                </button>
-
-                {showThreadList && (
-                  <div className="dock-thread-rows">
-                    {orderedMasters.map((m) => {
-                      const scope = getMasterScope(m);
-                      const active = selectedMaster?.id === m.id;
-                      const activeBranches = scope.mSubs.filter((s) => s.lifecycle !== 'closed').length;
-                      const primaryTrack =
-                        scope.mActiveTracks.find((tr) => tr.status === 'needs_input' || tr.status === 'running') ||
-                        scope.mActiveTracks[0];
-                      const doneTasks = scope.mTasks.filter((t) => t.status === 'done').length;
-                      const totalTasks = scope.mTasks.length;
-                      const allDone = totalTasks > 0 && doneTasks === totalTasks && !scope.mIsWorking;
-                      const client = clientTagFor(m);
-                      const rowTitle = primaryTrack?.title || m.name;
-
-                      return (
-                        <button
-                          key={m.id}
-                          className={`dock-thread-row ${active ? 'is-active' : ''} ${
-                            scope.mHasAlert ? 'is-alert' : scope.mIsWorking ? 'is-running' : allDone ? 'is-done' : ''
-                          }`}
-                          onClick={() => selectMaster(m.id, false)}
-                          title={`${m.name} (${compactModelLabel(m.model)}) · ${rowTitle} · ${doneTasks}/${totalTasks} (${scope.mProgress}%)`}
-                        >
-                          <span className="dock-thread-row-left">
-                            {scope.mHasAlert ? (
-                              <span className="dock-thread-status-dot is-alert" />
-                            ) : scope.mIsWorking ? (
-                              <span className="dock-thread-status-dot is-running" />
-                            ) : allDone ? (
-                              <span className="dock-thread-status-dot is-done" />
-                            ) : (
-                              <span className="dock-thread-status-dot is-idle" />
-                            )}
-                            <span className={`dock-thread-client-tag is-${client.cls}`}>
-                              {client.text}
-                            </span>
-                            <span className="dock-thread-row-title">{rowTitle}</span>
-                          </span>
-                          <span className="dock-thread-row-right">
-                            {activeBranches > 0 && (
-                              <span className="dock-thread-branch-badge">+{activeBranches}</span>
-                            )}
-                            <span className="dock-thread-row-meta">
-                              {totalTasks > 0 ? `${doneTasks}/${totalTasks}` : `${scope.mProgress}%`}
-                            </span>
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            );
-          })()}
-
-          {/* Hero Selected Master Agent Card */}
-          {master && (
-            <button
-              className={`dock-master-hero ${
-                effectiveBookmark?.kind === 'master' ? 'is-selected' : ''
-              } ${selectedScope.mIsWorking ? 'is-working-breathe' : ''}`}
-              onClick={() => openBookmark({ kind: 'master' })}
-              title={`${master.name} · ${master.model} · 点开查看计划详情与对话`}
-            >
-              <div className="dock-master-top">
-                <div className="dock-master-left">
-                  <span className="dock-master-icon">
-                    <Crown size={16} color="#ffffff" />
-                  </span>
-                  <div className="dock-master-titles">
-                    <span className="dock-master-name">
-                      {master.name}
-                      <span className="dock-master-sub">{compactModelLabel(master.model)}</span>
-                      {selectedScope.mIsWorking && <span className="dock-live-pulse-dot" />}
-                      {selectedScope.mHasAlert && <span className="dock-master-dot" />}
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className={`dock-bookmark is-${tone} ${isOpen ? 'is-open' : ''}`}
+                    aria-expanded={isOpen}
+                    onClick={() => toggleBookmark(m.id)}
+                    title={isOpen ? '点击收起' : `点击与 ${m.name} 对话`}
+                  >
+                    <span className="dock-bookmark-line">
+                      <span className={`dock-thread-client-tag is-${client.cls}`}>{client.text}</span>
+                      <span className="dock-bookmark-title">{rowTitle}</span>
+                      {totalTasks > 0 && (
+                        <span className="dock-bookmark-meta">
+                          {doneTasks}/{totalTasks}
+                        </span>
+                      )}
                     </span>
-                  </div>
-                </div>
-                <div className="dock-master-right">
-                  <span className="dock-master-pct">{overallProgress}%</span>
-                  <ChevronRight size={14} className="dock-chevron-muted" />
-                </div>
-              </div>
-              <div className="dock-master-progress-track">
-                <div
-                  className={`dock-master-progress-fill ${
-                    selectedScope.mIsWorking ? 'is-working-breathe' : ''
-                  }`}
-                  style={{ width: `${overallProgress}%` }}
-                />
-              </div>
-            </button>
+                    <span className="dock-bookmark-more">
+                      <span className="dock-bookmark-status">{statusText}</span>
+                      <span className="dock-bookmark-detail">
+                        {m.name} · {compactModelLabel(m.model)} · {scope.mProgress}%
+                        {runningSubs > 0 ? ` · 子 Agent ${runningSubs}` : ''}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           )}
 
           {/* Auto-Dropdown Plan & Dynamic Sub-Agents */}
+          {openMasterId && (
           <div className="dock-tree-scroll">
-            {selectedScope.mActiveTracks.length === 0 ? (
+            <button type="button" className="dock-fold-line" aria-expanded={showSteps} onClick={() => setShowSteps((v) => !v)}>
+              <span>
+                进度 {selectedScope.mTasks.filter((t) => t.status === 'done').length}/{selectedScope.mTasks.length} · {overallProgress}%
+              </span>
+              <ChevronRight size={12} className={`dock-quota-chevron ${showSteps ? 'is-open' : ''}`} />
+            </button>
+            {showSteps && (selectedScope.mActiveTracks.length === 0 ? (
               <div className="dock-empty-plan">
                 {master?.name || '主控'} 暂无进行中计划，等待通过 MCP 同步。
               </div>
@@ -1601,10 +1429,16 @@ export function SideDockWidget({
                   )}
                 </div>
               );
-            })()}
+            })())}
 
+            <button type="button" className="dock-fold-line" aria-expanded={showSubs} onClick={() => setShowSubs((v) => !v)}>
+              <span>
+                子 Agent · {selectedScope.mSubs.filter((sub) => sub.lifecycle !== 'closed' && sub.status === 'working').length} 个在跑
+              </span>
+              <ChevronRight size={12} className={`dock-quota-chevron ${showSubs ? 'is-open' : ''}`} />
+            </button>
             {/* Dynamic Sub-Agents: ONLY show active/invoked/re-opened sub-agents for this Master/task */}
-            {(() => {
+            {showSubs && (() => {
               const activeDynamicSubs = selectedScope.mSubs.filter((sub) => {
                 if (sub.lifecycle === 'closed') return false;
                 if (
@@ -1804,6 +1638,7 @@ export function SideDockWidget({
               );
             })()}
           </div>
+          )}
 
           {/* Model Quota Footer */}
           {modelQuotas.length > 0 && (() => {
