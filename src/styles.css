@@ -6270,3 +6270,270 @@ button.dock-tab {
 .chat-fold-area {
   max-height: 45%;
 }
+
+/* =====================================================
+   Edge bookmarks — frosted glass, dark and white
+   ===================================================== */
+.bookmark-dock-root {
+  --tab-glass: rgba(38, 42, 54, 0.58);
+  --tab-glass-out: rgba(50, 55, 70, 0.74);
+  --tab-ring: rgba(255, 255, 255, 0.13);
+  --tab-shadow: 0 6px 18px rgba(0, 0, 0, 0.30);
+  --tab-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --tab-dur: 0.34s;
+}
+
+/* The desktop window has nothing of its own behind it to blur, so the glass is denser there. */
+html.desktop-app .bookmark-dock-root {
+  --tab-glass: rgba(38, 42, 54, 0.86);
+  --tab-glass-out: rgba(46, 51, 66, 0.94);
+}
+
+.bookmark-dock-root .dock-tab,
+.bookmark-dock-root.left .dock-tab {
+  height: 26px;
+  min-height: 0;
+  padding: 0 9px;
+  gap: 7px;
+  border: 0;
+  border-radius: 9px 0 0 9px;
+  background: var(--tab-glass);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  box-shadow: inset 0 0 0 1px var(--tab-ring), var(--tab-shadow);
+  white-space: nowrap;
+  animation: none;
+  transition:
+    width var(--tab-dur) var(--tab-ease),
+    max-width var(--tab-dur) var(--tab-ease),
+    height var(--tab-dur) var(--tab-ease),
+    max-height var(--tab-dur) var(--tab-ease),
+    background-color 0.25s ease,
+    box-shadow 0.25s ease;
+}
+
+.bookmark-dock-root.left .dock-tab {
+  border-radius: 0 9px 9px 0;
+}
+
+/* State is one small light, not a painted strip */
+.bookmark-dock-root button.dock-tab::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--bm);
+  box-shadow: 0 0 8px var(--bm);
+}
+
+.bookmark-dock-root .dock-tab.is-running::before {
+  animation: tabDot 2.4s ease-in-out infinite;
+}
+
+.bookmark-dock-root .dock-tab.is-alert {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bm) 60%, transparent), 0 0 16px color-mix(in srgb, var(--bm) 34%, transparent);
+  animation: tabGlow 1.6s ease-in-out infinite;
+}
+
+.bookmark-dock-root .dock-tab.is-error {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bm) 50%, transparent), var(--tab-shadow);
+}
+
+.bookmark-dock-root .dock-tab.is-out {
+  width: 272px;
+  height: 46px;
+  padding: 0 11px;
+  background: var(--tab-glass-out);
+}
+
+.bookmark-dock-root .dock-tab .dock-thread-client-tag {
+  flex: none;
+}
+
+.bookmark-dock-root .dock-tab-body {
+  opacity: 0;
+  transform: translateX(8px);
+  transition: opacity 0.16s ease, transform var(--tab-dur) var(--tab-ease);
+}
+
+.bookmark-dock-root.left .dock-tab-body {
+  transform: translateX(-8px);
+}
+
+.bookmark-dock-root .dock-tab.is-out .dock-tab-body {
+  opacity: 1;
+  transform: none;
+  transition: opacity 0.22s ease 0.07s, transform var(--tab-dur) var(--tab-ease);
+}
+
+.bookmark-dock-root .dock-tab-progress {
+  height: 2px;
+  background: transparent;
+}
+
+.bookmark-dock-root .dock-tab-progress > span {
+  opacity: 0.85;
+}
+
+/* Quota and tools: same glass, grow instead of jumping */
+.bookmark-dock-root .dock-tab-quota {
+  height: auto;
+  max-height: 30px;
+  padding: 0 8px;
+  white-space: normal;
+}
+
+.bookmark-dock-root .dock-tab-quota:not(.is-out) {
+  height: 30px;
+}
+
+.bookmark-dock-root .dock-tab-quota.is-out {
+  width: 300px;
+  height: auto;
+  max-height: 560px;
+  padding: 0;
+}
+
+.bookmark-dock-root .dock-tab-tools {
+  width: auto;
+  max-width: 44px;
+  min-width: 44px;
+}
+
+.bookmark-dock-root .dock-tab-tools.is-out {
+  width: auto;
+  height: 34px;
+  max-width: 220px;
+  padding: 0 8px;
+}
+
+.bookmark-dock-root .dock-tab-quota.is-out > *,
+.bookmark-dock-root .dock-tab-tools.is-out > * {
+  animation: tabContentIn 0.26s ease 0.05s both;
+}
+
+.bookmark-dock-root .dock-tab-quota .dock-quota-footer {
+  background: transparent;
+  border: 0;
+}
+
+/* Chat window: the same sheet of glass */
+.bookmark-dock-root .bookmark-popover {
+  border: 0;
+  border-radius: 14px;
+  background: var(--pop-glass, rgba(32, 36, 48, 0.66));
+  backdrop-filter: blur(26px) saturate(160%);
+  -webkit-backdrop-filter: blur(26px) saturate(160%);
+  box-shadow: inset 0 0 0 1px var(--tab-ring), 0 18px 44px rgba(0, 0, 0, 0.42);
+  animation: popoverIn 0.3s var(--tab-ease);
+  transform-origin: 100% 50%;
+}
+
+.bookmark-dock-root.left .bookmark-popover {
+  transform-origin: 0 50%;
+}
+
+html.desktop-app .bookmark-dock-root {
+  --pop-glass: rgba(30, 34, 46, 0.93);
+}
+
+@keyframes tabDot {
+  50% { opacity: 0.35; transform: scale(0.8); }
+}
+
+@keyframes tabGlow {
+  50% {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bm) 95%, transparent), 0 0 26px color-mix(in srgb, var(--bm) 60%, transparent);
+  }
+}
+
+@keyframes tabContentIn {
+  from { opacity: 0; transform: translateX(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes popoverIn {
+  from { opacity: 0; transform: translateX(14px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---------- White frosted version ---------- */
+.bookmark-dock-root.is-light {
+  --tab-glass: rgba(255, 255, 255, 0.66);
+  --tab-glass-out: rgba(255, 255, 255, 0.84);
+  --tab-ring: rgba(15, 23, 42, 0.10);
+  --tab-shadow: 0 6px 18px rgba(15, 23, 42, 0.16);
+  --pop-glass: rgba(248, 250, 253, 0.78);
+
+  --bg: #f4f6fa;
+  --bg-canvas: #eef1f6;
+  --bg-subtle: #f1f4f8;
+  --bg-surface: #ffffff;
+  --bg-muted: rgba(15, 23, 42, 0.05);
+  --bg-hover: rgba(15, 23, 42, 0.09);
+  --border: rgba(15, 23, 42, 0.10);
+  --border-strong: rgba(15, 23, 42, 0.20);
+  --text: #1b2230;
+  --text-muted: #556073;
+  --text-dim: #738095;
+  --glass-bg: rgba(255, 255, 255, 0.72);
+  --glass-bg-strong: rgba(255, 255, 255, 0.86);
+  --glass-border: rgba(15, 23, 42, 0.10);
+  color: var(--text);
+}
+
+html.desktop-app .bookmark-dock-root.is-light {
+  --tab-glass: rgba(255, 255, 255, 0.90);
+  --tab-glass-out: rgba(255, 255, 255, 0.96);
+  --pop-glass: rgba(249, 250, 253, 0.96);
+}
+
+.bookmark-dock-root.is-light .dock-tab.is-error { --bm: #e11d48; }
+.bookmark-dock-root.is-light .dock-tab.is-alert { --bm: #d97706; }
+.bookmark-dock-root.is-light .dock-tab.is-running { --bm: #0284c7; }
+.bookmark-dock-root.is-light .dock-tab.is-done { --bm: #059669; }
+
+.bookmark-dock-root.is-light button.dock-tab::before {
+  box-shadow: 0 0 6px color-mix(in srgb, var(--bm) 60%, transparent);
+}
+
+.bookmark-dock-root.is-light .bookmark-popover {
+  box-shadow: inset 0 0 0 1px var(--tab-ring), 0 18px 44px rgba(15, 23, 42, 0.22);
+  color: var(--text);
+}
+
+.bookmark-dock-root.is-light .dock-tab-quota-bars .dock-rail-qtrack {
+  background: rgba(15, 23, 42, 0.12);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bookmark-dock-root .dock-tab,
+  .bookmark-dock-root .dock-tab::before,
+  .bookmark-dock-root .dock-tab-body,
+  .bookmark-dock-root .bookmark-popover,
+  .bookmark-dock-root .dock-tab-quota.is-out > *,
+  .bookmark-dock-root .dock-tab-tools.is-out > * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* White version: pieces that carry their own pale colours for the dark sheet */
+.bookmark-dock-root.is-light .dock-quota-name span,
+.bookmark-dock-root.is-light .dock-quota-pct,
+.bookmark-dock-root.is-light .dock-task-title { color: var(--text); }
+.bookmark-dock-root.is-light .dock-quota-pct.is-low { color: #e11d48; }
+.bookmark-dock-root.is-light .dock-quota-usage-pill,
+.bookmark-dock-root.is-light .dock-task-pill.is-pending { color: var(--text-muted); background: rgba(15, 23, 42, 0.06); }
+.bookmark-dock-root.is-light .btn-glass-tinted,
+.bookmark-dock-root.is-light .dock-plan-drop-meta,
+.bookmark-dock-root.is-light .dock-sync-pill,
+.bookmark-dock-root.is-light .dock-task-pill.is-running,
+.bookmark-dock-root.is-light .dock-thread-client-tag.is-codex { color: #1d4ed8; background: rgba(37, 99, 235, 0.12); }
+.bookmark-dock-root.is-light .dock-thread-client-tag.is-claude { color: #6d28d9; background: rgba(124, 58, 237, 0.12); }
+.bookmark-dock-root.is-light .dock-thread-client-tag.is-agy { color: #047857; background: rgba(5, 150, 105, 0.13); }
+.bookmark-dock-root.is-light .q-ico.blue { color: #2563eb; }
+.bookmark-dock-root.is-light .q-ico.green { color: #059669; }
+.bookmark-dock-root.is-light .q-ico.purple { color: #7c3aed; }
+.bookmark-dock-root.is-light .dock-stage-badge.is-running { color: #1d4ed8; background: rgba(37, 99, 235, 0.12); }

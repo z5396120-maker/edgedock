@@ -13,7 +13,8 @@ import {
   Info,
   Maximize2,
   MessageSquare,
-  Palette,
+  Moon,
+  Sun,
   Pin,
   RotateCcw,
   Scale,
@@ -138,8 +139,6 @@ function quotaTone(pct: number): string {
 export function SideDockWidget({
   dockState,
   dockSide,
-  uiSkin = 'midnight',
-  onToggleSkin,
   selectedTrackId,
   milestones,
   epics,
@@ -181,6 +180,24 @@ export function SideDockWidget({
   const [showAllQuotas, setShowAllQuotas] = useState(false);
   const [openVendors, setOpenVendors] = useState<Set<string>>(new Set());
   const [hoveredTab, setHoveredTab] = useState<string | null>(null);
+  const [dockTone, setDockTone] = useState<'dark' | 'light'>(() => {
+    try {
+      return window.localStorage.getItem('vibeplan-dock-tone') === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+  const toggleDockTone = () => {
+    setDockTone((prev) => {
+      const next = prev === 'dark' ? 'light' : 'dark';
+      try {
+        window.localStorage.setItem('vibeplan-dock-tone', next);
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
   const [showSteps, setShowSteps] = useState(true);
   const [showSubs, setShowSubs] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -500,7 +517,7 @@ export function SideDockWidget({
   };
 
   return (
-    <div className={`bookmark-dock-root ${dockSide} ${showPopover ? 'has-popover' : ''}`}>
+    <div className={`bookmark-dock-root ${dockSide} ${showPopover ? 'has-popover' : ''} is-${dockTone}`}>
       {/* State 3: Compact Floating Popover beside the Bookmark Stack */}
       {showPopover && effectiveBookmark?.kind === 'master' && (
         <div className="master-popover-stack">
@@ -1539,8 +1556,8 @@ export function SideDockWidget({
                 <span style={{ width: `${scope.mProgress}%` }} />
               </span>
               <span className={`dock-thread-client-tag is-${client.cls}`}>{client.text}</span>
-              {isOut && (
-                <span className="dock-tab-body">
+              {(
+                <span className="dock-tab-body" aria-hidden={!isOut}>
                   <span className="dock-tab-title">{rowTitle}</span>
                   <span className="dock-tab-detail">
                     <span className="dock-tab-status">{statusText}</span>
@@ -1730,16 +1747,14 @@ export function SideDockWidget({
         >
           {hoveredTab === 'tools' ? (
             <span className="dock-top-actions">
-              {onToggleSkin && (
-                <button
-                  className={`dock-skin-pill ${uiSkin === 'orca' ? 'is-orca' : ''}`}
-                  onClick={onToggleSkin}
-                  title={`当前皮肤：${uiSkin === 'orca' ? 'Orca 哑光极简' : 'Midnight 暗夜玻璃'}（点击切换）`}
-                >
-                  <Palette size={11} />
-                  <span>{uiSkin === 'orca' ? 'Orca' : '玻璃'}</span>
-                </button>
-              )}
+              <button
+                className="dock-top-icon-btn"
+                onClick={toggleDockTone}
+                title={dockTone === 'dark' ? '切换到白色磨砂' : '切换到深色磨砂'}
+                aria-label={dockTone === 'dark' ? '切换到白色磨砂' : '切换到深色磨砂'}
+              >
+                {dockTone === 'dark' ? <Sun size={13} /> : <Moon size={13} />}
+              </button>
               <button className="dock-top-icon-btn" onClick={() => onEnterFullMode('org')} title="全屏工作台">
                 <Maximize2 size={13} />
               </button>
