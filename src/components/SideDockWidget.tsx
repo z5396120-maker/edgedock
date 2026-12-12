@@ -339,9 +339,14 @@ export function SideDockWidget({
           );
     const mIsWorking =
       mTasks.some((t) => t.status === 'running') || m.status === 'working';
+    // Only a question that is still open counts. Review notices are covered by the track's
+    // own review state, and anything left on a finished track is history.
+    const openTrackIds = new Set(
+      mActiveTracks.filter((tr) => tr.status !== 'done').map((tr) => tr.id)
+    );
     const mHasAlert =
       mActiveTracks.some((tr) => tr.status === 'needs_input') ||
-      unresolved.some((n) => mTrackIds.has(n.trackId));
+      unresolved.some((n) => n.kind === 'needs_input' && openTrackIds.has(n.trackId));
 
     return {
       mSubs,
@@ -948,7 +953,10 @@ export function SideDockWidget({
                 (tr) => !primaryIds.has(tr.id)
               );
 
-              const renderTaskLeaf = (task: Task, stepIdx: number) => {
+              const sessionStopped = Boolean(selectedMaster?.sessionId) && selectedMaster?.status !== 'working';
+              const renderTaskLeaf = (rawTask: Task, stepIdx: number) => {
+                const paused = sessionStopped && rawTask.status === 'running';
+                const task: Task = paused ? { ...rawTask, status: 'todo' } : rawTask;
                 const assignee = agentsById.get(task.assignedAgentId);
                 const isSubTask = assignee && assignee.role === 'sub';
                 const elapsed =
@@ -972,6 +980,8 @@ export function SideDockWidget({
                     ? runningPill
                     : task.status === 'blocked'
                     ? '需拍板'
+                    : paused
+                    ? '已停下'
                     : '待执行';
 
                 return (
@@ -1533,6 +1543,8 @@ export function SideDockWidget({
             ? '正在运行'
             : totalTasks > 0 && doneTasks === totalTasks
             ? '已完成'
+            : totalTasks > 0
+            ? '已停下'
             : '空闲';
           const runningSubs = scope.mSubs.filter(
             (sub) => sub.lifecycle !== 'closed' && sub.status === 'working'

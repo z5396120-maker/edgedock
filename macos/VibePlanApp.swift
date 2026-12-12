@@ -7,6 +7,91 @@ final class FirstMouseWebView: WKWebView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+/// One bookmark or window as the shell draws it: the blur of whatever is behind, a tinted
+/// sheet and a hairline ring. The page only draws the words on top.
+final class GlassBox: NSView {
+    private let blur = NSVisualEffectView()
+    private let sheet = NSView()
+    private var pulseKey = ""
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        blur.frame = bounds
+        blur.autoresizingMask = [.width, .height]
+        blur.blendingMode = .behindWindow
+        blur.state = .active
+        blur.wantsLayer = true
+        blur.layer?.masksToBounds = true
+        addSubview(blur)
+        sheet.frame = bounds
+        sheet.autoresizingMask = [.width, .height]
+        sheet.wantsLayer = true
+        sheet.layer?.borderWidth = 1
+        addSubview(sheet)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func style(left: CGFloat, right: CGFloat, fill: NSColor, ring: NSColor, light: Bool, pulse: Bool) {
+        var corners: CACornerMask = []
+        if left > 0 { corners.formUnion([.layerMinXMinYCorner, .layerMinXMaxYCorner]) }
+        if right > 0 { corners.formUnion([.layerMaxXMinYCorner, .layerMaxXMaxYCorner]) }
+        let radius = max(left, right)
+        for l in [layer, blur.layer, sheet.layer] {
+            l?.cornerRadius = radius
+            l?.maskedCorners = corners
+        }
+        let material: NSVisualEffectView.Material = light ? .popover : .hudWindow
+        if blur.material != material {
+            blur.material = material
+            blur.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
+        }
+        sheet.layer?.backgroundColor = fill.cgColor
+        sheet.layer?.borderColor = ring.cgColor
+        sheet.layer?.borderWidth = pulse ? 1.5 : 1
+
+        // "Needs you": the ring breathes.
+        let key = pulse ? "\(ring)" : ""
+        if key != pulseKey {
+            pulseKey = key
+            sheet.layer?.removeAnimation(forKey: "pulse")
+            if pulse {
+                let a = CABasicAnimation(keyPath: "borderColor")
+                a.fromValue = ring.withAlphaComponent(0.45).cgColor
+                a.toValue = ring.withAlphaComponent(1).cgColor
+                a.duration = 0.8
+                a.autoreverses = true
+                a.repeatCount = .infinity
+                a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                sheet.layer?.add(a, forKey: "pulse")
+            }
+        }
+    }
+}
+
+struct BoxSpec {
+    var rect: NSRect
+    var left: CGFloat
+    var right: CGFloat
+    var fill: NSColor
+    var ring: NSColor
+    var pulse: Bool
+}
+
+/// "rgba(34, 38, 50, 0.42)" as the page's stylesheet gives it.
+func parseCSSColor(_ text: String) -> NSColor {
+    let parts = text.split(whereSeparator: { !"0123456789.".contains($0) }).compactMap { Double($0) }
+    guard parts.count >= 3 else { return .clear }
+    return NSColor(
+        srgbRed: CGFloat(parts[0] / 255), green: CGFloat(parts[1] / 255), blue: CGFloat(parts[2] / 255),
+        alpha: CGFloat(parts.count > 3 ? parts[3] : 1)
+    )
+}
+
 final class FloatingPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -33,10 +118,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     /// Boxes the page is really drawing, in web-view points from its top-left corner.
     private var currentRects: [NSRect] = []
     /// Left and right corner radius of each box, for the frosted backing behind it.
-    private var currentRadii: [(CGFloat, CGFloat)] = []
+    private var currentBoxes: [BoxSpec] = []
     private var currentTone = "dark"
-    private var blurViews: [NSVisualEffectView] = []
-    private var blurMaskKeys: [String] = []
+    private var glassBoxes: [GlassBox] = []
+    private var lastBoxKey = ""
     /// Holds the frosted backing with the web view on top of it.
     private var floatingContainer: NSView!
     private var lastReportedPointer: NSPoint?
@@ -325,13 +410,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         currentDockState = dockState
         currentDockSide = dockSide
         currentHasModal = hasModal
-        let rawRects = ((body["rects"] as? [[Double]]) ?? []).filter { $0.count >= 4 }
-        currentRects = rawRects.map { NSRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
-        currentRadii = rawRects.map { r in
-            (CGFloat(r.count > 4 ? r[4] : 0), CGFloat(r.count > 5 ? r[5] : 0))
+        // What to draw: where each box will end up (not where it is mid-animation), its
+        // corners and its colours. The same boxes are the only places that take clicks.
+        currentBoxes = ((body["boxes"] as? [[String: Any]]) ?? []).compactMap { b in
+            guard let x = b["x"] as? Double, let y = b["y"] as? Double,
+                  let w = b["w"] as? Double, let h = b["h"] as? Double, w > 0, h > 0 else { return nil }
+            return BoxSpec(
+                rect: NSRect(x: x, y: y, width: w, height: h),
+                left: CGFloat((b["rl"] as? Double) ?? 0),
+                right: CGFloat((b["rr"] as? Double) ?? 0),
+                fill: parseCSSColor((b["fill"] as? String) ?? ""),
+                ring: parseCSSColor((b["ring"] as? String) ?? ""),
+                pulse: (b["pulse"] as? Bool) ?? false
+            )
         }
+        currentRects = currentBoxes.map { $0.rect }
         currentTone = (body["tone"] as? String) ?? "dark"
-        updateBlurMask()
+        updateGlassBoxes()
 
         if layoutMode == "full" {
             if modeChanged || !studioWindow.isVisible {
@@ -346,78 +441,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 updateClickThrough()
             }
         }
-        // Again once the window has its final size, which the mask is drawn for.
-        updateBlurMask()
+        // Again once the window has its final size.
+        updateGlassBoxes()
     }
 
-    /// One frosted view per box the page draws. Each keeps a fixed, stretchable mask for its
-    /// corners and only has its frame moved, so nothing is redrawn (and nothing flashes) while
-    /// a bookmark slides.
-    private func updateBlurMask() {
+    /// Moves each glass box to where the page says its bookmark or window will be, with the
+    /// same timing the page uses for the words inside it.
+    private func updateGlassBoxes() {
         guard currentLayoutMode == "dock" else {
-            blurViews.forEach { $0.isHidden = true }
+            glassBoxes.forEach { $0.isHidden = true }
+            lastBoxKey = ""
             return
         }
-        let light = currentTone == "light"
         let height = floatingContainer.bounds.height
-        while blurViews.count < currentRects.count {
-            let v = NSVisualEffectView(frame: .zero)
-            v.blendingMode = .behindWindow
-            v.state = .active
-            floatingContainer.addSubview(v, positioned: .below, relativeTo: webView)
-            blurViews.append(v)
-            blurMaskKeys.append("")
+        let key = "\(currentTone)|\(height)|\(currentBoxes.map { "\($0.rect)\($0.left)\($0.right)\($0.fill)\($0.ring)\($0.pulse)" })"
+        if key == lastBoxKey { return }
+        lastBoxKey = key
+
+        while glassBoxes.count < currentBoxes.count {
+            let box = GlassBox(frame: .zero)
+            box.isHidden = true
+            floatingContainer.addSubview(box, positioned: .below, relativeTo: webView)
+            glassBoxes.append(box)
         }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for (i, v) in blurViews.enumerated() {
-            guard i < currentRects.count else {
-                v.isHidden = true
+        let light = currentTone == "light"
+        for (i, box) in glassBoxes.enumerated() {
+            guard i < currentBoxes.count else {
+                box.isHidden = true
                 continue
             }
-            let r = currentRects[i]
-            let (rl, rr) = i < currentRadii.count ? currentRadii[i] : (0, 0)
-            let left = min(rl, r.height / 2).rounded(), right = min(rr, r.height / 2).rounded()
-            let maskKey = "\(left)-\(right)"
-            if blurMaskKeys[i] != maskKey {
-                blurMaskKeys[i] = maskKey
-                v.maskImage = cornerMask(left: left, right: right)
+            let spec = currentBoxes[i]
+            let frame = NSRect(x: spec.rect.minX, y: height - spec.rect.maxY, width: spec.rect.width, height: spec.rect.height)
+            if box.isHidden {
+                // Just appeared: in place at once, faded in.
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                box.frame = frame
+                box.style(left: spec.left, right: spec.right, fill: spec.fill, ring: spec.ring, light: light, pulse: spec.pulse)
+                box.alphaValue = 0
+                box.isHidden = false
+                CATransaction.commit()
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.2
+                    box.animator().alphaValue = 1
+                }
+            } else {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.34
+                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
+                    ctx.allowsImplicitAnimation = true
+                    if box.frame != frame { box.animator().frame = frame }
+                    box.style(left: spec.left, right: spec.right, fill: spec.fill, ring: spec.ring, light: light, pulse: spec.pulse)
+                }
             }
-            let material: NSVisualEffectView.Material = light ? .popover : .hudWindow
-            if v.material != material {
-                v.material = material
-                v.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
-            }
-            let frame = NSRect(x: r.minX, y: height - r.maxY, width: r.width, height: r.height)
-            if v.frame != frame { v.frame = frame }
-            v.isHidden = false
         }
-        CATransaction.commit()
-    }
-
-    /// A small rounded shape that stretches from its middle to any size.
-    private func cornerMask(left: CGFloat, right: CGFloat) -> NSImage {
-        let inset = max(left, right, 1)
-        let side = inset * 2 + 1
-        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
-            NSColor.black.setFill()
-            let path = NSBezierPath()
-            path.move(to: NSPoint(x: rect.minX + left, y: rect.minY))
-            path.line(to: NSPoint(x: rect.maxX - right, y: rect.minY))
-            path.appendArc(withCenter: NSPoint(x: rect.maxX - right, y: rect.minY + right), radius: right, startAngle: 270, endAngle: 0)
-            path.line(to: NSPoint(x: rect.maxX, y: rect.maxY - right))
-            path.appendArc(withCenter: NSPoint(x: rect.maxX - right, y: rect.maxY - right), radius: right, startAngle: 0, endAngle: 90)
-            path.line(to: NSPoint(x: rect.minX + left, y: rect.maxY))
-            path.appendArc(withCenter: NSPoint(x: rect.minX + left, y: rect.maxY - left), radius: left, startAngle: 90, endAngle: 180)
-            path.line(to: NSPoint(x: rect.minX, y: rect.minY + left))
-            path.appendArc(withCenter: NSPoint(x: rect.minX + left, y: rect.minY + left), radius: left, startAngle: 180, endAngle: 270)
-            path.close()
-            path.fill()
-            return true
-        }
-        image.capInsets = NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
-        image.resizingMode = .stretch
-        return image
     }
 
     // MARK: - WKNavigationDelegate & WKDownloadDelegate (Export MD)

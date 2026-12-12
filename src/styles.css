@@ -6932,3 +6932,82 @@ html.desktop-app .bookmark-dock-root.is-light {
 html.desktop-app .bookmark-dock-root.is-light .dock-tab-flyout {
   background: rgba(255, 255, 255, 0.92);
 }
+
+/* The status light and the source tag sit on the screen-edge side, so they stay put while
+   the bookmark grows away from the edge. */
+.bookmark-dock-root .dock-tab { flex-direction: row-reverse; }
+.bookmark-dock-root.left .dock-tab { flex-direction: row; }
+.bookmark-dock-root .dock-tab-quota,
+.bookmark-dock-root .dock-tab-tools { flex-direction: row; }
+.bookmark-dock-root .dock-tab-body { transform-origin: 100% 50%; }
+
+/* =====================================================
+   Desktop app: the shell draws the glass, the page draws the words
+   ===================================================== */
+html.desktop-app .bookmark-dock-root {
+  --tab-glass: rgba(34, 38, 50, 0.40);
+  --tab-glass-out: rgba(40, 45, 58, 0.52);
+  --pop-glass: rgba(28, 32, 44, 0.56);
+}
+
+html.desktop-app .bookmark-dock-root.is-light {
+  --tab-glass: rgba(255, 255, 255, 0.46);
+  --tab-glass-out: rgba(255, 255, 255, 0.60);
+  --pop-glass: rgba(250, 251, 254, 0.60);
+}
+
+html.desktop-app .bookmark-dock-root .dock-tab,
+html.desktop-app .bookmark-dock-root .dock-tab.is-out,
+html.desktop-app .bookmark-dock-root .dock-tab-flyout,
+html.desktop-app .bookmark-dock-root .bookmark-popover,
+html.desktop-app .bookmark-dock-root.is-light .bookmark-popover,
+html.desktop-app .bookmark-dock-root.is-light .dock-tab-flyout {
+  background: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Size snaps here; the shell animates the visible shape and the words fade in over it. */
+html.desktop-app .bookmark-dock-root .dock-tabs > .dock-tab {
+  animation: none;
+  transition: transform var(--tab-dur) var(--tab-ease);
+}
+
+html.desktop-app .bookmark-dock-root .dock-tab-body,
+html.desktop-app .bookmark-dock-root.left .dock-tab-body {
+  transform: none;
+  transition: opacity 0.12s ease;
+}
+
+html.desktop-app .bookmark-dock-root .dock-tab.is-out .dock-tab-body {
+  transition: opacity 0.24s ease 0.10s;
+}
+
+html.desktop-app .bookmark-dock-root .bookmark-popover,
+html.desktop-app .bookmark-dock-root .dock-tab-flyout {
+  animation: glassWordsIn 0.24s ease 0.04s both;
+}
+
+@keyframes glassWordsIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* The Orca skin's bubble colours must not reach into the glass chat window. */
+html[data-skin] .bookmark-dock-root .chat-bubble {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  box-shadow: none;
+}
+
+html[data-skin] .bookmark-dock-root .chat-bubble.user {
+  max-width: 82%;
+  padding: 7px 12px;
+  border-radius: 14px 14px 4px 14px;
+  background: #2f6df6;
+  color: #ffffff;
+}
