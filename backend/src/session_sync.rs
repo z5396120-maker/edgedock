@@ -1007,6 +1007,64 @@ struct Session {
     jsonl_path: Option<String>,
     steps: Vec<Step>,
     messages: Vec<Msg>,
+    /// Sub-agents this session is running right now, straight from its logs.
+    subagents: Vec<RealSub>,
+}
+
+/// A sub-agent found in a session's own logs (never self-reported).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct RealSub {
+    /// Stable id of the sub-agent within its provider.
+    key: String,
+    name: String,
+    /// The model of its most recent reply.
+    model: Option<String>,
+}
+
+/// A sub-agent log older than this is treated as finished even when nothing says so.
+const SUBAGENT_STALE_MS: f64 = 10.0 * 60_000.0;
+
+fn re_last_model() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#""model"\s*:\s*"([^"<][^"]*)""#).unwrap())
+}
+
+/// Sub-agents of one Claude session that are still running: `<session>/subagents/agent-*.jsonl`
+/// with a sibling `.meta.json` that is not `finished`.
+fn claude_running_subagents(session_jsonl: &str, clock: &Clock) -> Vec<RealSub> {
+    let Some(base) = session_jsonl.strip_suffix(".jsonl") else { return Vec::new() };
+    let dir = node_join(base, "subagents");
+    let Some((_, files)) = list_dir(&dir, ".jsonl") else { return Vec::new() };
+    let mut subs = Vec::new();
+    for name in files.iter() {
+        let full = node_join(&dir, name);
+        let Ok(meta) = fs::metadata(&full) else { continue };
+        if clock.ms - mtime_ms_of(&meta) > SUBAGENT_STALE_MS {
+            continue;
+        }
+        let key = name.trim_end_matches(".jsonl").to_string();
+        let info = fs::read_to_string(node_join(&dir, &format!("{key}.meta.json")))
+            .ok()
+            .and_then(|raw| parse_json(&raw))
+            .unwrap_or(Value::Null);
+        if info.t("finished") {
+            continue;
+        }
+        let tail = read_tail_text(Path::new(&full), 64 * 1024);
+        let model = re_last_model()
+            .captures_iter(&tail)
+            .last()
+            .map(|c| c[1].to_string())
+            .or_else(|| info.opt_s("model").filter(|m| !m.is_empty()).map(str::to_string));
+        let label = [info.opt_s("description"), info.opt_s("agentType")]
+            .into_iter()
+            .flatten()
+            .find(|s| !s.is_empty())
+            .unwrap_or("Sub-Agent");
+        subs.push(RealSub { key, name: clean_short_title(label, "Sub-Agent", 24), model });
+    }
+    subs.sort_by(|a, b| a.key.cmp(&b.key));
+    subs
 }
 
 fn put_opt(m: &mut Map<String, Value>, key: &str, v: &Option<String>) {
@@ -1560,6 +1618,11 @@ struct CodexParsed {
     last_user_prompt: String,
     last_is_task_complete: bool,
     messages: Vec<Msg>,
+    /// The model named by the most recent turn, when the log has one.
+    model: Option<String>,
+    /// Set on a sub-agent rollout: the session id of the conversation that spawned it.
+    parent_id: Option<String>,
+    nickname: Option<String>,
 }
 
 fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
@@ -1573,10 +1636,13 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
     if meta.at("type").as_str() != Some("session_meta") || !truthy(payload) {
         return None;
     }
-    // Skip child subagent rollouts
-    if payload.t("parent_thread_id") {
-        return None;
-    }
+    // A child rollout belongs to its parent's track, never to a track of its own.
+    let parent_id = payload.opt_s("parent_thread_id").filter(|p| !p.is_empty()).map(str::to_string);
+    let nickname = [payload.opt_s("agent_nickname"), payload.opt_s("agent_path")]
+        .into_iter()
+        .flatten()
+        .find(|n| !n.is_empty())
+        .map(|n| node_basename(n, None));
     let cwd = payload.at("cwd").as_str().map(str::to_string);
     let session_id = [payload.at("id"), payload.at("session_id")]
         .into_iter()
@@ -1593,6 +1659,7 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
     let mut last_user_prompt = String::new();
     let mut last_is_task_complete = false;
     let mut messages: Vec<Msg> = Vec::new();
+    let mut model: Option<String> = None;
 
     for line in raw.split('\n') {
         let trimmed = js_trim(line);
@@ -1607,6 +1674,11 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
         let p = entry.at("payload");
         let entry_type = entry.at("type").as_str();
         let p_type = p.at("type").as_str();
+        if matches!(entry_type, Some("turn_context" | "token_usage_record")) {
+            if let Some(m) = p.opt_s("model").filter(|m| !m.is_empty()) {
+                model = Some(m.to_string());
+            }
+        }
         last_is_task_complete = entry_type == Some("event_msg") && p_type == Some("task_complete");
 
         if entry_type != Some("response_item") {
@@ -1664,7 +1736,20 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
 
     steps.truncate(12);
     let messages = tail_slice(&messages, 12).to_vec();
-    Some(CodexParsed { cwd, session_id, steps, last_user_prompt, last_is_task_complete, messages })
+    Some(CodexParsed { cwd, session_id, steps, last_user_prompt, last_is_task_complete, messages, model, parent_id, nickname })
+}
+
+fn codex_parsed(jsonl_path: &str, meta: Option<fs::Metadata>) -> Option<Arc<CodexParsed>> {
+    if jsonl_path.is_empty() {
+        return None;
+    }
+    let path = Path::new(jsonl_path);
+    match cached_parse(path, KIND_CODEX, meta, || {
+        Parsed::Codex(parse_codex_file(path, jsonl_path).map(Arc::new))
+    }) {
+        Some(Parsed::Codex(Some(parsed))) => Some(parsed),
+        _ => None,
+    }
 }
 
 fn codex_session(
@@ -1673,16 +1758,10 @@ fn codex_session(
     mtime_ms: f64,
     clock: &Clock,
 ) -> Option<Session> {
-    if jsonl_path.is_empty() {
+    let parsed = codex_parsed(jsonl_path, meta)?;
+    if parsed.parent_id.is_some() {
         return None;
     }
-    let path = Path::new(jsonl_path);
-    let parsed = match cached_parse(path, KIND_CODEX, meta, || {
-        Parsed::Codex(parse_codex_file(path, jsonl_path).map(Arc::new))
-    }) {
-        Some(Parsed::Codex(Some(parsed))) => parsed,
-        _ => return None,
-    };
     let age_ms = clock.ms - mtime_ms;
     let busy = age_ms < 60_000.0 && !parsed.last_is_task_complete;
     let cwd_base = parsed.cwd.as_deref().filter(|c| !c.is_empty()).map(|c| node_basename(c, None));
@@ -1700,7 +1779,7 @@ fn codex_session(
         cwd: parsed.cwd.clone(),
         name: Some(name),
         title: Some(clean_short_title(&parsed.last_user_prompt, &title_fallback, 34)),
-        model: Some("gpt-5.4-codex".to_string()),
+        model: Some(parsed.model.clone().unwrap_or_else(|| "gpt-5.4-codex".to_string())),
         status: if busy { "busy" } else { "idle" }.to_string(),
         alive: age_ms < 45.0 * 60_000.0,
         updated_at_ms: mtime_ms,
@@ -1733,6 +1812,7 @@ fn list_codex(
         return Vec::new();
     }
     let mut candidates: Vec<Session> = Vec::new();
+    let mut children: Vec<(String, RealSub)> = Vec::new();
     let mut stack = vec![codex_dir];
     while let Some(dir) = stack.pop() {
         let Some((dirs, files)) = list_dir(&dir, ".jsonl") else { continue };
@@ -1741,6 +1821,20 @@ fn list_codex(
             let Ok(meta) = fs::metadata(&full) else { continue };
             let mtime_ms = mtime_ms_of(&meta);
             if clock.ms - mtime_ms > max_age_ms {
+                continue;
+            }
+            let Some(parsed) = codex_parsed(&full, Some(meta.clone())) else { continue };
+            if let Some(parent_id) = &parsed.parent_id {
+                if clock.ms - mtime_ms < 60_000.0 && !parsed.last_is_task_complete {
+                    children.push((
+                        format!("codex-{parent_id}"),
+                        RealSub {
+                            key: parsed.session_id.clone(),
+                            name: parsed.nickname.clone().unwrap_or_else(|| "Sub-Agent".to_string()),
+                            model: parsed.model.clone(),
+                        },
+                    ));
+                }
                 continue;
             }
             let Some(session) = codex_session(&full, Some(meta), mtime_ms, clock) else { continue };
@@ -1755,6 +1849,12 @@ fn list_codex(
     }
     sort_recent_first(&mut candidates);
     candidates.truncate(slice_end(candidates.len(), max_sessions));
+    children.sort_by(|a, b| a.1.key.cmp(&b.1.key));
+    for (parent, sub) in children {
+        if let Some(session) = candidates.iter_mut().find(|s| s.session_id == parent) {
+            session.subagents.push(sub);
+        }
+    }
     candidates
 }
 
@@ -2032,6 +2132,74 @@ fn sync_steps_onto_track(
     true
 }
 
+/// Mirrors a session's running sub-agents onto the board: each becomes a `sub` agent under the
+/// session's master carrying the model its log names; one that is no longer running is closed.
+fn sync_real_subagents(
+    state: &mut Value,
+    session: &Session,
+    owner_id: &Value,
+    track_id: &Value,
+    clock: &Clock,
+) -> bool {
+    let sid = session.session_id.as_str();
+    let mut changed = false;
+    let agent_id_of = |sub: &RealSub| format!("agent-real-{}-{}", session.provider, alnum_tail(&sub.key, 16));
+    let running: Vec<String> = session.subagents.iter().map(agent_id_of).collect();
+
+    for agent in state.arr_mut("agents").iter_mut() {
+        if agent.at("realSubOf").as_str() != Some(sid) || agent.s("lifecycle") == "closed" {
+            continue;
+        }
+        if !running.iter().any(|id| agent.at("id").as_str() == Some(id)) {
+            agent.set("lifecycle", "closed");
+            agent.set("status", "idle");
+            changed = true;
+        }
+    }
+
+    for (sub, id) in session.subagents.iter().zip(&running) {
+        let fallback = session.model.clone().unwrap_or_default();
+        let model = sub.model.clone().unwrap_or(fallback);
+        match state.arr("agents").iter().position(|a| a.at("id").as_str() == Some(id)) {
+            Some(i) => {
+                let agent = &mut state.arr_mut("agents")[i];
+                for (key, want) in [("model", model.as_str()), ("status", "working"), ("lifecycle", "active")] {
+                    if agent.at(key).as_str() != Some(want) {
+                        agent.set(key, want);
+                        changed = true;
+                    }
+                }
+            }
+            None => {
+                let mut agent = Map::new();
+                agent.insert("id".into(), id.clone().into());
+                agent.insert("name".into(), sub.name.clone().into());
+                agent.insert("role".into(), "sub".into());
+                agent.insert("title".into(), "子代理 · 自动发现".into());
+                agent.insert("model".into(), model.into());
+                agent.insert("tier".into(), "balanced".into());
+                agent.insert("status".into(), "working".into());
+                agent.insert("avatarColor".into(), "#10b981".into());
+                agent.insert("ownerMasterId".into(), owner_id.clone());
+                agent.insert("reportsToAgentId".into(), owner_id.clone());
+                agent.insert("lifecycle".into(), "active".into());
+                agent.insert("lastActiveTrackId".into(), track_id.clone());
+                agent.insert("realSubOf".into(), sid.into());
+                agent.insert("autoSynced".into(), true.into());
+                agent.insert("createdAt".into(), clock.iso().into());
+                state.arr_mut("agents").push(Value::Object(agent));
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn alnum_tail(s: &str, n: usize) -> String {
+    let all: Vec<char> = s.chars().filter(char::is_ascii_alphanumeric).collect();
+    all[all.len().saturating_sub(n)..].iter().collect()
+}
+
 fn alnum_prefix(s: &str, n: usize) -> String {
     s.chars().filter(char::is_ascii_alphanumeric).take(n).collect()
 }
@@ -2213,6 +2381,9 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
             };
             s.model = tail.plan.model.clone();
             s.steps = tail.plan.steps.clone();
+            if let Some(path) = s.jsonl_path.as_deref().filter(|_| s.alive) {
+                s.subagents = claude_running_subagents(path, &clock);
+            }
             s.title = Some(match s.name.as_deref().filter(|n| !n.is_empty()) {
                 Some(name) => name.to_string(),
                 None => {
@@ -2300,6 +2471,19 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
         .map(js_str)
         .collect();
 
+    // A sub-agent whose parent session is no longer listed cannot still be running.
+    for agent in state.arr_mut("agents").iter_mut() {
+        let orphaned = match agent.at("realSubOf").as_str() {
+            Some(parent) => !sessions.iter().any(|s| s.session_id == parent),
+            None => false,
+        };
+        if orphaned && agent.s("lifecycle") != "closed" {
+            agent.set("lifecycle", "closed");
+            agent.set("status", "idle");
+            changed = true;
+        }
+    }
+
     for (session_idx, session) in sessions.iter().enumerate() {
         let sid = session.session_id.as_str();
         let mut matched = match_session_to_track(state, session);
@@ -2334,8 +2518,11 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
                     changed = true;
                 }
                 let owner_auto = owner.t("autoSynced");
+                // The log is the truth for whichever master runs this very session, whether it
+                // was auto-discovered or registered itself with a model name of its own.
+                let owns_session = owner.at("sessionId").as_str() == Some(sid);
                 if let Some(model) = session.model.as_deref().filter(|m| !m.is_empty()) {
-                    if owner_auto && owner.at("model").as_str() != Some(model) {
+                    if (owner_auto || owns_session) && owner.at("model").as_str() != Some(model) {
                         owner.set("model", model);
                         changed = true;
                     }
@@ -2346,6 +2533,13 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
                         owner.set("status", next_status);
                         changed = true;
                     }
+                }
+            }
+
+            if let Some(owner_id) = owner_id.as_ref().filter(|id| truthy(id)) {
+                let track_id = state.arr("tracks")[ti].get("id").cloned().unwrap_or(Value::Null);
+                if sync_real_subagents(state, session, owner_id, &track_id, &clock) {
+                    changed = true;
                 }
             }
 
@@ -3276,6 +3470,83 @@ mod tests {
             "codexSessionsDir": tmp.path("codex-sessions"),
             "autoCreateTracks": true,
         })
+    }
+
+    #[test]
+    fn masters_and_sub_agents_show_the_models_their_logs_name() {
+        let tmp = TempDir::new("real-models");
+        let opts = discovery_fixture(&tmp);
+        let iso_now = iso_from_ms(now_ms());
+        // Codex: the main rollout and its child each name their model in `turn_context`.
+        let main = tmp.path("codex-sessions/2026/12/11/rollout-main.jsonl");
+        let mut body = fs::read_to_string(&main).unwrap();
+        body += &(json!({"timestamp":iso_now,"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}).to_string() + "\n");
+        fs::write(&main, body).unwrap();
+        tmp.write(
+            "codex-sessions/2026/12/11/rollout-sub.jsonl",
+            lines(&[
+                json!({"timestamp":iso_now,"type":"session_meta","payload":{"id":"codex-sub-1","parent_thread_id":"codex-main-99","agent_nickname":"Bacon"}}),
+                json!({"timestamp":iso_now,"type":"turn_context","payload":{"model":"gpt-6.2-mini"}}),
+            ]) + "\n",
+        );
+        // Claude: one running sub-agent (its last reply names haiku) and one already finished.
+        tmp.write(
+            "claude-projects/claude-real-1/subagents/agent-run1.jsonl",
+            lines(&[
+                json!({"message":{"role":"assistant","model":"claude-opus-5-5","content":[]}}),
+                json!({"message":{"role":"assistant","model":"claude-haiku-5-5","content":[]}}),
+            ]) + "\n",
+        );
+        tmp.write(
+            "claude-projects/claude-real-1/subagents/agent-run1.meta.json",
+            json!({"description":"核对接口文档","model":"claude-fable-5-2"}).to_string(),
+        );
+        tmp.write("claude-projects/claude-real-1/subagents/agent-old1.jsonl", "{}\n");
+        tmp.write(
+            "claude-projects/claude-real-1/subagents/agent-old1.meta.json",
+            json!({"description":"早已结束","finished":true}).to_string(),
+        );
+
+        let mut store = Store::in_memory(json!({
+            "milestones": [], "epics": [], "agents": [], "tracks": [], "tasks": [], "masterMessages": [],
+        }));
+        sync_harness_session_into_store(&mut store, &opts);
+        let agent = |state: &Value, id: &str| state.arr("agents").iter().find(|a| a.s("id") == id).cloned().unwrap();
+        let subs = |state: &Value| -> Vec<Value> {
+            state.arr("agents").iter().filter(|a| a.s("role") == "sub").cloned().collect()
+        };
+        let codex_master = agent(&store.state, "agent-auto-codex-codexcodex");
+        assert_eq!(codex_master.s("model"), "gpt-6.2-sol");
+        let found = subs(&store.state);
+        assert_eq!(found.len(), 2, "the finished Claude sub-agent is never listed");
+        let claude_sub = agent(&store.state, "agent-real-claude-agentrun1");
+        assert_eq!(claude_sub.s("name"), "核对接口文档");
+        assert_eq!(claude_sub.s("model"), "claude-haiku-5-5");
+        assert_eq!(claude_sub.s("status"), "working");
+        assert_eq!(claude_sub.s("ownerMasterId"), "agent-auto-claude-claudereal");
+        let codex_sub = agent(&store.state, "agent-real-codex-codexsub1");
+        assert_eq!(codex_sub.s("name"), "Bacon");
+        assert_eq!(codex_sub.s("model"), "gpt-6.2-mini");
+        assert_eq!(codex_sub.s("ownerMasterId"), "agent-auto-codex-codexcodex");
+
+        // A master that registered itself with a made-up model name is corrected from the log.
+        for a in store.state.arr_mut("agents").iter_mut() {
+            if a.s("id") == "agent-auto-codex-codexcodex" {
+                a.set("model", "GPT-6");
+                a.set("autoSynced", false);
+            }
+        }
+        // The Claude sub-agent finishes: it moves to the closed list.
+        tmp.write(
+            "claude-projects/claude-real-1/subagents/agent-run1.meta.json",
+            json!({"description":"核对接口文档","finished":true}).to_string(),
+        );
+        sync_harness_session_into_store(&mut store, &opts);
+        assert_eq!(agent(&store.state, "agent-auto-codex-codexcodex").s("model"), "gpt-6.2-sol");
+        let claude_sub = agent(&store.state, "agent-real-claude-agentrun1");
+        assert_eq!(claude_sub.s("lifecycle"), "closed");
+        assert_eq!(claude_sub.s("status"), "idle");
+        assert_eq!(agent(&store.state, "agent-real-codex-codexsub1").s("lifecycle"), "active");
     }
 
     /// e2e test 19: zero-prompt discovery of all three providers, noise filtered.
