@@ -107,12 +107,24 @@ export default function App() {
       }
     ).webkit?.messageHandlers?.vibeplan;
     if (!handler) return;
-    handler.postMessage({
-      layoutMode,
-      dockState,
-      dockSide,
-      hasModal: Boolean(forkTrackId || settingsOpen || inboxOpen),
-    });
+    const hasModal = Boolean(forkTrackId || settingsOpen || inboxOpen);
+    // The floating window is larger than what it draws. Report the boxes that are really on
+    // screen so the shell lets clicks everywhere else fall through to the apps behind it.
+    let lastRects = '';
+    const report = (force: boolean) => {
+      const rects = [...document.querySelectorAll('.glass-dock-panel, .glass-dock-rail, .bookmark-popover')]
+        .map((el) => el.getBoundingClientRect())
+        .filter((r) => r.width > 0 && r.height > 0)
+        .map((r) => [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)]);
+      const key = JSON.stringify(rects);
+      if (!force && key === lastRects) return;
+      lastRects = key;
+      handler.postMessage({ layoutMode, dockState, dockSide, hasModal, rects });
+    };
+    report(true);
+    if (layoutMode !== 'dock') return;
+    const timer = setInterval(() => report(false), 150);
+    return () => clearInterval(timer);
   }, [
     isDesktopApp,
     layoutMode,

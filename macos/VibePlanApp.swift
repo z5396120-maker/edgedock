@@ -24,6 +24,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var currentDockState = "peek"
     private var currentDockSide = "right"
     private var currentHasModal = false
+    /// Boxes the page is really drawing, in web-view points from its top-left corner.
+    private var currentRects: [NSRect] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -236,7 +238,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             }
             return
         }
-        let inside = activeInteractiveScreenRect().contains(NSEvent.mouseLocation)
+        let mouse = NSEvent.mouseLocation
+        let inside: Bool
+        if currentRects.isEmpty || currentHasModal {
+            inside = activeInteractiveScreenRect().contains(mouse)
+        } else {
+            // Only what is drawn takes clicks; the rest of the window is see-through.
+            let frame = floatingPanel.frame
+            inside = currentRects.contains { r in
+                NSRect(x: frame.minX + r.minX, y: frame.maxY - r.maxY, width: r.width, height: r.height)
+                    .insetBy(dx: -6, dy: -6)
+                    .contains(mouse)
+            }
+        }
         let shouldIgnore = !inside
         if floatingPanel.ignoresMouseEvents != shouldIgnore {
             floatingPanel.ignoresMouseEvents = shouldIgnore
@@ -266,6 +280,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         currentDockState = dockState
         currentDockSide = dockSide
         currentHasModal = hasModal
+        currentRects = ((body["rects"] as? [[Double]]) ?? []).compactMap { r in
+            r.count == 4 ? NSRect(x: r[0], y: r[1], width: r[2], height: r[3]) : nil
+        }
 
         if layoutMode == "full" {
             if modeChanged || !studioWindow.isVisible {
