@@ -7,7 +7,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collectLocalTelemetry } from '../server/local-telemetry.mjs';
-import { extractConclusionMessagesFromClaudeJsonl } from '../server/session-sync.mjs';
+import {
+  extractConclusionMessagesFromClaudeJsonl,
+  syncHarnessSessionIntoStore,
+} from '../server/session-sync.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
@@ -1195,5 +1198,369 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
     assert.ok(routeRes.data.dispatch?.action);
     assert.equal(typeof routeRes.data.dispatch?.soloCostK, 'number');
     assert.equal(typeof routeRes.data.dispatch?.subCostK, 'number');
+  });
+
+  it('17. Multi-main-thread concurrency preserves sibling threads & isolates sub-agent branches', async () => {
+    // Thread A starts (explicit clean workspace)
+    const threadA = await apiJson('POST', '/api/plans/quick-start', {
+      replaceWorkspace: true,
+      projectName: 'Multi-Thread Test',
+      planTitle: 'Backend Auth Refactor',
+      sourceClient: 'Claude Code',
+      sessionKey: 'sess-key-backend',
+      sessionId: 'claude-sid-aaa',
+      cwd: '/tmp/repo-backend',
+      master: { name: 'Claude Code', model: 'claude-opus-4-6' },
+      steps: [
+        { title: 'Refactor JWT middleware' },
+        { title: 'Review auth edge cases', dept: 'review', agent: 'Sub-Auth' },
+      ],
+    });
+    assert.equal(threadA.status, 200);
+    const trackAId = threadA.data.track.id;
+
+    // Thread B starts from a DIFFERENT Claude Code window WITHOUT passing replaceWorkspace:false!
+    // Smart multi-thread protection must NOT wipe Thread A!
+    const threadB = await apiJson('POST', '/api/plans/quick-start', {
+      planTitle: 'Frontend Sidebar Polish',
+      sourceClient: 'Claude Code',
+      sessionKey: 'sess-key-frontend',
+      sessionId: 'claude-sid-bbb',
+      cwd: '/tmp/repo-frontend',
+      master: { name: 'Claude Code', model: 'claude-opus-4-6' },
+      steps: [
+        { title: 'Polish dock tabs' },
+        { title: 'Run UI smoke tests', dept: 'review', agent: 'Sub-UI' },
+      ],
+    });
+    assert.equal(threadB.status, 200);
+    const trackBId = threadB.data.track.id;
+    assert.notEqual(trackAId, trackBId);
+
+    const stateRes = await apiJson('GET', '/api/state');
+    const activeTracks = stateRes.data.tracks.filter((t) => t.status !== 'superseded');
+    assert.equal(activeTracks.length, 2, 'Both concurrent main threads must coexist');
+    const masters = stateRes.data.agents.filter((a) => a.role === 'master');
+    assert.equal(masters.length, 2, 'Two Claude windows with distinct sessionKeys get distinct Masters');
+    assert.ok(
+      masters.some((m) => m.name.includes('repo-frontend') || m.name.includes('#2')),
+      `Expected disambiguated 2nd master name, got ${masters.map((m) => m.name).join(', ')}`
+    );
+    const subAuth = stateRes.data.agents.find((a) => a.name === 'Sub-Auth');
+    const subUi = stateRes.data.agents.find((a) => a.name === 'Sub-UI');
+    assert.ok(subAuth && subUi);
+    assert.notEqual(subAuth.ownerMasterId, subUi.ownerMasterId, 'Sub-agent branches stay bound to their own Master');
+  });
+
+  it('18. Multi-session harness sync binds each live Claude session to its own track without cross-talk', async () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-multisess-'));
+    const sessDir = path.join(tmpBase, 'sessions');
+    const projDir = path.join(tmpBase, 'projects');
+    fs.mkdirSync(sessDir, { recursive: true });
+    fs.mkdirSync(projDir, { recursive: true });
+
+    const now = Date.now();
+    fs.writeFileSync(
+      path.join(sessDir, 's1.json'),
+      JSON.stringify({ sessionId: 'sid-alpha-111', pid: process.pid, cwd: '/work/alpha', status: 'idle', updatedAt: now })
+    );
+    fs.writeFileSync(
+      path.join(sessDir, 's2.json'),
+      JSON.stringify({ sessionId: 'sid-beta-222', pid: process.pid, cwd: '/work/beta', status: 'running', updatedAt: now - 1000 })
+    );
+    fs.writeFileSync(
+      path.join(projDir, 'sid-alpha-111.jsonl'),
+      JSON.stringify({ uuid: 'a1', timestamp: new Date(now).toISOString(), message: { id: 'ma1', role: 'assistant', content: [{ type: 'text', text: 'Alpha final conclusion' }] } }) + '\n'
+    );
+    fs.writeFileSync(
+      path.join(projDir, 'sid-beta-222.jsonl'),
+      JSON.stringify({ uuid: 'b1', timestamp: new Date(now).toISOString(), message: { id: 'mb1', role: 'assistant', content: [{ type: 'text', text: 'Beta final conclusion' }] } }) + '\n'
+    );
+
+    const fakeState = {
+      agents: [
+        { id: 'm1', name: 'Claude · alpha', role: 'master', cwd: '/work/alpha' },
+        { id: 'm2', name: 'Claude · beta', role: 'master', cwd: '/work/beta' },
+      ],
+      tracks: [
+        { id: 'tr-alpha', status: 'running', ownerAgentId: 'm1', cwd: '/work/alpha', updatedAt: new Date(now).toISOString() },
+        { id: 'tr-beta', status: 'running', ownerAgentId: 'm2', cwd: '/work/beta', updatedAt: new Date(now).toISOString() },
+      ],
+      masterMessages: [],
+    };
+    const fakeStore = { getState: () => fakeState, broadcastState: () => {} };
+
+    const res = syncHarnessSessionIntoStore(fakeStore, { sessionsDir: sessDir, projectsDir: projDir });
+    assert.equal(res.synced, true);
+    assert.equal(res.count, 2);
+    assert.equal(fakeState.tracks[0].sessionId, 'sid-alpha-111');
+    assert.equal(fakeState.tracks[1].sessionId, 'sid-beta-222');
+
+    const alphaMsgs = fakeState.masterMessages.filter((m) => m.relatedTrackId === 'tr-alpha');
+    const betaMsgs = fakeState.masterMessages.filter((m) => m.relatedTrackId === 'tr-beta');
+    assert.equal(alphaMsgs.length, 1);
+    assert.equal(alphaMsgs[0].content, 'Alpha final conclusion');
+    assert.equal(betaMsgs.length, 1);
+    assert.equal(betaMsgs[0].content, 'Beta final conclusion');
+
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  });
+
+  it('19. Zero-prompt passive auto-discovery syncs Antigravity, interactive Claude, and Codex sessions while filtering tmp noise', async () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-autodiscover-'));
+    const sessDir = path.join(tmpBase, 'claude-sessions');
+    const projDir = path.join(tmpBase, 'claude-projects');
+    const brainDir = path.join(tmpBase, 'agy-brain');
+    const codexDir = path.join(tmpBase, 'codex-sessions', '2026', '12', '11');
+    fs.mkdirSync(sessDir, { recursive: true });
+    fs.mkdirSync(projDir, { recursive: true });
+    fs.mkdirSync(path.join(brainDir, 'conv-main-001', '.system_generated', 'logs'), { recursive: true });
+    fs.mkdirSync(path.join(brainDir, 'conv-sub-002', '.system_generated', 'logs'), { recursive: true });
+    fs.mkdirSync(codexDir, { recursive: true });
+
+    const now = Date.now();
+    const isoNow = new Date(now).toISOString();
+
+    // 1. Claude interactive session + ephemeral tmp worker (tmp worker MUST be filtered out)
+    fs.writeFileSync(
+      path.join(sessDir, 'real.json'),
+      JSON.stringify({
+        sessionId: 'claude-real-1',
+        pid: process.pid,
+        cwd: '/Users/dev/hospoloop',
+        kind: 'interactive',
+        name: 'HospoLoop 语音下单',
+        status: 'busy',
+        updatedAt: now,
+      })
+    );
+    fs.writeFileSync(
+      path.join(sessDir, 'tmp-worker.json'),
+      JSON.stringify({
+        sessionId: 'claude-tmp-noise',
+        pid: process.pid,
+        cwd: '/private/var/folders/57/abc/T/tmp12345',
+        kind: 'interactive',
+        name: 'tmp12345',
+        status: 'busy',
+        updatedAt: now,
+      })
+    );
+    fs.writeFileSync(
+      path.join(projDir, 'claude-real-1.jsonl'),
+      [
+        JSON.stringify({
+          uuid: 'c1',
+          timestamp: isoNow,
+          message: {
+            id: 'cm1',
+            role: 'assistant',
+            model: 'claude-fable-5-2',
+            content: [
+              {
+                type: 'tool_use',
+                id: 'tu1',
+                name: 'mcp__ccd_turn__update_plan',
+                input: {
+                  items: [
+                    { content: '并入主线', status: 'completed' },
+                    { content: '重启试用站', status: 'in_progress' },
+                  ],
+                },
+              },
+            ],
+          },
+        }),
+      ].join('\n') + '\n'
+    );
+
+    // 2. Antigravity main conversation (USER_EXPLICIT) + subagent transcript (must be ignored)
+    fs.writeFileSync(
+      path.join(brainDir, 'conv-main-001', '.system_generated', 'logs', 'transcript.jsonl'),
+      [
+        JSON.stringify({
+          step_index: 1,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          created_at: isoNow,
+          content: '<USER_REQUEST>\n自动同步任务进度\n</USER_REQUEST>',
+        }),
+        JSON.stringify({
+          step_index: 2,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          created_at: isoNow,
+          model: 'gemini-4-neon-high',
+          tool_calls: [
+            {
+              name: 'update_steps',
+              args: {
+                steps: JSON.stringify([
+                  { title: '分析日志结构', status: 'done' },
+                  { title: '实现零提示自动发现', status: 'in_progress' },
+                ]),
+              },
+            },
+          ],
+        }),
+      ].join('\n') + '\n'
+    );
+    fs.writeFileSync(
+      path.join(brainDir, 'conv-sub-002', '.system_generated', 'logs', 'transcript.jsonl'),
+      JSON.stringify({
+        step_index: 1,
+        source: 'AGENT',
+        type: 'SYSTEM_MESSAGE',
+        created_at: isoNow,
+        content: 'Subagent task prompt',
+      }) + '\n'
+    );
+
+    // 3. Codex top-level session + child subagent rollout (must be ignored)
+    fs.writeFileSync(
+      path.join(codexDir, 'rollout-main.jsonl'),
+      [
+        JSON.stringify({
+          timestamp: isoNow,
+          ordinal: 0,
+          type: 'session_meta',
+          payload: { id: 'codex-main-99', cwd: '/Users/dev/billing-api' },
+        }),
+        JSON.stringify({
+          timestamp: isoNow,
+          ordinal: 1,
+          type: 'response_item',
+          payload: {
+            type: 'function_call',
+            name: 'update_plan',
+            arguments: JSON.stringify({
+              plan: [
+                { step: 'Fix webhook signature', status: 'completed' },
+                { step: 'Run regression tests', status: 'in_progress' },
+              ],
+            }),
+          },
+        }),
+      ].join('\n') + '\n'
+    );
+    fs.writeFileSync(
+      path.join(codexDir, 'rollout-sub.jsonl'),
+      JSON.stringify({
+        timestamp: isoNow,
+        ordinal: 0,
+        type: 'session_meta',
+        payload: { id: 'codex-sub-1', parent_thread_id: 'codex-main-99', cwd: '/Users/dev/billing-api' },
+      }) + '\n'
+    );
+
+    const fakeState = {
+      milestones: [],
+      epics: [],
+      agents: [],
+      tracks: [],
+      tasks: [],
+      masterMessages: [],
+    };
+    const fakeStore = { getState: () => fakeState, broadcastState: () => {} };
+
+    const res = syncHarnessSessionIntoStore(fakeStore, {
+      sessionsDir: sessDir,
+      projectsDir: projDir,
+      brainDir,
+      codexSessionsDir: path.join(tmpBase, 'codex-sessions'),
+      autoCreateTracks: true,
+    });
+
+    assert.equal(res.synced, true);
+    assert.equal(res.count, 3, 'Should discover exactly 1 Antigravity + 1 interactive Claude + 1 top-level Codex session');
+    assert.equal(fakeState.tracks.length, 3, 'Should auto-create 3 isolated Master tracks with zero MCP calls');
+    assert.equal(fakeState.agents.filter((a) => a.role === 'master').length, 3);
+    assert.ok(fakeState.tasks.some((t) => t.title === '并入主线' && t.status === 'done'));
+    assert.ok(fakeState.tasks.some((t) => t.title === '实现零提示自动发现' && t.status === 'running'));
+    assert.ok(fakeState.tasks.some((t) => t.title === 'Fix webhook signature' && t.status === 'done'));
+    assert.ok(!fakeState.tracks.some((t) => String(t.sessionId).includes('tmp-noise')));
+
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  });
+
+  it('20. Local telemetry parses Antigravity [quota], resets expired Codex windows, and interleaves 3 providers', async () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'vp-quota-acc-'));
+    const codexDir = path.join(tmpBase, 'codex');
+    const claudeDir = path.join(tmpBase, 'claude');
+    const brainDir = path.join(tmpBase, 'brain');
+    fs.mkdirSync(codexDir, { recursive: true });
+    fs.mkdirSync(claudeDir, { recursive: true });
+    fs.mkdirSync(path.join(brainDir, 'conv-q1', '.system_generated', 'logs'), { recursive: true });
+
+    const nowMs = Date.now();
+    const expiredResetSec = Math.floor((nowMs - 600_000) / 1000); // 10 min ago
+    const futureResetIso = new Date(nowMs + 26 * 3600_000).toISOString(); // +1d2h
+
+    // Codex session with EXPIRED primary 5h window (used 45%, but resets_at already passed -> must be 100%)
+    fs.writeFileSync(
+      path.join(codexDir, 'rollout-codex.jsonl'),
+      [
+        JSON.stringify({ timestamp: new Date(nowMs - 3600_000).toISOString(), type: 'turn_context', payload: { model: 'gpt-6.2-sol' } }),
+        JSON.stringify({
+          timestamp: new Date(nowMs - 3600_000).toISOString(),
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            rate_limits: {
+              primary: { used_percent: 45, resets_at: expiredResetSec },
+              secondary: { used_percent: 12, resets_at: Math.floor((nowMs + 5 * 86400_000) / 1000) },
+            },
+          },
+        }),
+      ].join('\n') + '\n'
+    );
+
+    // Antigravity transcript_full.jsonl with real [quota] 7% remaining
+    fs.writeFileSync(
+      path.join(brainDir, 'conv-q1', '.system_generated', 'logs', 'transcript_full.jsonl'),
+      [
+        JSON.stringify({
+          type: 'SYSTEM_MESSAGE',
+          created_at: new Date(nowMs - 30_000).toISOString(),
+          content: `[quota] model gemini-4-neon-high is low on quota (7% remaining, resets at ${futureResetIso})`,
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          created_at: new Date(nowMs - 10_000).toISOString(),
+          model: 'gemini-4-neon-high',
+          input_tokens: 4000,
+          output_tokens: 1000,
+          cache_read_tokens: 20000,
+        }),
+      ].join('\n') + '\n'
+    );
+
+    // Claude with 2 models (must NOT crowd out Gemini from top 3!)
+    fs.writeFileSync(
+      path.join(claudeDir, 'c1.jsonl'),
+      [
+        JSON.stringify({
+          timestamp: new Date(nowMs - 20_000).toISOString(),
+          message: { id: 'm1', model: 'claude-fable-5-2', usage: { input_tokens: 10000, output_tokens: 2000 } },
+        }),
+        JSON.stringify({
+          timestamp: new Date(nowMs - 15_000).toISOString(),
+          message: { id: 'm2', model: 'claude-sonnet-5-5', usage: { input_tokens: 8000, output_tokens: 1000 } },
+        }),
+      ].join('\n') + '\n'
+    );
+
+    const { quotas } = collectLocalTelemetry({ codexDir, claudeDir, brainDir, nowMs });
+    assert.equal(quotas.length, 4);
+    // Top 3 must interleave 1 per provider: Codex, Gemini, Claude
+    assert.equal(quotas[0].model, 'gpt-6.2-sol');
+    assert.equal(quotas[0].remainingPct, 100, 'Expired Codex 5h window must reset to 100%');
+    assert.equal(quotas[1].model, 'gemini-4-neon-high');
+    assert.equal(quotas[1].remainingPct, 7, 'Antigravity [quota] must report exact 7%');
+    assert.match(quotas[1].resetLabel, /1d2h/);
+    assert.equal(quotas[2].model, 'claude-sonnet-5-5');
+    assert.equal(quotas[2].remainingPct, null);
+
+    fs.rmSync(tmpBase, { recursive: true, force: true });
   });
 });

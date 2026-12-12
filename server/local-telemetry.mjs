@@ -61,6 +61,25 @@ function readJsonlLines(filePath) {
   }
 }
 
+function readTailLines(filePath, maxBytes = 1024 * 1024) {
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size === 0) return [];
+    const size = Math.min(stat.size, maxBytes);
+    const start = Math.max(0, stat.size - size);
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const buf = Buffer.allocUnsafe(size);
+      fs.readSync(fd, buf, 0, size, start);
+      return buf.toString('utf8').split('\n');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return [];
+  }
+}
+
 function addToHourlyBuckets(buckets, ts, nowMs, tokens) {
   const ageMs = nowMs - ts;
   if (ageMs < -60_000 || ageMs > ONE_HOUR_MS) return;
@@ -69,19 +88,34 @@ function addToHourlyBuckets(buckets, ts, nowMs, tokens) {
   buckets[bucketIdx] += Math.round(tokens / 1000);
 }
 
+function formatDurationMs(diffMs) {
+  const minsLeft = Math.max(0, Math.round(diffMs / 60_000));
+  if (minsLeft === 0) return '已重置';
+  const days = Math.floor(minsLeft / 1440);
+  const hours = Math.floor((minsLeft % 1440) / 60);
+  const mins = minsLeft % 60;
+  if (days > 0) return hours > 0 ? `${days}d${hours}h` : `${days}d`;
+  if (hours > 0) return mins > 0 ? `${hours}h${mins}m` : `${hours}h`;
+  return `${mins}m`;
+}
+
 function formatResetCountdown(resetsAtSec, nowMs) {
   if (!resetsAtSec || !Number.isFinite(Number(resetsAtSec))) {
     return '5h 滚动窗口';
   }
-  const minsLeft = Math.max(0, Math.round((Number(resetsAtSec) * 1000 - nowMs) / 60_000));
-  if (minsLeft === 0) return '已重置';
-  const hours = Math.floor(minsLeft / 60);
-  const mins = minsLeft % 60;
-  return hours > 0 ? `${hours}h${mins}m 后重置` : `${mins}m 后重置`;
+  const diffMs = Number(resetsAtSec) * 1000 - nowMs;
+  if (diffMs <= 0) return '已重置';
+  return `${formatDurationMs(diffMs)}后重置`;
 }
 
-function parseCodexTelemetry(codexDir, nowMs, fallbackBudgetTokens) {
-  const files = listRecentJsonlFiles(codexDir, 12, nowMs);
+function formatTokensCompact(tokens) {
+  const n = Number(tokens || 0);
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  return `${Math.round(n / 1000)}K`;
+}
+
+function parseCodexTelemetry(codexDir, nowMs) {
+  const files = listRecentJsonlFiles(codexDir, 16, nowMs);
   if (files.length === 0) {
     return { quotas: [], primaryCodexModel: null };
   }
@@ -174,22 +208,34 @@ function parseCodexTelemetry(codexDir, nowMs, fallbackBudgetTokens) {
   const models = recentModels.length > 0 ? recentModels : sortedModels.slice(0, 1);
 
   const hasOfficialLimits = latestRateLimits?.primary?.used_percent != null;
+  const primaryResetsAtMs = Number(latestRateLimits?.primary?.resets_at || 0) * 1000;
+  const primaryExpired = Boolean(primaryResetsAtMs && primaryResetsAtMs <= nowMs);
   const primaryRem = hasOfficialLimits
-    ? Math.max(0, Math.min(100, Math.round(100 - Number(latestRateLimits.primary.used_percent))))
+    ? primaryExpired
+      ? 100
+      : Math.max(0, Math.min(100, Math.round(100 - Number(latestRateLimits.primary.used_percent))))
     : null;
+
+  const secondaryResetsAtMs = Number(latestRateLimits?.secondary?.resets_at || 0) * 1000;
+  const secondaryExpired = Boolean(secondaryResetsAtMs && secondaryResetsAtMs <= nowMs);
   const secondaryRem =
     latestRateLimits?.secondary?.used_percent != null
-      ? Math.max(0, Math.min(100, Math.round(100 - Number(latestRateLimits.secondary.used_percent))))
+      ? secondaryExpired
+        ? 100
+        : Math.max(0, Math.min(100, Math.round(100 - Number(latestRateLimits.secondary.used_percent))))
       : null;
 
   const quotas = models.map((m) => {
     if (hasOfficialLimits) {
       const remainingLabel =
         secondaryRem !== null ? `5h 余 ${primaryRem}% · 7d 余 ${secondaryRem}%` : `5h 余 ${primaryRem}%`;
-      const resetLabel = formatResetCountdown(latestRateLimits.primary.resets_at, nowMs);
+      const resetLabel = primaryExpired
+        ? '5h 已重置'
+        : formatResetCountdown(latestRateLimits.primary.resets_at, nowMs);
       return {
         model: m.model,
-        provider: 'OpenAI Codex (供应商实返)',
+        provider: 'OpenAI Codex (实返)',
+        providerGroup: 'codex',
         quotaKind: 'provider',
         remainingPct: primaryRem,
         remainingLabel,
@@ -205,10 +251,11 @@ function parseCodexTelemetry(codexDir, nowMs, fallbackBudgetTokens) {
     return {
       model: m.model,
       provider: 'OpenAI Codex (仅实测用量)',
+      providerGroup: 'codex',
       quotaKind: 'usage_only',
       remainingPct: null,
-      remainingLabel: `5h ${Math.round(m.tokens5h / 1000)}K tok`,
-      resetLabel: '供应商未返回剩余%',
+      remainingLabel: `5h ${formatTokensCompact(m.tokens5h)} tok`,
+      resetLabel: '未返回剩余%',
       usageLastHourTokens: m.usageLastHourTokens,
       usageLastHourCalls: m.usageLastHourCalls,
       hourlyBuckets: m.hourlyBuckets,
@@ -223,8 +270,167 @@ function parseCodexTelemetry(codexDir, nowMs, fallbackBudgetTokens) {
   };
 }
 
-function parseClaudeTelemetry(claudeDir, nowMs, claude5hBudgetTokens) {
-  const files = listRecentJsonlFiles(claudeDir, 16, nowMs);
+function parseAntigravityTelemetry(brainDir, nowMs) {
+  if (!brainDir || !fs.existsSync(brainDir)) {
+    return { quotas: [], primaryGeminiModel: null };
+  }
+
+  let entries;
+  try {
+    entries = fs.readdirSync(brainDir, { withFileTypes: true });
+  } catch {
+    return { quotas: [], primaryGeminiModel: null };
+  }
+
+  const byModel = new Map();
+  const ensureModel = (model) => {
+    if (!byModel.has(model)) {
+      byModel.set(model, {
+        model,
+        lastSeenMs: 0,
+        usageLastHourTokens: 0,
+        usageLastHourCalls: 0,
+        hourlyBuckets: [0, 0, 0, 0, 0, 0],
+        tokens5h: 0,
+        quotaPct: null,
+        quotaResetsAtMs: 0,
+        quotaSeenMs: 0,
+      });
+    }
+    return byModel.get(model);
+  };
+
+  const quotaRegex =
+    /\[quota\]\s+model\s+([^\s]+)\s+is low on quota\s*\((\d+)%\s+remaining(?:,\s+resets at\s+([^)\s]+))?\)/i;
+
+  const logFiles = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const logsRoot = path.join(brainDir, entry.name, '.system_generated', 'logs');
+    const fullLog = path.join(logsRoot, 'transcript_full.jsonl');
+    const compactLog = path.join(logsRoot, 'transcript.jsonl');
+    const target = fs.existsSync(fullLog) ? fullLog : fs.existsSync(compactLog) ? compactLog : null;
+    if (!target) continue;
+    try {
+      const st = fs.statSync(target);
+      if (nowMs - st.mtimeMs <= TWENTY_FOUR_HOURS_MS) {
+        logFiles.push({ path: target, mtimeMs: st.mtimeMs });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  logFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+  for (const file of logFiles.slice(0, 10)) {
+    const lines = readTailLines(file.path, 2 * 1024 * 1024);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let entry;
+      try {
+        entry = JSON.parse(trimmed);
+      } catch {
+        continue;
+      }
+
+      const ts = Date.parse(entry.created_at || '') || file.mtimeMs;
+
+      if (entry.type === 'SYSTEM_MESSAGE' && typeof entry.content === 'string' && entry.content.includes('[quota]')) {
+        const m = entry.content.match(quotaRegex);
+        if (m) {
+          const modelName = m[1].trim();
+          const pct = Math.max(0, Math.min(100, Number(m[2])));
+          const resetsAtMs = m[3] ? Date.parse(m[3]) || 0 : 0;
+          const rec = ensureModel(modelName);
+          rec.lastSeenMs = Math.max(rec.lastSeenMs, ts);
+          if (ts >= rec.quotaSeenMs) {
+            rec.quotaSeenMs = ts;
+            rec.quotaPct = pct;
+            rec.quotaResetsAtMs = resetsAtMs;
+          }
+        }
+        continue;
+      }
+
+      if (entry.type === 'PLANNER_RESPONSE' && typeof entry.model === 'string' && entry.model.trim()) {
+        const modelName = entry.model.trim();
+        const rec = ensureModel(modelName);
+        rec.lastSeenMs = Math.max(rec.lastSeenMs, ts);
+        const inputTok = Number(entry.input_tokens || 0);
+        const outputTok = Number(entry.output_tokens || 0);
+        const cacheRead = Number(entry.cache_read_tokens || 0);
+        const displayTokens = inputTok + outputTok;
+        const weightedTokens = displayTokens + Math.round(cacheRead * 0.1);
+        if (displayTokens > 0 || cacheRead > 0) {
+          if (nowMs - ts <= ONE_HOUR_MS && ts <= nowMs + 60_000) {
+            rec.usageLastHourTokens += displayTokens;
+            rec.usageLastHourCalls += 1;
+            addToHourlyBuckets(rec.hourlyBuckets, ts, nowMs, displayTokens);
+          }
+          if (nowMs - ts <= FIVE_HOURS_MS && ts <= nowMs + 60_000) {
+            rec.tokens5h += weightedTokens;
+          }
+        }
+      }
+    }
+  }
+
+  const sorted = [...byModel.values()].sort((a, b) => {
+    const aHasQ = a.quotaPct !== null ? 1 : 0;
+    const bHasQ = b.quotaPct !== null ? 1 : 0;
+    if (bHasQ !== aHasQ) return bHasQ - aHasQ;
+    return b.lastSeenMs - a.lastSeenMs;
+  });
+
+  const quotas = sorted.slice(0, 3).map((m) => {
+    const hasLiveQuota = m.quotaPct !== null && (!m.quotaResetsAtMs || m.quotaResetsAtMs > nowMs);
+    if (hasLiveQuota) {
+      const resetLabel = m.quotaResetsAtMs
+        ? `${formatDurationMs(m.quotaResetsAtMs - nowMs)}后重置`
+        : '官方实返';
+      return {
+        model: m.model,
+        provider: 'Google Antigravity (实返)',
+        providerGroup: 'gemini',
+        quotaKind: 'provider',
+        remainingPct: m.quotaPct,
+        remainingLabel: `官方余 ${m.quotaPct}% · ${resetLabel}`,
+        resetLabel,
+        usageLastHourTokens: m.usageLastHourTokens,
+        usageLastHourCalls: m.usageLastHourCalls,
+        hourlyBuckets: m.hourlyBuckets,
+        source: 'antigravity-live',
+        _lastSeenMs: m.lastSeenMs,
+      };
+    }
+
+    return {
+      model: m.model,
+      provider: 'Google Antigravity (实测用量)',
+      providerGroup: 'gemini',
+      quotaKind: 'usage_only',
+      remainingPct: null,
+      remainingLabel: `5h ${formatTokensCompact(m.tokens5h)} tok`,
+      resetLabel: '未触发低额告警',
+      usageLastHourTokens: m.usageLastHourTokens,
+      usageLastHourCalls: m.usageLastHourCalls,
+      hourlyBuckets: m.hourlyBuckets,
+      source: 'antigravity-live',
+      _lastSeenMs: m.lastSeenMs,
+    };
+  });
+
+  return {
+    quotas,
+    primaryGeminiModel: sorted[0]?.model || null,
+  };
+}
+
+function parseClaudeTelemetry(claudeDir, nowMs) {
+  // Scan up to 48 recent JSONL files so active multi-window & subagent logs in the 5h window are not dropped
+  const files = listRecentJsonlFiles(claudeDir, 48, nowMs);
   if (files.length === 0) {
     return { quotas: [], claudeModels: [] };
   }
@@ -312,11 +518,12 @@ function parseClaudeTelemetry(claudeDir, nowMs, claude5hBudgetTokens) {
 
   const quotas = models.map((m) => ({
     model: m.model,
-    provider: 'Anthropic (仅实测用量)',
+    provider: 'Anthropic (实测用量 · 无官方%)',
+    providerGroup: 'claude',
     quotaKind: 'usage_only',
     remainingPct: null,
-    remainingLabel: `5h ${Math.round(m.weightedTokens5h / 1000)}K tok`,
-    resetLabel: '供应商未下发剩余%',
+    remainingLabel: `5h 已用 ${formatTokensCompact(m.weightedTokens5h)}`,
+    resetLabel: 'Anthropic 本地未下发%',
     usageLastHourTokens: m.usageLastHourTokens,
     usageLastHourCalls: m.usageLastHourCalls,
     hourlyBuckets: m.hourlyBuckets,
@@ -331,21 +538,35 @@ function parseClaudeTelemetry(claudeDir, nowMs, claude5hBudgetTokens) {
 }
 
 export function collectLocalTelemetry(options = {}) {
+  const customPathsPassed = Boolean(options.claudeDir || options.codexDir) && !options.brainDir;
   const {
     claudeDir = path.join(os.homedir(), '.claude', 'projects'),
     codexDir = path.join(os.homedir(), '.codex', 'sessions'),
+    brainDir = customPathsPassed ? null : path.join(os.homedir(), '.gemini', 'antigravity', 'brain'),
     nowMs = Date.now(),
-    claude5hBudgetTokens = Number(process.env.VIBEPLAN_CLAUDE_5H_BUDGET || 2_500_000),
   } = options;
 
-  const codex = parseCodexTelemetry(codexDir, nowMs, claude5hBudgetTokens);
-  const claude = parseClaudeTelemetry(claudeDir, nowMs, claude5hBudgetTokens);
+  const codex = parseCodexTelemetry(codexDir, nowMs);
+  const antigravity = brainDir ? parseAntigravityTelemetry(brainDir, nowMs) : { quotas: [], primaryGeminiModel: null };
+  const claude = parseClaudeTelemetry(claudeDir, nowMs);
 
-  const quotas = [...codex.quotas, ...claude.quotas].map(({ _lastSeenMs, ...rest }) => rest);
+  // Interleave 1 primary model per active provider first so the default 3-row footer shows Codex + Gemini + Claude cleanly
+  const primaryPerProvider = [
+    codex.quotas[0],
+    antigravity.quotas[0],
+    claude.quotas[0],
+  ].filter(Boolean);
+  const seen = new Set(primaryPerProvider.map((q) => q.model));
+  const extras = [...codex.quotas.slice(1), ...antigravity.quotas.slice(1), ...claude.quotas.slice(1)].filter(
+    (q) => !seen.has(q.model)
+  );
+
+  const quotas = [...primaryPerProvider, ...extras].map(({ _lastSeenMs, providerGroup, ...rest }) => rest);
 
   return {
     quotas,
     primaryCodexModel: codex.primaryCodexModel,
+    primaryGeminiModel: antigravity.primaryGeminiModel,
     claudeModels: claude.claudeModels,
   };
 }
