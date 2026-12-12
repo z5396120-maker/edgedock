@@ -181,7 +181,7 @@ export function SideDockWidget({
   const [showAllQuotas, setShowAllQuotas] = useState(false);
   const [openVendors, setOpenVendors] = useState<Set<string>>(new Set());
   const [hoveredTab, setHoveredTab] = useState<string | null>(null);
-  const [showSteps, setShowSteps] = useState(false);
+  const [showSteps, setShowSteps] = useState(true);
   const [showSubs, setShowSubs] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const chatEndRef = useRef<HTMLDivElement | null>(null);
@@ -375,7 +375,7 @@ export function SideDockWidget({
     }
     setSelectedMasterId(masterId);
     setShowHistoryStages(false);
-    setShowSteps(false);
+    setShowSteps(true);
     setShowSubs(false);
     onSelectTrack(null);
     setActiveBookmark({ kind: 'master' });
@@ -1513,6 +1513,9 @@ export function SideDockWidget({
               onClick={() => toggleBookmark(m.id)}
               aria-label={`${rowTitle} · ${statusText}`}
             >
+              <span className="dock-tab-progress" aria-hidden="true">
+                <span style={{ width: `${scope.mProgress}%` }} />
+              </span>
               <span className={`dock-thread-client-tag is-${client.cls}`}>{client.text}</span>
               {isOut && (
                 <span className="dock-tab-body">
