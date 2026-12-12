@@ -112,7 +112,12 @@ export default function App() {
     // screen so the shell lets clicks everywhere else fall through to the apps behind it.
     let lastRects = '';
     const report = (force: boolean) => {
-      const rects = [...document.querySelectorAll('.dock-tab, .dock-tab-flyout, .bookmark-popover')]
+      // Bookmarks first and always in the same order, so each keeps its own frosted backing;
+      // windows that come and go are listed after them.
+      const rects = [
+        ...document.querySelectorAll('.dock-tab'),
+        ...document.querySelectorAll('.dock-tab-flyout, .bookmark-popover'),
+      ]
         .map((el) => {
           const r = el.getBoundingClientRect();
           const cs = getComputedStyle(el);
@@ -135,8 +140,19 @@ export default function App() {
     };
     report(true);
     if (layoutMode !== 'dock') return;
-    const timer = setInterval(() => report(false), 16);
-    return () => clearInterval(timer);
+    // Every frame, so the backing keeps up with a sliding bookmark.
+    let frame = 0;
+    const tick = () => {
+      report(false);
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    // A hidden page gets no frames; keep a slow fallback so click-through stays right.
+    const timer = setInterval(() => report(false), 250);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearInterval(timer);
+    };
   }, [
     isDesktopApp,
     layoutMode,
