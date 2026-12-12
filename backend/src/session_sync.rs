@@ -1542,11 +1542,73 @@ fn sort_recent_first(candidates: &mut [Session]) {
     candidates.sort_by(|a, b| key(b).total_cmp(&key(a)));
 }
 
+fn re_agy_sender() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"sender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) \S+ content=([^\n\\]*)")
+            .unwrap()
+    })
+}
+
+/// Hangs each running Antigravity sub-agent on the conversation that started it. A sub-agent
+/// started with `invoke_subagent` names its parent in its first message; a swarm worker does
+/// not, so its parent is the conversation whose log records adding it.
+fn attach_agy_subagents(sessions: &mut [Session], mut children: Vec<(String, String)>) {
+    if sessions.is_empty() {
+        return;
+    }
+    children.sort();
+    let mut tails: Vec<Option<String>> = vec![None; sessions.len()];
+    for (child_id, log_path) in children {
+        let path = Path::new(&log_path);
+        let head = read_head_text(path, MAX_HEAD_BYTES);
+        let model = re_last_model()
+            .captures_iter(&read_tail_text(path, 64 * 1024))
+            .last()
+            .map(|c| c[1].to_string());
+        let mut name = "Sub-Agent".to_string();
+        let mut parent: Option<usize> = None;
+        if let Some(c) = re_agy_sender().captures(&head) {
+            let sender = format!("agy-{}", &c[1]);
+            parent = sessions.iter().position(|s| s.session_id == sender);
+            name = clean_short_title(&c[2], "Sub-Agent", 24);
+        }
+        if parent.is_none() {
+            for (i, session) in sessions.iter().enumerate() {
+                let tail = tails[i].get_or_insert_with(|| match &session.jsonl_path {
+                    Some(p) => read_tail_text(Path::new(p), MAX_TAIL_BYTES),
+                    None => String::new(),
+                });
+                let Some(at) = tail.rfind(&child_id) else { continue };
+                parent = Some(i);
+                // `{"status":"added","name":"opus-parent","model":…,"conversation_id":"<id>"`
+                let mut from = at.saturating_sub(400);
+                while !tail.is_char_boundary(from) {
+                    from += 1;
+                }
+                if let Some(c) = re_agy_worker_name().captures_iter(&tail[from..at]).last() {
+                    name = clean_short_title(&c[1], "Sub-Agent", 24);
+                }
+                break;
+            }
+        }
+        if let Some(i) = parent {
+            sessions[i].subagents.push(RealSub { key: child_id, name, model });
+        }
+    }
+}
+
+fn re_agy_worker_name() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"name\\*"\s*:\s*\\*"([^"\\]+)"#).unwrap())
+}
+
 fn list_agy(brain_dir: Option<String>, max_age_ms: f64, max_sessions: f64, clock: &Clock) -> Vec<Session> {
     let Some(brain_dir) = brain_dir else { return Vec::new() };
     let Some((dirs, _)) = list_dir(&brain_dir, ".jsonl") else { return Vec::new() };
     let now_iso = clock.iso();
     let mut candidates: Vec<Session> = Vec::new();
+    let mut children: Vec<(String, String)> = Vec::new();
     for name in dirs.iter() {
         let log_path = node_join(
             &node_join(&node_join(&node_join(&brain_dir, name), ".system_generated"), "logs"),
@@ -1557,7 +1619,13 @@ fn list_agy(brain_dir: Option<String>, max_age_ms: f64, max_sessions: f64, clock
         if clock.ms - mtime_ms > max_age_ms {
             continue;
         }
-        let Some(parsed) = agy_parsed(&log_path, Some(meta)) else { continue };
+        let Some(parsed) = agy_parsed(&log_path, Some(meta)) else {
+            // Not a top-level conversation: a sub-agent, running if its log is still moving.
+            if clock.ms - mtime_ms < 90_000.0 {
+                children.push((name.clone(), log_path));
+            }
+            continue;
+        };
         let (status, alive) = agy_status(&parsed, mtime_ms, clock);
         let focus_or_prompt = if parsed.focus.is_empty() { &parsed.last_user_prompt } else { &parsed.focus };
         let title_raw = if !parsed.focus.is_empty() {
@@ -1593,6 +1661,7 @@ fn list_agy(brain_dir: Option<String>, max_age_ms: f64, max_sessions: f64, clock
     }
     sort_recent_first(&mut candidates);
     candidates.truncate(slice_end(candidates.len(), max_sessions));
+    attach_agy_subagents(&mut candidates, children);
     candidates
 }
 
@@ -2143,7 +2212,7 @@ fn sync_real_subagents(
 ) -> bool {
     let sid = session.session_id.as_str();
     let mut changed = false;
-    let agent_id_of = |sub: &RealSub| format!("agent-real-{}-{}", session.provider, alnum_tail(&sub.key, 16));
+    let agent_id_of = |sub: &RealSub| format!("agent-real-{}-{}", session.provider, alnum_tail(&sub.key, 32));
     let running: Vec<String> = session.subagents.iter().map(agent_id_of).collect();
 
     for agent in state.arr_mut("agents").iter_mut() {
@@ -3507,10 +3576,53 @@ mod tests {
             json!({"description":"早已结束","finished":true}).to_string(),
         );
 
+        // Antigravity: a parent conversation, a sub-agent it invoked (names its parent in its
+        // first message) and a swarm worker (only the parent's log links the two).
+        let parent = "11111111-2222-4333-8444-555555555555";
+        let invoked = "aaaaaaaa-2222-4333-8444-555555555555";
+        let worker = "bbbbbbbb-2222-4333-8444-555555555555";
+        let log = |id: &str| format!("agy-brain/{id}/.system_generated/logs/transcript.jsonl");
+        tmp.write(
+            &log(parent),
+            lines(&[
+                json!({"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":iso_now,"content":"<USER_REQUEST>\n审计登录流程\n</USER_REQUEST>"}),
+                json!({"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":iso_now,"model":"gemini-4-neon-high","tool_calls":[{"name":"swarm","args":{"action":"\"add\""}}]}),
+                json!({"step_index":3,"source":"MODEL","type":"GENERIC","created_at":iso_now,"content": format!("{{\"status\":\"added\",\"name\":\"opus-parent\",\"model\":\"claude-opus-5-5-medium\",\"conversation_id\":\"{worker}\"}}")}),
+            ]) + "\n",
+        );
+        tmp.write(
+            &log(invoked),
+            lines(&[
+                json!({"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","created_at":iso_now,"content": format!("<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-29T18:22:19Z sender={parent} priority=MESSAGE_PRIORITY_HIGH content=审计会话稳定性\n细节略\n</SYSTEM_MESSAGE>")}),
+                json!({"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":iso_now,"model":"gemini-4-hydrogen-medium"}),
+            ]) + "\n",
+        );
+        tmp.write(
+            &log(worker),
+            lines(&[
+                json!({"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","created_at":iso_now,"content":"<SYSTEM_MESSAGE>\n[Message] sender=system priority=MESSAGE_PRIORITY_HIGH content=[swarm] new board message #1\n</SYSTEM_MESSAGE>"}),
+                json!({"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":iso_now,"model":"claude-opus-5-5-medium"}),
+            ]) + "\n",
+        );
+
         let mut store = Store::in_memory(json!({
             "milestones": [], "epics": [], "agents": [], "tracks": [], "tasks": [], "masterMessages": [],
         }));
         sync_harness_session_into_store(&mut store, &opts);
+        let agy_subs: Vec<(String, String, String)> = store
+            .state
+            .arr("agents")
+            .iter()
+            .filter(|a| a.s("realSubOf") == format!("agy-{parent}"))
+            .map(|a| (a.s("name").to_string(), a.s("model").to_string(), a.s("status").to_string()))
+            .collect();
+        assert_eq!(
+            agy_subs,
+            [
+                ("审计会话稳定性".to_string(), "gemini-4-hydrogen-medium".to_string(), "working".to_string()),
+                ("opus-parent".to_string(), "claude-opus-5-5-medium".to_string(), "working".to_string()),
+            ]
+        );
         let agent = |state: &Value, id: &str| state.arr("agents").iter().find(|a| a.s("id") == id).cloned().unwrap();
         let subs = |state: &Value| -> Vec<Value> {
             state.arr("agents").iter().filter(|a| a.s("role") == "sub").cloned().collect()
@@ -3518,7 +3630,7 @@ mod tests {
         let codex_master = agent(&store.state, "agent-auto-codex-codexcodex");
         assert_eq!(codex_master.s("model"), "gpt-6.2-sol");
         let found = subs(&store.state);
-        assert_eq!(found.len(), 2, "the finished Claude sub-agent is never listed");
+        assert_eq!(found.len(), 4, "the finished Claude sub-agent is never listed");
         let claude_sub = agent(&store.state, "agent-real-claude-agentrun1");
         assert_eq!(claude_sub.s("name"), "核对接口文档");
         assert_eq!(claude_sub.s("model"), "claude-haiku-5-5");
