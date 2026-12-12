@@ -16,6 +16,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var statusItem: NSStatusItem!
     private var backendProcess: Process?
     private var hitTestTimer: Timer?
+    private var watchdogTimer: DispatchSourceTimer?
+    private let watchdogQueue = DispatchQueue(label: "com.vibeplan.studio.watchdog")
+    private var watchdogMisses = 0
 
     private var currentLayoutMode = "dock"
     private var currentDockState = "peek"
@@ -35,6 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 guard let self else { return }
                 self.webView.load(URLRequest(url: self.baseUrl))
                 self.showFloatingPanel(activate: true)
+                self.startBackendWatchdog()
             }
         }
     }
@@ -51,6 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     func applicationWillTerminate(_ notification: Notification) {
         hitTestTimer?.invalidate()
         hitTestTimer = nil
+        watchdogTimer?.cancel()
+        watchdogTimer = nil
         if let proc = backendProcess, proc.isRunning {
             proc.terminate()
         }
@@ -378,13 +384,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         return ok
     }
 
-    private func ensureBackendRunning(completion: @escaping () -> Void) {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+    /// Checks the backend every 5s while the app is open; after two consecutive
+    /// misses it relaunches `server.mjs` and reloads the web view.
+    private func startBackendWatchdog() {
+        watchdogTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: watchdogQueue)
+        timer.schedule(deadline: .now() + 5, repeating: 5)
+        timer.setEventHandler { [weak self] in
             guard let self else { return }
             if self.probeHealth() {
-                completion()
+                self.watchdogMisses = 0
                 return
             }
+            self.watchdogMisses += 1
+            guard self.watchdogMisses >= 2 else { return }
+            self.watchdogMisses = 0
+            self.launchBackendIfNeeded()
+            if self.probeHealth() {
+                DispatchQueue.main.async {
+                    self.webView.load(URLRequest(url: self.baseUrl))
+                }
+            }
+        }
+        timer.resume()
+        watchdogTimer = timer
+    }
+
+    private func ensureBackendRunning(completion: @escaping () -> Void) {
+        watchdogQueue.async { [weak self] in
+            guard let self else { return }
+            self.launchBackendIfNeeded()
+            completion()
+        }
+    }
+
+    /// Runs on `watchdogQueue` so startup and recovery never launch two servers at once.
+    private func launchBackendIfNeeded() {
+        do {
+            if self.probeHealth() {
+                return
+            }
+            if let old = self.backendProcess, old.isRunning {
+                old.terminate()
+                old.waitUntilExit()
+            }
+            self.backendProcess = nil
 
             let info = Bundle.main.infoDictionary ?? [:]
             let projectDir = (info["VibePlanProjectDir"] as? String)
@@ -409,22 +453,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 let dataDir = URL(fileURLWithPath: projectDir).appendingPathComponent("data")
                 try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
                 let logPath = dataDir.appendingPathComponent("vibeplan-studio.log").path
-                FileManager.default.createFile(atPath: logPath, contents: nil)
+                if !FileManager.default.fileExists(atPath: logPath) {
+                    FileManager.default.createFile(atPath: logPath, contents: nil)
+                }
                 if let fh = FileHandle(forWritingAtPath: logPath) {
                     fh.seekToEndOfFile()
                     proc.standardOutput = fh
                     proc.standardError = fh
                 }
 
-                try? proc.run()
-                self.backendProcess = proc
+                do {
+                    try proc.run()
+                    self.backendProcess = proc
+                } catch {
+                    return
+                }
 
                 for _ in 0..<25 {
                     Thread.sleep(forTimeInterval: 0.2)
                     if self.probeHealth() { break }
                 }
             }
-            completion()
         }
     }
 }
