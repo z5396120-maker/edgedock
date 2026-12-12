@@ -144,6 +144,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         floatingPanel.backgroundColor = .clear
         floatingPanel.hasShadow = false
         floatingPanel.level = .floating
+        // A panel hides itself when its app stops being the active one unless told otherwise,
+        // which is why the bookmarks vanished behind whichever app was clicked.
+        floatingPanel.hidesOnDeactivate = false
         floatingPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         floatingPanel.isMovableByWindowBackground = false
 
