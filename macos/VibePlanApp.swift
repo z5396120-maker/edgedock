@@ -35,10 +35,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     /// Left and right corner radius of each box, for the frosted backing behind it.
     private var currentRadii: [(CGFloat, CGFloat)] = []
     private var currentTone = "dark"
-    private var lastBlurKey = ""
+    private var blurViews: [NSVisualEffectView] = []
+    private var blurMaskKeys: [String] = []
     /// Holds the frosted backing with the web view on top of it.
     private var floatingContainer: NSView!
-    private var blurView: NSVisualEffectView!
     private var lastReportedPointer: NSPoint?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -167,13 +167,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         // The page cannot blur the other apps behind a see-through window; this view can.
         // It is masked to exactly the boxes the page draws.
         floatingContainer = NSView(frame: NSRect(x: 0, y: 0, width: 364, height: 740))
-        blurView = NSVisualEffectView(frame: floatingContainer.bounds)
-        blurView.autoresizingMask = [.width, .height]
-        blurView.blendingMode = .behindWindow
-        blurView.state = .active
-        blurView.material = .hudWindow
-        blurView.isHidden = true
-        floatingContainer.addSubview(blurView)
 
         let studioRect = NSRect(x: 0, y: 0, width: 1280, height: 840)
         studioWindow = NSWindow(
@@ -200,7 +193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             }
             webView.removeFromSuperview()
             webView.frame = floatingContainer.bounds
-            floatingContainer.addSubview(webView, positioned: .above, relativeTo: blurView)
+            floatingContainer.addSubview(webView)
         }
         updateFloatingFrame(animate: false)
         floatingPanel.orderFrontRegardless()
@@ -357,45 +350,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         updateBlurMask()
     }
 
-    /// Redraws the frosted backing so it sits under the bookmarks and the chat window only.
+    /// One frosted view per box the page draws. Each keeps a fixed, stretchable mask for its
+    /// corners and only has its frame moved, so nothing is redrawn (and nothing flashes) while
+    /// a bookmark slides.
     private func updateBlurMask() {
-        guard currentLayoutMode == "dock", !currentRects.isEmpty else {
-            blurView.isHidden = true
-            lastBlurKey = ""
+        guard currentLayoutMode == "dock" else {
+            blurViews.forEach { $0.isHidden = true }
             return
         }
-        let size = floatingContainer.bounds.size
-        let key = "\(currentTone)|\(size)|\(currentRects)|\(currentRadii.map { "\($0.0),\($0.1)" })"
-        if key == lastBlurKey { return }
-        lastBlurKey = key
-
         let light = currentTone == "light"
-        blurView.material = light ? .popover : .hudWindow
-        blurView.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
-
-        let rects = currentRects
-        let radii = currentRadii
-        blurView.maskImage = NSImage(size: size, flipped: true) { _ in
-            NSColor.black.setFill()
-            for (i, r) in rects.enumerated() {
-                let (rl, rr) = i < radii.count ? radii[i] : (0, 0)
-                let left = min(rl, r.height / 2), right = min(rr, r.height / 2)
-                let path = NSBezierPath()
-                path.move(to: NSPoint(x: r.minX + left, y: r.minY))
-                path.line(to: NSPoint(x: r.maxX - right, y: r.minY))
-                path.appendArc(withCenter: NSPoint(x: r.maxX - right, y: r.minY + right), radius: right, startAngle: 270, endAngle: 0)
-                path.line(to: NSPoint(x: r.maxX, y: r.maxY - right))
-                path.appendArc(withCenter: NSPoint(x: r.maxX - right, y: r.maxY - right), radius: right, startAngle: 0, endAngle: 90)
-                path.line(to: NSPoint(x: r.minX + left, y: r.maxY))
-                path.appendArc(withCenter: NSPoint(x: r.minX + left, y: r.maxY - left), radius: left, startAngle: 90, endAngle: 180)
-                path.line(to: NSPoint(x: r.minX, y: r.minY + left))
-                path.appendArc(withCenter: NSPoint(x: r.minX + left, y: r.minY + left), radius: left, startAngle: 180, endAngle: 270)
-                path.close()
-                path.fill()
+        let height = floatingContainer.bounds.height
+        while blurViews.count < currentRects.count {
+            let v = NSVisualEffectView(frame: .zero)
+            v.blendingMode = .behindWindow
+            v.state = .active
+            floatingContainer.addSubview(v, positioned: .below, relativeTo: webView)
+            blurViews.append(v)
+            blurMaskKeys.append("")
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (i, v) in blurViews.enumerated() {
+            guard i < currentRects.count else {
+                v.isHidden = true
+                continue
             }
+            let r = currentRects[i]
+            let (rl, rr) = i < currentRadii.count ? currentRadii[i] : (0, 0)
+            let left = min(rl, r.height / 2).rounded(), right = min(rr, r.height / 2).rounded()
+            let maskKey = "\(left)-\(right)"
+            if blurMaskKeys[i] != maskKey {
+                blurMaskKeys[i] = maskKey
+                v.maskImage = cornerMask(left: left, right: right)
+            }
+            let material: NSVisualEffectView.Material = light ? .popover : .hudWindow
+            if v.material != material {
+                v.material = material
+                v.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
+            }
+            let frame = NSRect(x: r.minX, y: height - r.maxY, width: r.width, height: r.height)
+            if v.frame != frame { v.frame = frame }
+            v.isHidden = false
+        }
+        CATransaction.commit()
+    }
+
+    /// A small rounded shape that stretches from its middle to any size.
+    private func cornerMask(left: CGFloat, right: CGFloat) -> NSImage {
+        let inset = max(left, right, 1)
+        let side = inset * 2 + 1
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            NSColor.black.setFill()
+            let path = NSBezierPath()
+            path.move(to: NSPoint(x: rect.minX + left, y: rect.minY))
+            path.line(to: NSPoint(x: rect.maxX - right, y: rect.minY))
+            path.appendArc(withCenter: NSPoint(x: rect.maxX - right, y: rect.minY + right), radius: right, startAngle: 270, endAngle: 0)
+            path.line(to: NSPoint(x: rect.maxX, y: rect.maxY - right))
+            path.appendArc(withCenter: NSPoint(x: rect.maxX - right, y: rect.maxY - right), radius: right, startAngle: 0, endAngle: 90)
+            path.line(to: NSPoint(x: rect.minX + left, y: rect.maxY))
+            path.appendArc(withCenter: NSPoint(x: rect.minX + left, y: rect.maxY - left), radius: left, startAngle: 90, endAngle: 180)
+            path.line(to: NSPoint(x: rect.minX, y: rect.minY + left))
+            path.appendArc(withCenter: NSPoint(x: rect.minX + left, y: rect.minY + left), radius: left, startAngle: 180, endAngle: 270)
+            path.close()
+            path.fill()
             return true
         }
-        blurView.isHidden = false
+        image.capInsets = NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
+        image.resizingMode = .stretch
+        return image
     }
 
     // MARK: - WKNavigationDelegate & WKDownloadDelegate (Export MD)

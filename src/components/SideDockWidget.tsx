@@ -883,50 +883,42 @@ export function SideDockWidget({
           {/* Chat with the opened task's master */}
           {masterChatOpen && (
             <section className="bookmark-popover master-chat-subcard">
-              <div className="popover-header" style={{ padding: '8px 12px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <MessageSquare size={13} color="var(--accent-blue)" />
-                  <strong style={{ fontSize: 12.5 }}>
-                    与 {master?.name || '主控'} 对话
+              <div className="chat-head">
+                <div className="chat-head-main">
+                  <strong className="chat-head-title">
+                    {currentPrimaryTrack?.title || master?.name || '主控'}
                   </strong>
-                  {activeThreadSession && (
-                    <span
-                      className="dock-sync-pill"
-                      title={`已精准绑定会话 ${activeThreadSession.sessionId}${activeThreadSession.cwd ? ` (${activeThreadSession.cwd})` : ''}（仅同步结论）`}
-                    >
-                      <span
-                        className={`dot ${
-                          activeThreadSession.status === 'idle' ? 'idle' : 'working'
-                        }`}
-                      />
-                      同步 {activeThreadSession.provider === 'claude' ? 'Claude' : activeThreadSession.provider} · {activeThreadSession.sessionId.slice(0, 6)}
-                    </span>
-                  )}
-                  <span className="model-chip">{master?.model}</span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                  <button
-                    className="btn btn-glass-tinted"
-                    style={{ padding: '3px 9px', fontSize: 11 }}
-                    disabled={submitting}
-                    onClick={() =>
-                      onMasterChat({
-                        message: '汇报一下当前进度',
-                        ...(currentPrimaryTrack ? { trackId: currentPrimaryTrack.id } : {}),
-                      })
+                  <span
+                    className="chat-head-meta"
+                    title={
+                      activeThreadSession
+                        ? `已绑定会话 ${activeThreadSession.sessionId}${activeThreadSession.cwd ? ` (${activeThreadSession.cwd})` : ''}`
+                        : undefined
                     }
                   >
-                    汇报进度
-                  </button>
-                  <button
-                    className="btn btn-ghost"
-                    style={{ padding: 3 }}
-                    onClick={onToggleMasterChat}
-                    title="收起对话窗口"
-                  >
-                    <X size={13} />
-                  </button>
+                    {activeThreadSession && (
+                      <span className={`dot ${activeThreadSession.status === 'idle' ? 'idle' : 'working'}`} />
+                    )}
+                    {(master?.name || '主控').split(' · ')[0]}
+                    {master?.model ? ` · ${compactModelLabel(master.model)}` : ''}
+                    {activeThreadSession ? ` · ${activeThreadSession.sessionId.replace(/^(codex|agy)-/, '').slice(0, 6)}` : ''}
+                  </span>
                 </div>
+                <button
+                  className="chat-head-btn"
+                  disabled={submitting}
+                  onClick={() =>
+                    onMasterChat({
+                      message: '汇报一下当前进度',
+                      ...(currentPrimaryTrack ? { trackId: currentPrimaryTrack.id } : {}),
+                    })
+                  }
+                >
+                  汇报进度
+                </button>
+                <button className="chat-head-close" onClick={closePopover} title="关闭" aria-label="关闭">
+                  <X size={14} />
+                </button>
               </div>
 
               <div className="chat-fold-area">
@@ -1317,7 +1309,7 @@ export function SideDockWidget({
                 ) : scopedMasterMessages.map((msg) => (
                   <div key={msg.id} className={`chat-bubble ${msg.role}`}>
                     <div className="chat-meta">
-                      <span>{msg.role === 'master' ? `${master?.name || 'Atlas'}（主控）` : '你'}</span>
+                      <span>{msg.role === 'master' ? (master?.name || '主控').split(' · ')[0] : '你'}</span>
                       <span>
                         {new Date(msg.timestamp).toLocaleTimeString([], {
                           hour: '2-digit',
@@ -1592,11 +1584,11 @@ export function SideDockWidget({
         {modelQuotas.length > 0 && (
           <div
             data-tab="quota"
-            className={`dock-tab dock-tab-quota ${hoveredTab === 'quota' ? 'is-out' : ''}`}
+            className="dock-tab dock-tab-quota"
             onMouseEnter={() => setHoveredTab('quota')}
           >
-            {hoveredTab === 'quota' ? (
-              <>{(() => {
+            {hoveredTab === 'quota' && (
+              <div className="dock-tab-flyout">{(() => {
             const vendorQuotas = groupQuotasByVendor(modelQuotas);
             const hasLiveTelemetry = modelQuotas.some((q) => q.source?.endsWith('-live'));
 
@@ -1736,8 +1728,8 @@ export function SideDockWidget({
                 </div>
               </div>
             );
-          })()}</>
-            ) : (
+          })()}</div>
+            )}
               <span className="dock-tab-quota-bars" aria-label="厂商额度">
                 {groupQuotasByVendor(modelQuotas).map((g) => {
                   const pct = typeof g.head.remainingPct === 'number' ? g.head.remainingPct : null;
@@ -1751,7 +1743,6 @@ export function SideDockWidget({
                   );
                 })}
               </span>
-            )}
           </div>
         )}
 

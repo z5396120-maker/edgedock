@@ -112,7 +112,7 @@ export default function App() {
     // screen so the shell lets clicks everywhere else fall through to the apps behind it.
     let lastRects = '';
     const report = (force: boolean) => {
-      const rects = [...document.querySelectorAll('.dock-tab, .bookmark-popover')]
+      const rects = [...document.querySelectorAll('.dock-tab, .dock-tab-flyout, .bookmark-popover')]
         .map((el) => {
           const r = el.getBoundingClientRect();
           const cs = getComputedStyle(el);
