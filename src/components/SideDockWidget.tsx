@@ -386,10 +386,20 @@ export function SideDockWidget({
   // The desktop shell stops delivering mouse events once the pointer is off everything we
   // draw, so it tells us when that happens and the popped-out bookmark goes back in.
   useEffect(() => {
-    const w = window as unknown as { __vibeplanPointerLeft?: () => void };
+    const w = window as unknown as {
+      __vibeplanPointerLeft?: () => void;
+      __vibeplanPointerAt?: (x: number, y: number) => void;
+    };
     w.__vibeplanPointerLeft = () => setHoveredTab(null);
+    // While another app is in front the web view gets no mouse-move events at all, so the
+    // shell reports where the pointer is and the bookmark under it pops out all the same.
+    w.__vibeplanPointerAt = (x, y) => {
+      const tab = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-tab]');
+      setHoveredTab(tab?.dataset.tab ?? null);
+    };
     return () => {
       delete w.__vibeplanPointerLeft;
+      delete w.__vibeplanPointerAt;
     };
   }, []);
 
@@ -1495,6 +1505,7 @@ export function SideDockWidget({
             <button
               key={m.id}
               type="button"
+              data-tab={m.id}
               className={`dock-tab is-${tone} ${isOut ? 'is-out' : ''} ${isOpen ? 'is-open' : ''}`}
               aria-expanded={isOpen}
               onMouseEnter={() => setHoveredTab(m.id)}
@@ -1522,6 +1533,7 @@ export function SideDockWidget({
         {/* Quotas: three bars always in view, the full rows on touch */}
         {modelQuotas.length > 0 && (
           <div
+            data-tab="quota"
             className={`dock-tab dock-tab-quota ${hoveredTab === 'quota' ? 'is-out' : ''}`}
             onMouseEnter={() => setHoveredTab('quota')}
           >
@@ -1687,6 +1699,7 @@ export function SideDockWidget({
 
         {/* Tools: skin, full workspace, dock side */}
         <div
+          data-tab="tools"
           className={`dock-tab dock-tab-tools ${hoveredTab === 'tools' ? 'is-out' : ''}`}
           onMouseEnter={() => setHoveredTab('tools')}
         >

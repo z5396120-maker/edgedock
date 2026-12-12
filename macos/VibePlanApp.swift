@@ -1,6 +1,12 @@
 import Cocoa
 import WebKit
 
+/// Takes the click that also brings the window forward, so a bookmark opens on the first
+/// click even while another app is in front.
+final class FirstMouseWebView: WKWebView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 final class FloatingPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -26,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var currentHasModal = false
     /// Boxes the page is really drawing, in web-view points from its top-left corner.
     private var currentRects: [NSRect] = []
+    private var lastReportedPointer: NSPoint?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -127,7 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let config = WKWebViewConfiguration()
         config.userContentController = contentController
 
-        webView = WKWebView(frame: .zero, configuration: config)
+        webView = FirstMouseWebView(frame: .zero, configuration: config)
         webView.autoresizingMask = [.width, .height]
         webView.navigationDelegate = self
         webView.setValue(false, forKey: "drawsBackground")
@@ -259,7 +266,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             floatingPanel.ignoresMouseEvents = shouldIgnore
             if shouldIgnore {
                 // The page gets no more mouse events, so tell it the pointer has gone.
+                lastReportedPointer = nil
                 webView.evaluateJavaScript("window.__vibeplanPointerLeft && window.__vibeplanPointerLeft()", completionHandler: nil)
+            }
+        }
+        // A window that is not key receives no mouse-move events, so hovering would do nothing
+        // while the user works in another app. Report the pointer to the page ourselves.
+        if inside && !floatingPanel.isKeyWindow {
+            let frame = floatingPanel.frame
+            let point = NSPoint(x: (mouse.x - frame.minX).rounded(), y: (frame.maxY - mouse.y).rounded())
+            if point != lastReportedPointer {
+                lastReportedPointer = point
+                webView.evaluateJavaScript(
+                    "window.__vibeplanPointerAt && window.__vibeplanPointerAt(\(point.x), \(point.y))",
+                    completionHandler: nil
+                )
             }
         }
     }
