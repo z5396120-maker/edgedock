@@ -112,61 +112,31 @@ export default function App() {
     // screen so the shell lets clicks everywhere else fall through to the apps behind it.
     let lastRects = '';
     const report = (force: boolean) => {
-// The shell draws each bookmark's and window's glass itself and animates it; the page
-      // tells it where each one will END UP, so both animations run side by side instead of
-      // one chasing the other. Bookmarks come first, always in the same order.
-      const root = document.querySelector<HTMLElement>('.bookmark-dock-root');
-      const rootStyle = root ? getComputedStyle(root) : null;
-      // "#d97706" → "rgb(217, 119, 6)": the shell reads plain numbers.
-      const cssRgb = (value: string) => {
-        const hex = value.trim().replace('#', '');
-        if (!/^[0-9a-f]{6}$/i.test(hex)) return value.trim();
-        const n = parseInt(hex, 16);
-        return `rgb(${n >> 16}, ${(n >> 8) & 255}, ${n & 255})`;
-      };
-      const glass = (name: string) => rootStyle?.getPropertyValue(name).trim() || 'rgba(0,0,0,0)';
-      const boxes = [
-        ...document.querySelectorAll<HTMLElement>('.dock-tab'),
-        ...document.querySelectorAll<HTMLElement>('.dock-tab-flyout, .bookmark-popover'),
+      // Bookmarks first and always in the same order, so each keeps its own frosted backing;
+      // windows that come and go are listed after them.
+      const rects = [
+        ...document.querySelectorAll('.dock-tab'),
+        ...document.querySelectorAll('.dock-tab-flyout, .bookmark-popover'),
       ]
-        .map((el, index) => {
+        .map((el) => {
           const r = el.getBoundingClientRect();
           const cs = getComputedStyle(el);
-          const isTab = el.classList.contains('dock-tab');
-          // Take out however far the slide has got and put in where it is heading.
-          const nowY = cs.transform && cs.transform !== 'none' ? new DOMMatrix(cs.transform).m42 : 0;
-          const goalY = isTab
-            ? (parseFloat(cs.getPropertyValue('--push-up')) || 0) + (parseFloat(cs.getPropertyValue('--push-down')) || 0)
-            : 0;
-          const alert = el.classList.contains('is-alert');
-          const error = el.classList.contains('is-error');
-          return {
-            // A name that stays with the thing it backs, so the shell never slides one
-            // bookmark's glass over to become another's.
-            id: isTab
-              ? `tab-${index}`
-              : el.classList.contains('dock-tab-flyout')
-                ? 'flyout'
-                : `pop-${el.className}`,
-            x: Math.round(r.left),
-            y: Math.round(r.top - (isTab ? nowY - goalY : 0)),
-            w: Math.round(r.width),
-            h: Math.round(r.height),
-            rl: parseFloat(cs.borderTopLeftRadius) || 0,
-            rr: parseFloat(cs.borderTopRightRadius) || 0,
-            fill: isTab
-              ? glass(el.classList.contains('is-out') ? '--tab-glass-out' : '--tab-glass')
-              : glass(el.classList.contains('dock-tab-flyout') ? '--tab-glass-out' : '--pop-glass'),
-            ring: alert || error ? cssRgb(cs.getPropertyValue('--bm')) : glass('--tab-ring'),
-            pulse: alert,
-          };
+          // Position, size, then the left and right corner radius for the frosted backing.
+          return [
+            Math.round(r.left),
+            Math.round(r.top),
+            Math.round(r.width),
+            Math.round(r.height),
+            parseFloat(cs.borderTopLeftRadius) || 0,
+            parseFloat(cs.borderTopRightRadius) || 0,
+          ];
         })
-        .filter((b) => b.w > 0 && b.h > 0);
-      const tone = root?.classList.contains('is-light') ? 'light' : 'dark';
-      const key = tone + JSON.stringify(boxes);
+        .filter((r) => r[2] > 0 && r[3] > 0);
+      const tone = document.querySelector('.bookmark-dock-root.is-light') ? 'light' : 'dark';
+      const key = tone + JSON.stringify(rects);
       if (!force && key === lastRects) return;
       lastRects = key;
-      handler.postMessage({ layoutMode, dockState, dockSide, hasModal, boxes, tone });
+      handler.postMessage({ layoutMode, dockState, dockSide, hasModal, rects, tone });
     };
     report(true);
     if (layoutMode !== 'dock') return;
