@@ -6537,3 +6537,37 @@ html.desktop-app .bookmark-dock-root.is-light {
 .bookmark-dock-root.is-light .q-ico.green { color: #059669; }
 .bookmark-dock-root.is-light .q-ico.purple { color: #7c3aed; }
 .bookmark-dock-root.is-light .dock-stage-badge.is-running { color: #1d4ed8; background: rgba(37, 99, 235, 0.12); }
+
+/* The older desktop / Orca rules for the chat window must not win over the glass. */
+html .bookmark-dock-root .bookmark-popover,
+html[data-skin] .bookmark-dock-root .bookmark-popover {
+  border: 0;
+  border-radius: 14px;
+  background: var(--pop-glass, rgba(32, 36, 48, 0.66));
+  box-shadow: inset 0 0 0 1px var(--tab-ring), 0 18px 44px rgba(0, 0, 0, 0.42) !important;
+}
+
+html .bookmark-dock-root.is-light .bookmark-popover,
+html[data-skin] .bookmark-dock-root.is-light .bookmark-popover {
+  box-shadow: inset 0 0 0 1px var(--tab-ring), 0 18px 44px rgba(15, 23, 42, 0.22) !important;
+}
+
+/* The desktop shell blurs what is behind each box, so the sheets can stay see-through. */
+html.desktop-app .bookmark-dock-root {
+  --tab-glass: rgba(34, 38, 50, 0.42);
+  --tab-glass-out: rgba(40, 45, 58, 0.55);
+  --pop-glass: rgba(28, 32, 44, 0.58);
+}
+
+html.desktop-app .bookmark-dock-root.is-light {
+  --tab-glass: rgba(255, 255, 255, 0.46);
+  --tab-glass-out: rgba(255, 255, 255, 0.62);
+  --pop-glass: rgba(250, 251, 254, 0.60);
+}
+
+/* The shell draws the blur; a shadow outside the box would show as an unblurred halo. */
+html.desktop-app .bookmark-dock-root .dock-tab { --tab-shadow: 0 0 0 transparent; }
+html.desktop-app .bookmark-dock-root .bookmark-popover,
+html.desktop-app .bookmark-dock-root.is-light .bookmark-popover {
+  box-shadow: inset 0 0 0 1px var(--tab-ring) !important;
+}

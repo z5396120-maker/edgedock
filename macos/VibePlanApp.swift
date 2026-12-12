@@ -32,6 +32,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var currentHasModal = false
     /// Boxes the page is really drawing, in web-view points from its top-left corner.
     private var currentRects: [NSRect] = []
+    /// Left and right corner radius of each box, for the frosted backing behind it.
+    private var currentRadii: [(CGFloat, CGFloat)] = []
+    private var currentTone = "dark"
+    private var lastBlurKey = ""
+    /// Holds the frosted backing with the web view on top of it.
+    private var floatingContainer: NSView!
+    private var blurView: NSVisualEffectView!
     private var lastReportedPointer: NSPoint?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -157,6 +164,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         floatingPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         floatingPanel.isMovableByWindowBackground = false
 
+        // The page cannot blur the other apps behind a see-through window; this view can.
+        // It is masked to exactly the boxes the page draws.
+        floatingContainer = NSView(frame: NSRect(x: 0, y: 0, width: 364, height: 740))
+        blurView = NSVisualEffectView(frame: floatingContainer.bounds)
+        blurView.autoresizingMask = [.width, .height]
+        blurView.blendingMode = .behindWindow
+        blurView.state = .active
+        blurView.material = .hudWindow
+        blurView.isHidden = true
+        floatingContainer.addSubview(blurView)
+
         let studioRect = NSRect(x: 0, y: 0, width: 1280, height: 840)
         studioWindow = NSWindow(
             contentRect: studioRect,
@@ -176,8 +194,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
     private func showFloatingPanel(activate: Bool) {
         studioWindow.orderOut(nil)
-        if webView.superview !== floatingPanel.contentView {
-            floatingPanel.contentView = webView
+        if webView.superview !== floatingContainer {
+            if floatingPanel.contentView !== floatingContainer {
+                floatingPanel.contentView = floatingContainer
+            }
+            webView.removeFromSuperview()
+            webView.frame = floatingContainer.bounds
+            floatingContainer.addSubview(webView, positioned: .above, relativeTo: blurView)
         }
         updateFloatingFrame(animate: false)
         floatingPanel.orderFrontRegardless()
@@ -189,7 +212,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
     private func showStudioWindow(activate: Bool) {
         floatingPanel.orderOut(nil)
-        if webView.superview !== studioWindow.contentView {
+        if studioWindow.contentView !== webView {
+            webView.removeFromSuperview()
             studioWindow.contentView = webView
         }
         studioWindow.makeKeyAndOrderFront(nil)
@@ -308,9 +332,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         currentDockState = dockState
         currentDockSide = dockSide
         currentHasModal = hasModal
-        currentRects = ((body["rects"] as? [[Double]]) ?? []).compactMap { r in
-            r.count == 4 ? NSRect(x: r[0], y: r[1], width: r[2], height: r[3]) : nil
+        let rawRects = ((body["rects"] as? [[Double]]) ?? []).filter { $0.count >= 4 }
+        currentRects = rawRects.map { NSRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
+        currentRadii = rawRects.map { r in
+            (CGFloat(r.count > 4 ? r[4] : 0), CGFloat(r.count > 5 ? r[5] : 0))
         }
+        currentTone = (body["tone"] as? String) ?? "dark"
+        updateBlurMask()
 
         if layoutMode == "full" {
             if modeChanged || !studioWindow.isVisible {
@@ -325,6 +353,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 updateClickThrough()
             }
         }
+        // Again once the window has its final size, which the mask is drawn for.
+        updateBlurMask()
+    }
+
+    /// Redraws the frosted backing so it sits under the bookmarks and the chat window only.
+    private func updateBlurMask() {
+        guard currentLayoutMode == "dock", !currentRects.isEmpty else {
+            blurView.isHidden = true
+            lastBlurKey = ""
+            return
+        }
+        let size = floatingContainer.bounds.size
+        let key = "\(currentTone)|\(size)|\(currentRects)|\(currentRadii.map { "\($0.0),\($0.1)" })"
+        if key == lastBlurKey { return }
+        lastBlurKey = key
+
+        let light = currentTone == "light"
+        blurView.material = light ? .popover : .hudWindow
+        blurView.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
+
+        let rects = currentRects
+        let radii = currentRadii
+        blurView.maskImage = NSImage(size: size, flipped: true) { _ in
+            NSColor.black.setFill()
+            for (i, r) in rects.enumerated() {
+                let (rl, rr) = i < radii.count ? radii[i] : (0, 0)
+                let left = min(rl, r.height / 2), right = min(rr, r.height / 2)
+                let path = NSBezierPath()
+                path.move(to: NSPoint(x: r.minX + left, y: r.minY))
+                path.line(to: NSPoint(x: r.maxX - right, y: r.minY))
+                path.appendArc(withCenter: NSPoint(x: r.maxX - right, y: r.minY + right), radius: right, startAngle: 270, endAngle: 0)
+                path.line(to: NSPoint(x: r.maxX, y: r.maxY - right))
+                path.appendArc(withCenter: NSPoint(x: r.maxX - right, y: r.maxY - right), radius: right, startAngle: 0, endAngle: 90)
+                path.line(to: NSPoint(x: r.minX + left, y: r.maxY))
+                path.appendArc(withCenter: NSPoint(x: r.minX + left, y: r.maxY - left), radius: left, startAngle: 90, endAngle: 180)
+                path.line(to: NSPoint(x: r.minX, y: r.minY + left))
+                path.appendArc(withCenter: NSPoint(x: r.minX + left, y: r.minY + left), radius: left, startAngle: 180, endAngle: 270)
+                path.close()
+                path.fill()
+            }
+            return true
+        }
+        blurView.isHidden = false
     }
 
     // MARK: - WKNavigationDelegate & WKDownloadDelegate (Export MD)

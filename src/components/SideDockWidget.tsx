@@ -15,6 +15,7 @@ import {
   MessageSquare,
   Moon,
   Sun,
+  SunMoon,
   Pin,
   RotateCcw,
   Scale,
@@ -180,16 +181,29 @@ export function SideDockWidget({
   const [showAllQuotas, setShowAllQuotas] = useState(false);
   const [openVendors, setOpenVendors] = useState<Set<string>>(new Set());
   const [hoveredTab, setHoveredTab] = useState<string | null>(null);
-  const [dockTone, setDockTone] = useState<'dark' | 'light'>(() => {
+  // Dark, white, or whatever the system is using right now.
+  const [toneChoice, setToneChoice] = useState<'auto' | 'dark' | 'light'>(() => {
     try {
-      return window.localStorage.getItem('vibeplan-dock-tone') === 'light' ? 'light' : 'dark';
+      const saved = window.localStorage.getItem('vibeplan-dock-tone');
+      return saved === 'light' || saved === 'dark' ? saved : 'auto';
     } catch {
-      return 'dark';
+      return 'auto';
     }
   });
-  const toggleDockTone = () => {
-    setDockTone((prev) => {
-      const next = prev === 'dark' ? 'light' : 'dark';
+  const [systemLight, setSystemLight] = useState(
+    () => window.matchMedia?.('(prefers-color-scheme: light)').matches ?? false
+  );
+  useEffect(() => {
+    const mq = window.matchMedia?.('(prefers-color-scheme: light)');
+    if (!mq) return;
+    const onChange = (e: MediaQueryListEvent) => setSystemLight(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  const dockTone: 'dark' | 'light' = toneChoice === 'auto' ? (systemLight ? 'light' : 'dark') : toneChoice;
+  const cycleTone = () => {
+    setToneChoice((prev) => {
+      const next = prev === 'auto' ? 'dark' : prev === 'dark' ? 'light' : 'auto';
       try {
         window.localStorage.setItem('vibeplan-dock-tone', next);
       } catch {
@@ -198,6 +212,8 @@ export function SideDockWidget({
       return next;
     });
   };
+  const toneLabel =
+    toneChoice === 'auto' ? '外观：跟随系统' : toneChoice === 'dark' ? '外观：深色' : '外观：白色';
   const [showSteps, setShowSteps] = useState(true);
   const [showSubs, setShowSubs] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -1749,11 +1765,11 @@ export function SideDockWidget({
             <span className="dock-top-actions">
               <button
                 className="dock-top-icon-btn"
-                onClick={toggleDockTone}
-                title={dockTone === 'dark' ? '切换到白色磨砂' : '切换到深色磨砂'}
-                aria-label={dockTone === 'dark' ? '切换到白色磨砂' : '切换到深色磨砂'}
+                onClick={cycleTone}
+                title={`${toneLabel}（点击切换）`}
+                aria-label={`${toneLabel}（点击切换）`}
               >
-                {dockTone === 'dark' ? <Sun size={13} /> : <Moon size={13} />}
+                {toneChoice === 'auto' ? <SunMoon size={13} /> : toneChoice === 'dark' ? <Moon size={13} /> : <Sun size={13} />}
               </button>
               <button className="dock-top-icon-btn" onClick={() => onEnterFullMode('org')} title="全屏工作台">
                 <Maximize2 size={13} />

@@ -113,17 +113,29 @@ export default function App() {
     let lastRects = '';
     const report = (force: boolean) => {
       const rects = [...document.querySelectorAll('.dock-tab, .bookmark-popover')]
-        .map((el) => el.getBoundingClientRect())
-        .filter((r) => r.width > 0 && r.height > 0)
-        .map((r) => [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)]);
-      const key = JSON.stringify(rects);
+        .map((el) => {
+          const r = el.getBoundingClientRect();
+          const cs = getComputedStyle(el);
+          // Position, size, then the left and right corner radius for the frosted backing.
+          return [
+            Math.round(r.left),
+            Math.round(r.top),
+            Math.round(r.width),
+            Math.round(r.height),
+            parseFloat(cs.borderTopLeftRadius) || 0,
+            parseFloat(cs.borderTopRightRadius) || 0,
+          ];
+        })
+        .filter((r) => r[2] > 0 && r[3] > 0);
+      const tone = document.querySelector('.bookmark-dock-root.is-light') ? 'light' : 'dark';
+      const key = tone + JSON.stringify(rects);
       if (!force && key === lastRects) return;
       lastRects = key;
-      handler.postMessage({ layoutMode, dockState, dockSide, hasModal, rects });
+      handler.postMessage({ layoutMode, dockState, dockSide, hasModal, rects, tone });
     };
     report(true);
     if (layoutMode !== 'dock') return;
-    const timer = setInterval(() => report(false), 60);
+    const timer = setInterval(() => report(false), 16);
     return () => clearInterval(timer);
   }, [
     isDesktopApp,
