@@ -103,11 +103,11 @@ EOF
   echo "[OK] Registered 'vibeplan' MCP server in Gemini/Antigravity ($GEMINI_CFG)."
 fi
 
-# 3. Sync quantified-progress & result-only rules into Claude Code & Codex global instruction files
+# 3. Sync rules into Claude Code, Codex, and Antigravity/Gemini global instruction files
 RULES_FILE="$ROOT_DIR/docs/VIBEPLAN_AGENT_RULES.md"
 if [ -f "$RULES_FILE" ]; then
-  mkdir -p "$HOME/.claude" "$HOME/.codex"
-  "$NODE_BIN" - "$RULES_FILE" "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md" <<'EOF'
+  mkdir -p "$HOME/.claude" "$HOME/.codex" "$HOME/.gemini/config"
+  "$NODE_BIN" - "$RULES_FILE" "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md" "$HOME/.gemini/config/GEMINI.md" "$HOME/.gemini/GEMINI.md" <<'EOF'
 import fs from 'node:fs';
 
 const [rulesPath, ...targets] = process.argv.slice(2);
