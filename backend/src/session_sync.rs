@@ -24,6 +24,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_TAIL_BYTES: u64 = 512 * 1024;
 const MAX_HEAD_BYTES: u64 = 8 * 1024;
+/// Codex puts its whole base prompt in the first line (`session_meta`), ~30 KB in practice.
+const MAX_FIRST_LINE_BYTES: u64 = 1024 * 1024;
 /// Session metadata files are a few hundred bytes; anything this large is not one.
 const MAX_SESSION_META_BYTES: u64 = 8 * 1024 * 1024;
 /// A file (or directory) modified this recently may still change without its mtime moving on
@@ -624,6 +626,28 @@ fn read_head_text(path: &Path, max: u64) -> String {
     let size = meta.len().min(max);
     let mut buf = Vec::with_capacity(size as usize);
     if file.take(size).read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// The first line of a regular file (without the newline), reading at most `max` bytes.
+/// Empty on any error or when the line is longer than `max`.
+fn read_first_line(path: &Path, max: u64) -> String {
+    use std::io::BufRead;
+    let Ok(file) = fs::File::open(path) else { return String::new() };
+    let Ok(meta) = file.metadata() else { return String::new() };
+    if !meta.is_file() || meta.len() == 0 {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    let mut reader = std::io::BufReader::new(file.take(max));
+    if reader.read_until(b'\n', &mut buf).is_err() {
+        return String::new();
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+    } else if buf.len() as u64 >= max && meta.len() > max {
         return String::new();
     }
     String::from_utf8_lossy(&buf).into_owned()
@@ -1539,8 +1563,8 @@ struct CodexParsed {
 }
 
 fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
-    let head = read_head_text(path, 16 * 1024);
-    let first_line = js_trim(head.split('\n').next().unwrap_or(""));
+    let head = read_first_line(path, MAX_FIRST_LINE_BYTES);
+    let first_line = js_trim(&head);
     if first_line.is_empty() {
         return None;
     }
@@ -2889,6 +2913,24 @@ mod tests {
         assert_eq!(parse_antigravity_transcript(&tmp.0.to_string_lossy(), None), Value::Null);
         let empty = tmp.write("empty.jsonl", "");
         assert_eq!(parse_codex_rollout(&empty, None), Value::Null);
+
+        // Real Codex rollouts carry the whole base prompt in line one (~30 KB): still parsed.
+        let big_meta = json!({"type": "session_meta", "payload": {
+            "id": "big-head", "cwd": "/Users/x/billing-api", "base_instructions": "p".repeat(30 * 1024)}});
+        let big = tmp.write(
+            "rollout-big.jsonl",
+            format!(
+                "{big_meta}\n{}\n",
+                json!({"type": "response_item", "payload": {"type": "message", "role": "user",
+                    "content": [{"text": "修复登录"}]}})
+            ),
+        );
+        let parsed = parse_codex_rollout(&big, None);
+        assert_eq!(parsed.s("sessionId"), "codex-big-head");
+        assert_eq!(parsed.s("name"), "billing-api");
+        assert_eq!(parsed.s("title"), "修复登录");
+        // A first line beyond the cap is rejected rather than half-read.
+        assert_eq!(read_first_line(Path::new(&big), 1024), "");
         assert_eq!(extract_plan_from_claude_jsonl(&empty).at("model"), &Value::Null);
 
         let small = tmp.write(
