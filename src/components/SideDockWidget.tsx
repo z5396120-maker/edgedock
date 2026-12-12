@@ -390,7 +390,11 @@ export function SideDockWidget({
       __vibeplanPointerLeft?: () => void;
       __vibeplanPointerAt?: (x: number, y: number) => void;
     };
-    w.__vibeplanPointerLeft = () => setHoveredTab(null);
+    w.__vibeplanPointerLeft = () => {
+      setHoveredTab(null);
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && focused.closest('.dock-tab')) focused.blur();
+    };
     // While another app is in front the web view gets no mouse-move events at all, so the
     // shell reports where the pointer is and the bookmark under it pops out all the same.
     w.__vibeplanPointerAt = (x, y) => {
@@ -405,9 +409,20 @@ export function SideDockWidget({
 
   const closePopover = () => {
     setActiveBookmark(null);
+    setHoveredTab(null);
     onSelectTrack(null);
     onChangeDockState('peek');
   };
+
+  // Esc puts an open bookmark back.
+  useEffect(() => {
+    if (!showPopover) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closePopover();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 
   const getAgentLiveSummary = (agent: Agent) => {
     const activeTrackIds = new Set(activeTracks.map((t) => t.id));
@@ -1509,8 +1524,15 @@ export function SideDockWidget({
               className={`dock-tab is-${tone} ${isOut ? 'is-out' : ''} ${isOpen ? 'is-open' : ''}`}
               aria-expanded={isOpen}
               onMouseEnter={() => setHoveredTab(m.id)}
-              onFocus={() => setHoveredTab(m.id)}
-              onClick={() => toggleBookmark(m.id)}
+              onFocus={(e) => {
+                // Keyboard focus only: a clicked bookmark must not pop back out by itself
+                // when the window is re-activated and the browser restores focus to it.
+                if (e.currentTarget.matches(':focus-visible')) setHoveredTab(m.id);
+              }}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                toggleBookmark(m.id);
+              }}
               aria-label={`${rowTitle} · ${statusText}`}
             >
               <span className="dock-tab-progress" aria-hidden="true">
