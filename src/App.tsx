@@ -112,7 +112,7 @@ export default function App() {
     // screen so the shell lets clicks everywhere else fall through to the apps behind it.
     let lastRects = '';
     const report = (force: boolean) => {
-      const rects = [...document.querySelectorAll('.glass-dock-panel, .glass-dock-rail, .bookmark-popover')]
+      const rects = [...document.querySelectorAll('.dock-tab, .bookmark-popover')]
         .map((el) => el.getBoundingClientRect())
         .filter((r) => r.width > 0 && r.height > 0)
         .map((r) => [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)]);
@@ -123,7 +123,7 @@ export default function App() {
     };
     report(true);
     if (layoutMode !== 'dock') return;
-    const timer = setInterval(() => report(false), 150);
+    const timer = setInterval(() => report(false), 60);
     return () => clearInterval(timer);
   }, [
     isDesktopApp,

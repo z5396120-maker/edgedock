@@ -6071,3 +6071,177 @@ html[data-skin="orca"] .dock-quota-pct.is-low {
 .dock-fold-line:hover {
   background: rgba(255, 255, 255, 0.09);
 }
+
+/* Free-standing edge bookmarks: no surrounding panel, each pops out on touch */
+.dock-tabs {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  max-height: 94vh;
+  pointer-events: none;
+}
+
+.bookmark-dock-root.left .dock-tabs {
+  align-items: flex-start;
+}
+
+.dock-tab {
+  --bm: #64748b;
+  pointer-events: auto;
+  flex: none;
+  box-sizing: border-box;
+  width: 44px;
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--bm) 55%, transparent);
+  border-right: 0;
+  border-left: 4px solid var(--bm);
+  border-radius: 8px 0 0 8px;
+  background: color-mix(in srgb, var(--bm) 16%, rgba(13, 19, 34, 0.92));
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  overflow: hidden;
+}
+
+button.dock-tab {
+  cursor: pointer;
+}
+
+.bookmark-dock-root.left .dock-tab {
+  flex-direction: row-reverse;
+  border: 1px solid color-mix(in srgb, var(--bm) 55%, transparent);
+  border-left: 0;
+  border-right: 4px solid var(--bm);
+  border-radius: 0 8px 8px 0;
+}
+
+.dock-tab.is-error { --bm: #f43f5e; }
+.dock-tab.is-alert { --bm: #f59e0b; animation: tabBlink 1.1s ease-in-out infinite; }
+.dock-tab.is-running { --bm: #38bdf8; animation: tabBreathe 2.6s ease-in-out infinite; }
+.dock-tab.is-done { --bm: #34d399; }
+
+.dock-tab.is-out {
+  width: 272px;
+  padding: 8px 10px;
+  animation: none;
+  background: color-mix(in srgb, var(--bm) 22%, rgba(13, 19, 34, 0.96));
+}
+
+.dock-tab:focus-visible {
+  outline: 2px solid var(--bm);
+  outline-offset: -2px;
+}
+
+.dock-tab-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dock-tab-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dock-tab-detail {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.dock-tab-status {
+  font-weight: 700;
+  color: var(--bm);
+}
+
+.dock-tab-quota {
+  margin-top: 6px;
+  width: 44px;
+  padding: 6px 7px;
+}
+
+.dock-tab-quota.is-out {
+  width: 300px;
+  padding: 0;
+  display: block;
+}
+
+.dock-tab-quota-bars {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dock-tab-quota-bars .dock-rail-qtrack {
+  display: block;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.dock-tab-qfill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: #f59e0b;
+}
+
+.dock-tab-qfill.is-OpenAI { background: #60a5fa; }
+.dock-tab-qfill.is-Google { background: #34d399; }
+.dock-tab-qfill.is-Anthropic { background: #a78bfa; }
+.dock-tab-qfill.is-low { background: #f43f5e; }
+.dock-tab-qfill.is-usage-only { opacity: 0.45; }
+
+.dock-tab-tools {
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.dock-tab-tools.is-out {
+  width: auto;
+  padding: 5px 8px;
+}
+
+@keyframes tabBlink {
+  0%, 100% { background: color-mix(in srgb, var(--bm) 14%, rgba(13, 19, 34, 0.92)); }
+  50% { background: color-mix(in srgb, var(--bm) 62%, rgba(13, 19, 34, 0.92)); }
+}
+
+@keyframes tabBreathe {
+  0%, 100% { background: color-mix(in srgb, var(--bm) 12%, rgba(13, 19, 34, 0.92)); }
+  50% { background: color-mix(in srgb, var(--bm) 30%, rgba(13, 19, 34, 0.92)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dock-tab { animation: none !important; }
+}
+
+/* Folded progress / sub-agent lines at the top of the chat window */
+.chat-fold-area {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 40vh;
+  overflow-y: auto;
+  padding: 8px 12px 0;
+}

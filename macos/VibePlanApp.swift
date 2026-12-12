@@ -254,6 +254,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let shouldIgnore = !inside
         if floatingPanel.ignoresMouseEvents != shouldIgnore {
             floatingPanel.ignoresMouseEvents = shouldIgnore
+            if shouldIgnore {
+                // The page gets no more mouse events, so tell it the pointer has gone.
+                webView.evaluateJavaScript("window.__vibeplanPointerLeft && window.__vibeplanPointerLeft()", completionHandler: nil)
+            }
         }
     }
 
