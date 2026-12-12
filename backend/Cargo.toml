@@ -1,0 +1,20 @@
+[package]
+name = "vibeplan"
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+description = "VibePlan Studio backend: HTTP/SSE server, stdio MCP server and CLI in one binary."
+
+[[bin]]
+name = "vibeplan"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+regex = "1"
+ureq = { version = "2", features = ["json"] }
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = true
