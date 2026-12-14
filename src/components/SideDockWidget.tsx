@@ -9,11 +9,9 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  Settings2,
   List,
   ExternalLink,
   GitBranch,
-  Maximize2,
   MessageSquare,
   Moon,
   Sun,
@@ -26,6 +24,9 @@ import {
   Shield,
   User,
   X,
+  Eye,
+  EyeOff,
+  Gauge,
 } from 'lucide-react';
 import {
   AGENT_STATUS_LABEL,
@@ -144,6 +145,8 @@ function formatElapsedShort(iso?: string, nowMs = Date.now()): string {
 interface RailPrefs {
   pinned: string[];
   hidden: string[];
+  /** Quota lines the user chose not to show on the rail. */
+  quotaHidden: string[];
 }
 const RAIL_KEY = 'vibeplan-rail';
 const RAIL_AUTO_MAX = 8;
@@ -155,9 +158,10 @@ function loadRailPrefs(): RailPrefs {
     return {
       pinned: Array.isArray(v.pinned) ? v.pinned.filter((x: unknown) => typeof x === 'string') : [],
       hidden: Array.isArray(v.hidden) ? v.hidden.filter((x: unknown) => typeof x === 'string') : [],
+      quotaHidden: Array.isArray(v.quotaHidden) ? v.quotaHidden.filter((x: unknown) => typeof x === 'string') : [],
     };
   } catch {
-    return { pinned: [], hidden: [] };
+    return { pinned: [], hidden: [], quotaHidden: [] };
   }
 }
 
@@ -344,8 +348,6 @@ export function SideDockWidget({
   onChangeDockState,
   onToggleSide,
   onSelectTrack,
-  onEnterFullMode,
-  showFullMode = false,
   onToggleMasterChat,
   onOpenFork,
   onRestoreTrack,
@@ -421,6 +423,8 @@ export function SideDockWidget({
   // Dragging a bookmark up or down the rail: where it started, and where it would land.
   const [railDrag, setRailDrag] = useState<{
     id: string; startY: number; dy: number; moved: boolean;
+    /** Pointer at the far screen edge: letting go moves the whole rail to that side. */
+    toSide?: boolean;
     /** Where it started, where it would land, slot centres and spacing measured at press. */
     from: number; to: number; centers: number[]; pitch: number;
   } | null>(null);
@@ -657,7 +661,7 @@ export function SideDockWidget({
     updateRail((p) =>
       p.pinned.includes(id)
         ? { ...p, pinned: p.pinned.filter((x) => x !== id) }
-        : { pinned: [...p.pinned, id], hidden: p.hidden.filter((x) => x !== id) }
+        : { ...p, pinned: [...p.pinned, id], hidden: p.hidden.filter((x) => x !== id) }
     );
   const movePinned = (id: string, delta: number) =>
     updateRail((p) => {
@@ -676,12 +680,12 @@ export function SideDockWidget({
       const keptPinned = p.pinned.filter((x) => x !== id);
       const above = others.slice(0, Math.max(0, to));
       const pinned = [...above, id, ...keptPinned.filter((x) => !above.includes(x))];
-      return { pinned, hidden: p.hidden.filter((x) => x !== id) };
+      return { ...p, pinned, hidden: p.hidden.filter((x) => x !== id) };
     });
   const hideFromRail = (id: string) =>
-    updateRail((p) => ({ pinned: p.pinned.filter((x) => x !== id), hidden: [...p.hidden.filter((x) => x !== id), id] }));
+    updateRail((p) => ({ ...p, pinned: p.pinned.filter((x) => x !== id), hidden: [...p.hidden.filter((x) => x !== id), id] }));
   const restoreToRail = (id: string) =>
-    updateRail((p) => ({ pinned: [...p.pinned.filter((x) => x !== id), id], hidden: p.hidden.filter((x) => x !== id) }));
+    updateRail((p) => ({ ...p, pinned: [...p.pinned.filter((x) => x !== id), id], hidden: p.hidden.filter((x) => x !== id) }));
 
   // Resolve the EXACT bound live session & scoped messages for the currently selected Main Thread
   const currentPrimaryTrack =
@@ -2126,9 +2130,12 @@ export function SideDockWidget({
           return (
             <div
               key={m.id}
-              className={`dock-tab-slot ${railDrag?.moved ? 'is-sorting' : ''} ${railDrag?.moved && railDrag.id === m.id ? 'is-dragging' : ''} ${railLanded ? 'is-landed' : ''}`}
+              className={`dock-tab-slot ${railDrag?.moved ? 'is-sorting' : ''} ${railDrag?.moved && railDrag.id === m.id ? 'is-dragging' : ''} ${railDrag?.toSide && railDrag.id === m.id ? 'is-side-arm' : ''} ${railLanded ? 'is-landed' : ''}`}
               style={slotStyle}
             >
+            {railDrag?.toSide && railDrag.id === m.id && (
+              <span className="dock-side-hint" role="status">松手移到{dockSide === 'right' ? '左' : '右'}侧</span>
+            )}
             <button
               type="button"
               data-tab={m.id}
@@ -2154,6 +2161,16 @@ export function SideDockWidget({
               onPointerMove={(e) => {
                 if (!railDrag || railDrag.id !== m.id) return;
                 const dy = e.clientY - railDrag.startY;
+                // Dragged all the way to the other edge of the screen?
+                const scr = window.screen as Screen & { availLeft?: number };
+                const left0 = scr.availLeft ?? 0;
+                const toSide = dockSide === 'right' ? e.screenX <= left0 + 12 : e.screenX >= left0 + scr.availWidth - 12;
+                if (toSide !== !!railDrag.toSide) {
+                  setRailDrag({ ...railDrag, moved: true, toSide, dy: 0, to: railDrag.from });
+                  setHoveredTab(null);
+                  return;
+                }
+                if (toSide) return;
                 if (railDrag.moved || Math.abs(dy) > 6) {
                   const { centers, from } = railDrag;
                   const at = (centers[from] ?? 0) + dy;
@@ -2170,6 +2187,10 @@ export function SideDockWidget({
                 // The click that ends a drag is not a click; any later one is.
                 suppressClickRef.current = true;
                 window.setTimeout(() => { suppressClickRef.current = false; }, 0);
+                if (drag.toSide) {
+                  onToggleSide();
+                  return;
+                }
                 // Land without animating the slots back from their preview offsets.
                 setRailLanded(true);
                 requestAnimationFrame(() => requestAnimationFrame(() => setRailLanded(false)));
@@ -2284,9 +2305,25 @@ export function SideDockWidget({
                           {line.name}
                         </span>
                         {line.scope && <span className="dock-q-meta">{line.scope}</span>}
-                        {line.observedAtMs && (
-                          <span className="dock-q-meta">{formatReadingTime(line.observedAtMs)} 读数</span>
-                        )}
+                        <span className="dock-q-metarow">
+                          <span className="dock-q-meta">{line.observedAtMs ? `${formatReadingTime(line.observedAtMs)} 读数` : ''}</span>
+                          <button
+                            type="button"
+                            className={`dock-q-eye ${railPrefs.quotaHidden.includes(line.key) ? 'is-off' : ''}`}
+                            onClick={() =>
+                              updateRail((p) => ({
+                                ...p,
+                                quotaHidden: p.quotaHidden.includes(line.key)
+                                  ? p.quotaHidden.filter((k) => k !== line.key)
+                                  : [...p.quotaHidden, line.key],
+                              }))
+                            }
+                            title={railPrefs.quotaHidden.includes(line.key) ? '侧栏不显示 · 点一下显示' : '侧栏显示中 · 点一下隐藏'}
+                            aria-pressed={!railPrefs.quotaHidden.includes(line.key)}
+                          >
+                            {railPrefs.quotaHidden.includes(line.key) ? <EyeOff size={11} /> : <Eye size={11} />}
+                          </button>
+                        </span>
                       </div>
                       {line.windows.length === 0 ? (
                         <span className="dock-q-note">{line.note || '暂无读数'}</span>
@@ -2320,60 +2357,54 @@ export function SideDockWidget({
                 </div>
               </div>
             )}
-              {modelQuotas.length > 0 && (<span className="dock-card-meters" onMouseEnter={() => setHoveredTab('quota')}>{(() => {
-                // One meter per subscription, each showing whichever of 5 小时 / 7 天 runs out
-                // first. It adapts to how many there are: one gets a ring and a long bar,
-                // two to five stand side by side, more show the four tightest and "+N".
-                const items = quotaLines.map((line) => {
-                  const w = line.windows.length
-                    ? line.windows.reduce((low, x) => (x.remainingPct < low.remainingPct ? x : low))
-                    : null;
-                  const span = w ? (w.label === '5h' ? '5 小时' : '7 天') : '';
-                  return {
-                    line,
-                    pct: w ? w.remainingPct : null,
-                    badge: line.key.startsWith('agy-') ? (line.scope?.startsWith('Gemini') ? 'G' : 'C') : '',
-                    title: `${line.name}${line.scope ? `（${line.scope}）` : ''}：${
-                      w
-                        ? `${span}剩 ${w.remainingPct}%${w.resetsAtMs ? `，${formatUntil(w.resetsAtMs, nowMs)}后重置` : ''}（先用完的那个）`
-                        : line.note || '暂无读数'
-                    }`,
-                  };
-                });
+              {(() => {
+                // One horizontal bar per subscription the user chose to show, each for
+                // whichever of 5 小时 / 7 天 runs out first.
+                const items = quotaLines
+                  .filter((line) => !railPrefs.quotaHidden.includes(line.key))
+                  .map((line) => {
+                    const w = line.windows.length
+                      ? line.windows.reduce((low, x) => (x.remainingPct < low.remainingPct ? x : low))
+                      : null;
+                    const span = w ? (w.label === '5h' ? '5 小时' : '7 天') : '';
+                    return {
+                      line,
+                      pct: w ? w.remainingPct : null,
+                      badge: line.key.startsWith('agy-') ? (line.scope?.startsWith('Gemini') ? 'G' : 'C') : '',
+                      title: `${line.name}${line.scope ? `（${line.scope}）` : ''}：${
+                        w
+                          ? `${span}剩 ${w.remainingPct}%${w.resetsAtMs ? `，${formatUntil(w.resetsAtMs, nowMs)}后重置` : ''}（先用完的那个）`
+                          : line.note || '暂无读数'
+                      }`,
+                    };
+                  });
                 const tone = (pct: number | null) => (pct == null ? 'is-unknown' : pct <= 15 ? 'is-low' : pct <= 35 ? 'is-warn' : 'is-ok');
-                if (items.length === 1) {
-                  const it = items[0];
-                  return (
-                    <span className={`dock-quota-meter is-single ${tone(it.pct)}`} title={it.title} aria-label={it.title}>
-                      <span className="dock-tab-ring" style={{ '--p': it.pct ?? 0 } as CSSProperties}>
-                        <img src={quotaIcon(it.line.key)} alt="" draggable={false} />
-                      </span>
-                      <span className="dock-qm-hbar"><span style={{ width: `${Math.max(4, it.pct ?? 0)}%` }} /></span>
-                    </span>
-                  );
-                }
-                const shown = items.length <= 5
-                  ? items
-                  : [...items].sort((x, y) => (x.pct ?? 101) - (y.pct ?? 101)).slice(0, 4);
-                const more = items.length - shown.length;
                 return (
-                  <span className={`dock-quota-meter n-${shown.length}`} aria-label="额度剩余">
-                    {shown.map((it) => (
-                      <span key={it.line.key} className={`dock-qm-col ${tone(it.pct)}`} title={it.title}>
-                        <span className="dock-qm-cap">
-                          {it.pct != null && <span style={{ height: `${Math.max(6, it.pct)}%` }} />}
+                  <span
+                    className={`dock-card-meters dock-qh ${items.length ? '' : 'is-empty'}`}
+                    onMouseEnter={() => setHoveredTab('quota')}
+                    aria-label="额度剩余"
+                    title={items.length ? undefined : '额度 · 侧栏未选任何一家，点开勾选'}
+                  >
+                    {items.length === 0 ? (
+                      <Gauge size={12} />
+                    ) : (
+                      items.map((it) => (
+                        <span key={it.line.key} className={`dock-qh-row ${tone(it.pct)}`} title={it.title}>
+                          <span className="dock-qm-icon">
+                            <img src={quotaIcon(it.line.key)} alt="" draggable={false} />
+                            {it.badge && <b>{it.badge}</b>}
+                          </span>
+                          <span className="dock-qh-bar">
+                            {it.pct != null && <span style={{ width: `${Math.max(4, it.pct)}%` }} />}
+                          </span>
                         </span>
-                        <span className="dock-qm-icon">
-                          <img src={quotaIcon(it.line.key)} alt="" draggable={false} />
-                          {it.badge && <b>{it.badge}</b>}
-                        </span>
-                      </span>
-                    ))}
-                    {more > 0 && <span className="dock-qm-more" title={`另有 ${more} 个，展开看全部`}>+{more}</span>}
+                      ))
+                    )}
                   </span>
                 );
-              })()}</span>)}
-          {modelQuotas.length > 0 && <span className="dock-card-rule" aria-hidden="true" />}
+              })()}
+          <span className="dock-card-rule" aria-hidden="true" />
           <div className="dock-card-actions">
           {offRailMasters.length > 0 && (
             <div
@@ -2427,39 +2458,16 @@ export function SideDockWidget({
               )}
             </div>
           )}
-          <div
-            data-tab="tools"
-            className={`dock-card-btn dock-tools-half ${hoveredTab === 'tools' ? 'is-on' : ''}`}
-            onMouseEnter={() => setHoveredTab('tools')}
+          <button
+            type="button"
+            className="dock-card-btn dock-tone-btn"
+            onClick={cycleTone}
+            onMouseEnter={() => setHoveredTab(null)}
+            title={`${toneLabel}（点击切换）`}
+            aria-label={`${toneLabel}（点击切换）`}
           >
-            <Settings2 size={12} aria-label="工具" />
-            {hoveredTab === 'tools' && (
-              <div className="dock-tab-flyout dock-tools-flyout">
-                <span className="dock-top-actions">
-              <button
-                className="dock-top-icon-btn"
-                onClick={cycleTone}
-                title={`${toneLabel}（点击切换）`}
-                aria-label={`${toneLabel}（点击切换）`}
-              >
-                {toneChoice === 'auto' ? <SunMoon size={13} /> : toneChoice === 'dark' ? <Moon size={13} /> : <Sun size={13} />}
-              </button>
-              {showFullMode && (
-                <button className="dock-top-icon-btn" onClick={() => onEnterFullMode('org')} title="全屏工作台">
-                  <Maximize2 size={13} />
-                </button>
-              )}
-              <button
-                className="dock-top-icon-btn"
-                onClick={onToggleSide}
-                title={`切换贴边方向（当前：${dockSide === 'right' ? '右侧' : '左侧'}）`}
-              >
-                <Pin size={13} />
-              </button>
-            </span>
-              </div>
-            )}
-          </div>
+            {toneChoice === 'auto' ? <SunMoon size={12} /> : toneChoice === 'dark' ? <Moon size={12} /> : <Sun size={12} />}
+          </button>
           </div>
         </div>
       </div>

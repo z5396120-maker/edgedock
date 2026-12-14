@@ -960,3 +960,64 @@ html .bookmark-dock-root .dock-tab.dock-tab-card {
 .bookmark-dock-root .dock-card-ico { position: relative; display: grid; place-items: center; }
 html .bookmark-dock-root .dock-tab-card .dock-tab-flyout.dock-tools-flyout { width: max-content; padding: 6px; }
 .bookmark-dock-root .dock-card-ico .dock-card-count { top: -6px; right: -9px; }
+
+/* Rail quotas as horizontal bars: icon, then how much is left. Only the ones chosen in the
+   quota card are shown. */
+.bookmark-dock-root .dock-qh { display: flex; flex-direction: column; gap: 5px; padding: 1px 2px; }
+.bookmark-dock-root .dock-qh.is-empty { align-items: center; color: var(--text-muted); padding: 2px 0; }
+.bookmark-dock-root .dock-qh-row { --bm: var(--qm-ok); display: flex; align-items: center; gap: 6px; }
+.bookmark-dock-root .dock-qh-row.is-warn { --bm: var(--qm-warn); }
+.bookmark-dock-root .dock-qh-row.is-low { --bm: var(--qm-low); }
+.bookmark-dock-root .dock-qh-row.is-unknown { --bm: transparent; }
+.bookmark-dock-root .dock-qh-row .dock-qm-icon { flex: none; }
+.bookmark-dock-root .dock-qh-bar {
+  flex: 1;
+  position: relative;
+  height: 5px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--text-muted, #8e8e93) 28%, transparent);
+}
+.bookmark-dock-root .dock-qh-bar > span {
+  position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--bm);
+  transition: width 0.4s ease;
+}
+
+/* Show / hide toggle on each row of the quota card. */
+.bookmark-dock-root .dock-q-title { display: flex; align-items: center; gap: 5px; }
+.bookmark-dock-root .dock-q-eye {
+  align-self: center;
+  display: inline-flex; align-items: center; gap: 3px;
+  margin-top: 1px; padding: 1px 5px;
+  border: 0; border-radius: 5px;
+  background: color-mix(in srgb, var(--text-muted, #8e8e93) 14%, transparent);
+  color: var(--text-muted); cursor: pointer;
+}
+.bookmark-dock-root .dock-q-eye:hover { color: var(--text); }
+.bookmark-dock-root .dock-q-eye.is-off { opacity: 0.55; background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-muted, #8e8e93) 35%, transparent); }
+.bookmark-dock-root .dock-tone-btn { border: 0; background: transparent; padding: 0; cursor: pointer; }
+.bookmark-dock-root .dock-tone-btn:hover { color: var(--text); background: color-mix(in srgb, var(--text-muted, #8e8e93) 16%, transparent); }
+
+/* Dragging a bookmark to the far edge of the screen: it lights up and says what letting go does. */
+.bookmark-dock-root .dock-tab-slot { position: relative; }
+.bookmark-dock-root .dock-tab-slot.is-side-arm > .dock-tab { box-shadow: 0 0 0 2px var(--s-blue, #0a84ff); }
+.bookmark-dock-root .dock-side-hint {
+  position: absolute;
+  top: 50%;
+  right: calc(100% + 8px);
+  transform: translateY(-50%);
+  z-index: 7;
+  white-space: nowrap;
+  padding: 4px 9px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--s-blue, #0a84ff);
+  color: #fff;
+  pointer-events: none;
+  animation: tabContentIn 0.2s ease both;
+}
+.bookmark-dock-root.left .dock-side-hint { right: auto; left: calc(100% + 8px); }
+.bookmark-dock-root .dock-qh { --qm-ok: var(--s-green, #30d158); --qm-warn: var(--s-amber, #ff9f0a); --qm-low: var(--s-red, #ff453a); }
+.bookmark-dock-root .dock-q-metarow { display: flex; align-items: center; gap: 6px; }
+.bookmark-dock-root .dock-q-metarow .dock-q-eye { margin-top: 0; }
