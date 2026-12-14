@@ -426,60 +426,105 @@
 }
 
 .bookmark-dock-root .dock-tab-flyout .dock-quota-footer { padding: 10px 12px 12px; }
-.bookmark-dock-root .dock-qline-cols,
-.bookmark-dock-root .dock-qline-main {
+.bookmark-dock-root .dock-q-cols,
+.bookmark-dock-root .dock-q-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 82px 82px;
-  align-items: center;
-  column-gap: 10px;
+  grid-template-columns: minmax(0, 1fr) 76px 76px;
+  column-gap: 14px;
 }
-.bookmark-dock-root .dock-qline-cols {
-  margin: 6px 0 2px;
-  font-size: 10.5px;
+.bookmark-dock-root .dock-q-cols {
+  margin: 8px 0 2px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
   color: var(--text-muted);
 }
-.bookmark-dock-root .dock-qline {
-  padding: 7px 0;
-  border-top: 1px solid color-mix(in srgb, var(--text-dim) 22%, transparent);
+.bookmark-dock-root .dock-q-cols span:not(:first-child) { text-align: left; }
+.bookmark-dock-root .dock-q-row {
+  align-items: start;
+  padding: 10px 0;
+  border-top: 1px solid color-mix(in srgb, var(--text-dim) 18%, transparent);
 }
-.bookmark-dock-root .dock-qline-name {
-  font-size: 12.5px;
+.bookmark-dock-root .dock-q-name {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.bookmark-dock-root .dock-q-title {
+  font-size: 13px;
   font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.bookmark-dock-root .dock-qline-cell {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.bookmark-dock-root .dock-qline-cell.is-none { color: var(--text-dim); font-size: 12px; }
-.bookmark-dock-root .dock-qline-bar {
-  flex: 1;
-  height: 5px;
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--text-dim) 25%, transparent);
+.bookmark-dock-root .dock-q-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
 }
-.bookmark-dock-root .dock-qline-pct {
-  width: 32px;
-  text-align: right;
-  font: 600 11.5px/1 ui-monospace, monospace;
+.bookmark-dock-root .dock-q-note {
+  grid-column: 2 / 4;
+  align-self: center;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.bookmark-dock-root .dock-q-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.bookmark-dock-root .dock-q-cell.is-none {
+  color: var(--text-dim);
+  font-size: 13px;
+  padding-top: 2px;
+}
+.bookmark-dock-root .dock-q-pct {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
   color: var(--text);
 }
-.bookmark-dock-root .dock-qline-pct.is-low { color: #ef4444; }
-.bookmark-dock-root .dock-qline-sub {
-  margin-top: 3px;
+.bookmark-dock-root .dock-q-pct small {
+  margin-left: 1px;
   font-size: 10.5px;
-  line-height: 1.4;
+  font-weight: 500;
   color: var(--text-muted);
 }
-.bookmark-dock-root .dock-qline.is-old .dock-qline-main { opacity: 0.55; }
-.bookmark-dock-root .dock-qline-name small {
+.bookmark-dock-root .dock-q-cell.is-warn .dock-q-pct { color: var(--s-amber, #f59e0b); }
+.bookmark-dock-root .dock-q-cell.is-low .dock-q-pct { color: var(--s-red, #ef4444); }
+.bookmark-dock-root .dock-q-bar {
   display: block;
-  font-size: 10.5px;
-  font-weight: 400;
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text-dim) 22%, transparent);
+  overflow: hidden;
+}
+.bookmark-dock-root .dock-q-bar .dock-qfill {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  transition: width 0.4s ease;
+}
+.bookmark-dock-root .dock-q-reset {
+  font-size: 10px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.bookmark-dock-root .dock-tab-flyout .dock-quota-head > span:first-child {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
   color: var(--text-muted);
 }
+.bookmark-dock-root .dock-q-name { gap: 2px; }
+.bookmark-dock-root .dock-q-title { margin-bottom: 1px; }

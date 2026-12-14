@@ -197,6 +197,16 @@ function formatReadingTime(ms?: number): string {
   return d.toDateString() === new Date().toDateString() ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
 }
 
+/** "1时3分" / "6天14时" / "50分" — the same, short enough for one column. */
+function formatUntilShort(atMs: number, nowMs = Date.now()): string {
+  const min = Math.max(0, Math.round((atMs - nowMs) / 60000));
+  if (min < 60) return `${min}分`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return min % 60 ? `${h}时${min % 60}分` : `${h}时`;
+  const d = Math.floor(h / 24);
+  return h % 24 ? `${d}天${h % 24}时` : `${d}天`;
+}
+
 /** "1 小时 3 分" / "2 天" — time left until a limit resets. */
 function formatUntil(atMs: number, nowMs = Date.now()): string {
   const min = Math.max(0, Math.round((atMs - nowMs) / 60000));
@@ -2234,50 +2244,49 @@ export function SideDockWidget({
                       </button>
                     )}
                   </div>
-                  <div className="dock-qline-cols" aria-hidden="true">
+                  <div className="dock-q-cols" aria-hidden="true">
                     <span />
                     <span>5 小时</span>
                     <span>7 天</span>
                   </div>
-                  {quotaLines.map((line) => {
-                    const old = line.observedAtMs ? nowMs - line.observedAtMs > 30 * 60_000 : false;
-                    const resets = line.windows
-                      .filter((w) => w.resetsAtMs)
-                      .map((w) => `${w.label === '5h' ? '5 小时' : '7 天'}：${formatUntil(w.resetsAtMs!, nowMs)}后重置`);
-                    return (
-                      <div key={line.key} className={`dock-qline ${old ? 'is-old' : ''}`}>
-                        <div className="dock-qline-main">
-                          <span className="dock-qline-name">
-                            {line.name}
-                            {line.scope && <small>{line.scope}</small>}
-                          </span>
-                          {(['5h', '7d'] as const).map((label) => {
-                            const w = line.windows.find((x) => x.label === label);
-                            return w ? (
-                              <span key={label} className="dock-qline-cell">
-                                <span className="dock-qline-bar">
-                                  <span
-                                    className={quotaFillClass(w.remainingPct)}
-                                    style={{ width: `${Math.max(2, w.remainingPct)}%` }}
-                                  />
-                                </span>
-                                <span className={`dock-qline-pct ${w.remainingPct <= 15 ? 'is-low' : ''}`}>{w.remainingPct}%</span>
-                              </span>
-                            ) : (
-                              <span key={label} className="dock-qline-cell is-none">—</span>
-                            );
-                          })}
-                        </div>
-                        <div className="dock-qline-sub">
-                          {line.windows.length > 0
-                            ? [line.observedAtMs ? `${formatReadingTime(line.observedAtMs)} 读数${old ? '（较旧）' : ''}` : '', ...resets]
-                                .filter(Boolean)
-                                .join(' · ')
-                            : line.note}
-                        </div>
+                  {quotaLines.map((line) => (
+                    <div key={line.key} className="dock-q-row">
+                      <div className="dock-q-name">
+                        <span className="dock-q-title">{line.name}</span>
+                        {line.scope && <span className="dock-q-meta">{line.scope}</span>}
+                        {line.observedAtMs && (
+                          <span className="dock-q-meta">{formatReadingTime(line.observedAtMs)} 读数</span>
+                        )}
                       </div>
-                    );
-                  })}
+                      {line.windows.length === 0 ? (
+                        <span className="dock-q-note">{line.note || '暂无读数'}</span>
+                      ) : (
+                        (['5h', '7d'] as const).map((label) => {
+                          const w = line.windows.find((x) => x.label === label);
+                          if (!w) return <span key={label} className="dock-q-cell is-none">—</span>;
+                          const tone = w.remainingPct <= 15 ? 'is-low' : w.remainingPct <= 35 ? 'is-warn' : '';
+                          return (
+                            <span
+                              key={label}
+                              className={`dock-q-cell ${tone}`}
+                              title={`${label === '5h' ? '5 小时' : '7 天'}额度剩 ${w.remainingPct}%${
+                                w.resetsAtMs ? `，${formatUntil(w.resetsAtMs, nowMs)}后重置` : ''
+                              }`}
+                            >
+                              <span className="dock-q-pct">
+                                {w.remainingPct}
+                                <small>%</small>
+                              </span>
+                              <span className="dock-q-bar">
+                                <span className={quotaFillClass(w.remainingPct)} style={{ width: `${Math.max(2, w.remainingPct)}%` }} />
+                              </span>
+                              <span className="dock-q-reset">{w.resetsAtMs ? `${formatUntilShort(w.resetsAtMs, nowMs)}后重置` : ' '}</span>
+                            </span>
+                          );
+                        })
+                      )}
+                    </div>
+                  ))}
                 </div>
               </div>
             )}
