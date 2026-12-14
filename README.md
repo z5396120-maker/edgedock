@@ -37,7 +37,18 @@
 
 ## 快速开始
 
-### 1. 安装、构建并启动
+### 0. 直接下载使用（Mac，推荐）
+
+不用装 Node、Rust 或任何命令行工具：
+
+1. 到 [Releases 发布页](https://github.com/z5396120-maker/vibeplan-studio/releases/latest) 下载 `VibePlan-Studio-…-mac-apple-silicon.dmg`（Apple 芯片 M 系列，macOS 13 及以上）。
+2. 打开后把「VibePlan Studio」拖进「应用程序」。
+3. 第一次打开若提示「无法验证开发者」：到「系统设置 → 隐私与安全性」点「仍要打开」（本 App 没有付费的苹果签名）。
+4. 弹出「接入 AI 编程工具」时点「一键接入」，自动接入本机的 Claude Code / Codex / Antigravity（会先备份原设置）。之后重新打开这些工具即可。以后可从菜单栏 VibePlan 图标 →「接入 AI 编程工具…」重新接入。
+
+端口默认 3456，被占用时自动换一个空闲端口；数据保存在 `~/Library/Application Support/VibePlan Studio`。
+
+### 1. 从源码安装、构建并启动（开发者）
 
 ```bash
 git clone https://github.com/z5396120-maker/vibeplan-studio.git
