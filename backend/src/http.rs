@@ -31,8 +31,12 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Store> {
 }
 
 fn is_local_telemetry_enabled() -> bool {
-    std::env::var("VIBEPLAN_TELEMETRY_ENABLED").map(|v| v != "0").unwrap_or(true)
-        && std::env::var_os("VIBEPLAN_DATA_FILE").map(|v| v.is_empty()).unwrap_or(true)
+    match std::env::var("VIBEPLAN_TELEMETRY_ENABLED").as_deref() {
+        Ok("0") => false,
+        // A staged build keeps its own data file but still mirrors the real sessions.
+        Ok("1") => true,
+        _ => std::env::var_os("VIBEPLAN_DATA_FILE").map(|v| v.is_empty()).unwrap_or(true),
+    }
 }
 
 /// Serves until the process is killed; returns the exit code on a fatal startup error.
@@ -46,7 +50,19 @@ pub fn serve() -> i32 {
         }
     };
     let shared: Shared = Store::open().into_shared();
-    let dist_dir = project_root().join("dist");
+    let dist_dir = std::env::var_os("VIBEPLAN_DIST_DIR")
+        .filter(|d| !d.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| project_root().join("dist"));
+    // Started by the desktop app: stdin is a pipe the app holds open for as long as it runs.
+    // End of input means the app is gone (quit or crash), so the server goes too.
+    if std::env::var("VIBEPLAN_PARENT_PIPE").as_deref() == Ok("1") {
+        std::thread::spawn(|| {
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            eprintln!("[server] desktop app closed; exiting");
+            std::process::exit(0);
+        });
+    }
 
     if is_local_telemetry_enabled() {
         {
@@ -68,6 +84,11 @@ pub fn serve() -> i32 {
                 let collected = telemetry::collect_local_telemetry(&Value::Null);
                 telemetry::apply_local_telemetry(&mut lock(&telemetry_store), &collected);
             });
+        });
+        // Antigravity does not report its quota on its own: ask its CLI every five minutes.
+        std::thread::spawn(|| loop {
+            guarded("agy-usage", || telemetry::refresh_agy_usage(60_000.0));
+            std::thread::sleep(Duration::from_secs(300));
         });
         let poll_store = shared.clone();
         std::thread::spawn(move || loop {
@@ -609,6 +630,12 @@ fn route(req: &Request, shared: &Shared, dist_dir: &Path, writer: &mut TcpStream
     }
     if post && path == "/api/telemetry/refresh" {
         return ok(telemetry::sync_local_telemetry_into_store(&mut lock(shared), &Value::Null));
+    }
+    // Opening the quota panel asks Antigravity again (at most once a minute); the answer
+    // arrives with the next telemetry pass.
+    if post && path == "/api/quota/refresh" {
+        std::thread::spawn(|| guarded("agy-usage", || telemetry::refresh_agy_usage(60_000.0)));
+        return ok(json!({ "ok": true }));
     }
 
     if get && path == "/api/routing" {

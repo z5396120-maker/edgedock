@@ -20,6 +20,8 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 
 export const api = {
   getState: () => request<WorkspaceState>('/api/state'),
+  /** Ask vendors that do not report on their own (Antigravity) for a fresh reading. */
+  refreshQuota: () => request('/api/quota/refresh', { method: 'POST', body: '{}' }),
   createDepartment: (payload: {
     name: string;
     kind: 'execution' | 'review' | 'custom';

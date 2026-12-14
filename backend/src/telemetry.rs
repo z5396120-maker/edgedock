@@ -750,7 +750,7 @@ fn parse_codex_telemetry(codex_dir: Option<&Path>, now_ms: f64) -> CodexTelemetr
                 } else {
                     format_reset_countdown(&limits.primary_resets_at, now_ms)
                 };
-                quota_row(
+                let mut row = quota_row(
                     &m.model,
                     "OpenAI Codex (实返)",
                     "provider",
@@ -761,7 +761,10 @@ fn parse_codex_telemetry(codex_dir: Option<&Path>, now_ms: f64) -> CodexTelemetr
                     m.usage_last_hour_calls,
                     &m.hourly_buckets,
                     "codex-live",
-                )
+                );
+                // Codex writes its limits after every reply: that moment is the reading's age.
+                row.set("observedAtMs", num(latest_rate_ts));
+                row
             }
             _ => quota_row(
                 &m.model,
@@ -993,6 +996,168 @@ fn parse_antigravity_telemetry(brain_dir: &Path, now_ms: f64) -> AntigravityTele
 }
 
 // ---------------------------------------------------------------------------------------------
+// Antigravity: the CLI's own `agy usage --json`, run every five minutes and on demand
+// ---------------------------------------------------------------------------------------------
+
+/// One window of the Antigravity account, as the CLI reported it.
+#[derive(Clone, Debug, PartialEq)]
+struct AgyWindow {
+    id: String,
+    remaining_pct: f64,
+    resets_at_ms: f64,
+}
+
+#[derive(Clone, Debug, Default)]
+struct AgyUsage {
+    /// When the CLI answered.
+    at_ms: f64,
+    windows: Vec<AgyWindow>,
+}
+
+fn agy_usage_cell() -> &'static Mutex<(Option<AgyUsage>, f64)> {
+    static CELL: OnceLock<Mutex<(Option<AgyUsage>, f64)>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new((None, 0.0)))
+}
+
+fn agy_bin() -> Option<PathBuf> {
+    let local = util::home_dir().join(".local").join("bin").join("agy");
+    if local.is_file() {
+        return Some(local);
+    }
+    std::env::var_os("PATH")?
+        .to_str()?
+        .split(':')
+        .map(|dir| Path::new(dir).join("agy"))
+        .find(|p| p.is_file())
+}
+
+/// Reads `agy usage --json`. Disabled windows, unknown ids and windows already past their
+/// reset are left out; nothing is inferred.
+fn parse_agy_usage(v: &Value, now_ms: f64) -> Option<AgyUsage> {
+    if v.at("status").as_str() != Some("SUCCESS") || v.at("command").at("name").as_str() != Some("usage") {
+        return None;
+    }
+    let mut windows = Vec::new();
+    for group in v.at("command").at("data").arr("groups") {
+        if group.at("disabled").as_bool() == Some(true) {
+            continue;
+        }
+        for b in group.arr("buckets") {
+            if b.at("disabled").as_bool() == Some(true) {
+                continue;
+            }
+            let id = b.s("id");
+            if !matches!(id, "gemini-5h" | "gemini-weekly" | "3p-5h" | "3p-weekly") {
+                continue;
+            }
+            let Some(fraction) = b.at("remaining_fraction").as_f64().filter(|f| (0.0..=1.0).contains(f)) else {
+                continue;
+            };
+            let Some(resets_at_ms) = b.opt_s("reset_time").and_then(util::parse_iso_ms).map(|ms| ms as f64) else {
+                continue;
+            };
+            if resets_at_ms <= now_ms {
+                continue;
+            }
+            windows.push(AgyWindow { id: id.to_string(), remaining_pct: js_round(fraction * 100.0), resets_at_ms });
+        }
+    }
+    (!windows.is_empty()).then(|| AgyUsage { at_ms: now_ms, windows })
+}
+
+/// Runs the CLI once, unless it ran less than `min_gap_ms` ago. Blocks up to 30 s; call it
+/// off the request thread.
+pub fn refresh_agy_usage(min_gap_ms: f64) {
+    let now = util::now_ms() as f64;
+    {
+        let mut cell = agy_usage_cell().lock().unwrap_or_else(|p| p.into_inner());
+        if now - cell.1 < min_gap_ms {
+            return;
+        }
+        cell.1 = now;
+    }
+    let Some(bin) = agy_bin() else { return };
+    let Ok(mut child) = std::process::Command::new(bin)
+        .args(["usage", "--json"])
+        .current_dir("/")
+        .env("CI", "1")
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+    else {
+        return;
+    };
+    let mut stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut out = String::new();
+        if let Some(pipe) = stdout.as_mut() {
+            let _ = pipe.take(4 * 1024 * 1024).read_to_string(&mut out);
+        }
+        out
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let finished = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(100))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    let out = reader.join().unwrap_or_default();
+    if !finished {
+        return;
+    }
+    let parsed = serde_json::from_str::<Value>(out.trim())
+        .ok()
+        .and_then(|v| parse_agy_usage(&v, util::now_ms() as f64));
+    if let Some(usage) = parsed {
+        agy_usage_cell().lock().unwrap_or_else(|p| p.into_inner()).0 = Some(usage);
+    }
+}
+
+/// The CLI's latest answer as quota rows: one for Gemini models, one for the Claude/GPT
+/// models Antigravity also offers. Windows that have reset since are dropped.
+fn agy_usage_rows(usage: &AgyUsage, now_ms: f64) -> Vec<Value> {
+    let live = |id: &str| usage.windows.iter().find(|w| w.id == id && w.resets_at_ms > now_ms);
+    let mut rows = Vec::new();
+    for (prefix, model) in [("gemini", "Gemini 模型"), ("3p", "Claude / GPT 模型")] {
+        let five = live(&format!("{prefix}-5h"));
+        let week = live(&format!("{prefix}-weekly"));
+        let Some(main) = five.or(week) else { continue };
+        let mut parts = Vec::new();
+        if let Some(w) = five {
+            parts.push(format!("5h 余 {}%", fmt_num(w.remaining_pct)));
+        }
+        if let Some(w) = week {
+            parts.push(format!("7d 余 {}%", fmt_num(w.remaining_pct)));
+        }
+        let mut row = quota_row(
+            model,
+            "Google Antigravity (官方 usage)",
+            "provider",
+            num(main.remaining_pct),
+            parts.join(" · "),
+            format!("{}后重置", format_duration_ms(main.resets_at_ms - now_ms)),
+            0.0,
+            0.0,
+            &[0.0; 6],
+            "antigravity-live",
+        );
+        row.set("observedAtMs", num(usage.at_ms));
+        rows.push(row);
+    }
+    rows
+}
+
+// ---------------------------------------------------------------------------------------------
 // Claude
 // ---------------------------------------------------------------------------------------------
 
@@ -1109,6 +1274,7 @@ pub fn claude_rate_limits_path() -> PathBuf {
 }
 
 struct ClaudeRateLimits {
+    captured_at_ms: f64,
     five_hour_rem: f64,
     five_hour_resets_at: f64,
     seven_day_rem: Option<f64>,
@@ -1128,6 +1294,7 @@ fn read_claude_rate_limits(path: &Path, now_ms: f64) -> Option<ClaudeRateLimits>
     let limits: Value = serde_json::from_str(&raw).ok()?;
     let (five_hour_rem, five_hour_resets_at) = live_window(limits.at("five_hour"), now_ms)?;
     Some(ClaudeRateLimits {
+        captured_at_ms: limits.opt_n("capturedAtMs").unwrap_or(0.0),
         five_hour_rem,
         five_hour_resets_at,
         seven_day_rem: live_window(limits.at("seven_day"), now_ms).map(|(rem, _)| rem),
@@ -1293,6 +1460,9 @@ fn parse_claude_telemetry(claude_dir: Option<&Path>, limits_file: Option<&Path>,
         row.set("provider", Value::from("Anthropic (实返)"));
         row.set("quotaKind", Value::from("provider"));
         row.set("remainingPct", num(limits.five_hour_rem));
+        if limits.captured_at_ms > 0.0 {
+            row.set("observedAtMs", num(limits.captured_at_ms));
+        }
         row.set(
             "remainingLabel",
             Value::from(match limits.seven_day_rem {
@@ -1341,10 +1511,17 @@ pub fn collect_local_telemetry(options: &Value) -> Value {
     };
 
     let codex = parse_codex_telemetry(codex_dir.as_deref(), now_ms);
-    let antigravity = match &brain_dir {
+    let mut antigravity = match &brain_dir {
         Some(dir) => parse_antigravity_telemetry(dir, now_ms),
         None => AntigravityTelemetry { quotas: Vec::new(), primary_model: None },
     };
+    // The official usage command beats figures pieced together from conversation logs.
+    if !custom_paths_passed && !options.t("brainDir") {
+        let usage = agy_usage_cell().lock().unwrap_or_else(|p| p.into_inner()).0.clone();
+        if let Some(rows) = usage.map(|u| agy_usage_rows(&u, now_ms)).filter(|r| !r.is_empty()) {
+            antigravity.quotas = rows;
+        }
+    }
     // Official Claude percentages come from the status line capture (`vibeplan statusline`).
     // Only read from the real home unless a test names the file explicitly.
     let limits_file = dir_option(options, "claudeRateLimitsFile", || {
@@ -1577,6 +1754,29 @@ pub fn sync_local_telemetry_into_store(store: &mut Store, options: &Value) -> Va
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn agy_usage_reads_only_live_reported_windows() {
+        let now = 1_797_200_000_000.0;
+        let iso = |ms: f64| util::iso_from_ms(ms as i64);
+        let v = json!({"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+            {"buckets":[
+                {"id":"gemini-weekly","remaining_fraction":0.99,"reset_time":iso(now + 86_400_000.0)},
+                {"id":"gemini-5h","remaining_fraction":0.97,"reset_time":iso(now + 3_600_000.0)}]},
+            {"buckets":[
+                {"id":"3p-weekly","remaining_fraction":0,"reset_time":iso(now - 1000.0)},
+                {"id":"3p-5h","remaining_fraction":1,"reset_time":null,"disabled":true},
+                {"id":"mystery","remaining_fraction":0.5,"reset_time":iso(now + 1000.0)}]}]}}});
+        let usage = parse_agy_usage(&v, now).unwrap();
+        let ids: Vec<&str> = usage.windows.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(ids, ["gemini-weekly", "gemini-5h"], "reset, disabled and unknown windows are left out");
+        let rows = agy_usage_rows(&usage, now);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].s("remainingLabel"), "5h 余 97% · 7d 余 99%");
+        assert_eq!(rows[0].at("observedAtMs"), &num(now));
+        assert!(agy_usage_rows(&usage, now + 2.0 * 86_400_000.0).is_empty(), "nothing once every window has reset");
+        assert!(parse_agy_usage(&json!({"status":"ERROR"}), now).is_none());
+    }
+
     use super::*;
     use crate::util::iso_from_ms;
     use std::time::Duration;

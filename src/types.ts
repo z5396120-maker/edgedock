@@ -21,6 +21,8 @@ export interface Agent {
   sessionKey?: string;
   sessionId?: string;
   cwd?: string;
+  /** When the agent's own session last wrote anything (synced sessions only). */
+  lastActivityAt?: string;
   createdAt: string;
 }
 
@@ -53,6 +55,8 @@ export interface ModelQuota {
   usageLastHourCalls: number;
   hourlyBuckets: number[];
   source?: string;
+  /** When the vendor's own figure was read (ms); absent for usage-only rows. */
+  observedAtMs?: number;
   /** Set on the single Claude row: every Claude model folded into it, largest 5h usage first. */
   mergedModels?: { model: string; tokens5h: number }[];
 }

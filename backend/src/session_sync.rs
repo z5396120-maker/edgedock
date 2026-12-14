@@ -691,6 +691,39 @@ fn map_step_status(raw: &str) -> &'static str {
     }
 }
 
+/// `update_plan` without a new list: `{advance:true}` finishes the step in progress and starts
+/// the next one; `{done:[n], start:m}` names steps by their 1-based place.
+fn apply_plan_moves(steps: &mut [Step], input: &Value) {
+    if steps.is_empty() {
+        return;
+    }
+    if input.at("advance").as_bool() == Some(true) {
+        let current = steps.iter().position(|s| s.status == "running");
+        if let Some(i) = current {
+            steps[i].status = "done";
+        }
+        let from = current.map(|i| i + 1).unwrap_or(0);
+        if let Some(next) = steps.iter().skip(from).position(|s| s.status == "pending") {
+            steps[from + next].status = "running";
+        }
+    }
+    for n in input.arr("done") {
+        if let Some(i) = n.as_u64().and_then(|n| (n as usize).checked_sub(1)) {
+            if let Some(step) = steps.get_mut(i) {
+                step.status = "done";
+            }
+        }
+    }
+    if let Some(i) = input.at("start").as_u64().and_then(|n| (n as usize).checked_sub(1)) {
+        if i < steps.len() {
+            for step in steps.iter_mut().filter(|s| s.status == "running") {
+                step.status = "pending";
+            }
+            steps[i].status = "running";
+        }
+    }
+}
+
 fn map_step_status_value(v: &Value) -> &'static str {
     if truthy(v) {
         map_step_status(&js_str(v))
@@ -909,6 +942,12 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
                 "mcp__ccd_turn__update_plan" if !input.arr("items").is_empty() => {
                     steps = steps_from_items(input.arr("items"), "content", "title");
                 }
+                "mcp__ccd_turn__update_plan" => apply_plan_moves(&mut steps, input),
+                "mcp__ccd_turn__wrap_up" => {
+                    for step in steps.iter_mut() {
+                        step.status = "done";
+                    }
+                }
                 "TodoWrite" if !input.arr("todos").is_empty() => {
                     steps = steps_from_items(input.arr("todos"), "content", "title");
                 }
@@ -1023,6 +1062,9 @@ struct RealSub {
 
 /// A sub-agent log older than this is treated as finished even when nothing says so.
 const SUBAGENT_STALE_MS: f64 = 10.0 * 60_000.0;
+
+/// A session counts as running while it has written output within this window.
+const RECENT_OUTPUT_MS: f64 = 2.0 * 60_000.0;
 
 fn re_last_model() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -1276,9 +1318,10 @@ fn list_claude(options: &Value, clock: &Clock, resolve_jsonl: bool) -> Vec<Sessi
         if !alive && clock.ms - meta.updated_at_ms > 24.0 * 3_600_000.0 {
             continue;
         }
+        // Claude writes its own busy/idle; a dead process is never busy whatever it last wrote.
         let status = match &meta.status {
-            Some(s) => s.clone(),
-            None => if alive { "running" } else { "idle" }.to_string(),
+            Some(s) if alive => s.clone(),
+            _ => "idle".to_string(),
         };
         let rec = Rec { meta, status, alive };
         match by_id.iter_mut().find(|r| r.meta.session_id == rec.meta.session_id) {
@@ -1515,7 +1558,7 @@ fn agy_parsed(jsonl_path: &str, meta: Option<fs::Metadata>) -> Option<Arc<AgyPar
 
 fn agy_status(parsed: &AgyParsed, mtime_ms: f64, clock: &Clock) -> (&'static str, bool) {
     let age_ms = clock.ms - mtime_ms;
-    let busy = age_ms < 90_000.0
+    let busy = age_ms < RECENT_OUTPUT_MS
         && (parsed.last_had_tool_calls || parsed.last_step_is_user_input || parsed.has_running_step);
     (if busy { "busy" } else { "idle" }, age_ms < 45.0 * 60_000.0)
 }
@@ -1686,6 +1729,9 @@ struct CodexParsed {
     steps: Vec<Step>,
     last_user_prompt: String,
     last_is_task_complete: bool,
+    /// From Codex's own turn events: `Some(true)` after `task_started`, `Some(false)` after
+    /// `task_complete` / `turn_aborted`, `None` when the log has neither.
+    in_turn: Option<bool>,
     messages: Vec<Msg>,
     /// The model named by the most recent turn, when the log has one.
     model: Option<String>,
@@ -1727,6 +1773,7 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
     let mut steps: Vec<Step> = Vec::new();
     let mut last_user_prompt = String::new();
     let mut last_is_task_complete = false;
+    let mut in_turn: Option<bool> = None;
     let mut messages: Vec<Msg> = Vec::new();
     let mut model: Option<String> = None;
 
@@ -1749,6 +1796,13 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
             }
         }
         last_is_task_complete = entry_type == Some("event_msg") && p_type == Some("task_complete");
+        if entry_type == Some("event_msg") {
+            match p_type {
+                Some("task_started" | "turn_started") => in_turn = Some(true),
+                Some("task_complete" | "turn_complete" | "turn_aborted") => in_turn = Some(false),
+                _ => {}
+            }
+        }
 
         if entry_type != Some("response_item") {
             continue;
@@ -1791,7 +1845,7 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
                     timestamp: ts,
                 });
                 last_user_prompt = text;
-            } else if role == Some("assistant") {
+            } else if role == Some("assistant") && p.at("phase").as_str() != Some("commentary") {
                 messages.push(Msg {
                     external_id: format!("codex-a:{}", step_index_or(&entry, "ordinal", messages.len())),
                     role: "master",
@@ -1805,7 +1859,7 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
 
     steps.truncate(12);
     let messages = tail_slice(&messages, 12).to_vec();
-    Some(CodexParsed { cwd, session_id, steps, last_user_prompt, last_is_task_complete, messages, model, parent_id, nickname })
+    Some(CodexParsed { cwd, session_id, steps, last_user_prompt, last_is_task_complete, in_turn, messages, model, parent_id, nickname })
 }
 
 fn codex_parsed(jsonl_path: &str, meta: Option<fs::Metadata>) -> Option<Arc<CodexParsed>> {
@@ -1832,7 +1886,12 @@ fn codex_session(
         return None;
     }
     let age_ms = clock.ms - mtime_ms;
-    let busy = age_ms < 60_000.0 && !parsed.last_is_task_complete;
+    // Codex says itself when a turn starts and ends; a long tool run in between still counts
+    // (up to half an hour, so a crashed turn does not stay "running" forever).
+    let busy = match parsed.in_turn {
+        Some(in_turn) => in_turn && age_ms < 30.0 * 60_000.0,
+        None => age_ms < RECENT_OUTPUT_MS && !parsed.last_is_task_complete,
+    };
     let cwd_base = parsed.cwd.as_deref().filter(|c| !c.is_empty()).map(|c| node_basename(c, None));
     let name = match &cwd_base {
         Some(base) => base.clone(),
@@ -2155,12 +2214,7 @@ fn sync_steps_onto_track(
     let tasks = state.arr_mut("tasks");
     tasks.retain(|t| t.get("trackId") != track_id.as_ref());
     for (idx, st) in steps.iter().enumerate() {
-        let progress = match st.status {
-            "done" => 100,
-            "running" => 55,
-            "blocked" => 50,
-            _ => 0,
-        };
+        let progress = if st.status == "done" { 100 } else { 0 };
         let mut task = Map::new();
         task.insert("id".into(), format!("task-auto-{}-{}", id_tail, idx + 1).into());
         if let Some(track_id) = &track_id {
@@ -2368,7 +2422,7 @@ fn auto_upsert_passive_track(state: &mut Value, session: &Session, clock: &Clock
         "description".into(),
         format!("自动发现的 {} 实时会话（无需手动调用 MCP）", session.provider).into(),
     );
-    track.insert("status".into(), if is_busy { "running" } else { "done" }.into());
+    track.insert("status".into(), "running".into());
     if let Some(master_id) = &master_id {
         track.insert("ownerAgentId".into(), master_id.clone());
     }
@@ -2384,18 +2438,8 @@ fn auto_upsert_passive_track(state: &mut Value, session: &Session, clock: &Clock
     state.arr_mut("tracks").push(Value::Object(track));
     let track_idx = state.arr("tracks").len() - 1;
 
-    let fallback_steps;
-    let initial_steps: &[Step] = if session.steps.is_empty() {
-        let raw = session.name.as_deref().filter(|n| !n.is_empty()).unwrap_or(&track_title);
-        fallback_steps = vec![Step {
-            title: clean_short_title(raw, "当前会话执行中", 36),
-            status: if is_busy { "running" } else { "done" },
-        }];
-        &fallback_steps
-    } else {
-        &session.steps
-    };
-    sync_steps_onto_track(state, track_idx, master_id, initial_steps, is_busy, clock);
+    // A session that never listed a plan gets none: the board says so instead of inventing one.
+    sync_steps_onto_track(state, track_idx, master_id, &session.steps, is_busy, clock);
 
     Some(track_idx)
 }
@@ -2596,6 +2640,12 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
                         changed = true;
                     }
                 }
+                if !session.updated_at.is_empty()
+                    && owner.at("lastActivityAt").as_str() != Some(session.updated_at.as_str())
+                {
+                    owner.set("lastActivityAt", session.updated_at.as_str());
+                    changed = true;
+                }
                 if owner_auto {
                     let next_status = if is_busy { "working" } else { "idle" };
                     if owner.at("status").as_str() != Some(next_status) {
@@ -2633,7 +2683,7 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
                         changed = true;
                     }
                 } else {
-                    let desired = if is_busy { "running" } else { "done" };
+                    let desired = "running";
                     let track = &mut state.arr_mut("tracks")[ti];
                     if track.at("status").as_str() != Some(desired) {
                         track.set("status", desired);
@@ -2720,14 +2770,6 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
         for agent in state.arr_mut("agents") {
             if is_inactive(agent) && agent.at("status").as_str() == Some("working") {
                 agent.set("status", "idle");
-                changed = true;
-            }
-        }
-    }
-    if state.at("tracks").is_array() {
-        for track in state.arr_mut("tracks") {
-            if is_inactive(track) && track.at("status").as_str() == Some("running") {
-                track.set("status", "done");
                 changed = true;
             }
         }
@@ -3795,7 +3837,9 @@ mod tests {
         assert_eq!(state.arr("milestones")[0].to_string(), r#"{"id":"ms-auto","code":"M1","title":"自动同步主线","order":1,"status":"active"}"#);
         assert_eq!(state.arr("epics")[0].to_string(), r#"{"id":"epic-auto","milestoneId":"ms-auto","code":"E1","title":"多端并发会话","order":1}"#);
 
-        let claude_master = &state.arr("agents")[1];
+        let mut claude_master = state.arr("agents")[1].clone();
+        assert!(claude_master.t("lastActivityAt"), "the master carries when its session last wrote");
+        claude_master.as_object_mut().unwrap().remove("lastActivityAt");
         assert_eq!(
             claude_master.to_string(),
             r##"{"id":"agent-auto-claude-claudereal","name":"Claude · HospoLoop 语音下单","role":"master","title":"Claude 自动同步主控","tier":"architect","model":"claude-fable-5-2","status":"working","lifecycle":"active","sessionId":"claude-real-1","sessionKey":"auto:claude-real-1","cwd":"/Users/dev/hospoloop","avatarColor":"#a855f7","autoSynced":true}"##
@@ -3817,7 +3861,8 @@ mod tests {
         );
         assert_eq!(first_task.s("id"), "task-auto-yconvmai-1");
         assert_eq!(first_task.at("progress"), &json!(100));
-        assert_eq!(state.arr("tasks")[1].at("progress"), &json!(55));
+        // A step in progress has no invented percentage.
+        assert_eq!(state.arr("tasks")[1].at("progress"), &json!(0));
         assert!(state.arr("tasks")[1].get("startedAt").is_some());
 
         // Messages from every provider, scoped ids.
@@ -3863,7 +3908,8 @@ mod tests {
         assert_eq!(codex_tasks, ["done", "done"]);
         assert_eq!(state.arr("tasks").len(), 6);
 
-        // The Antigravity conversation ages out of the window → its agent/track wind down.
+        // The Antigravity conversation ages out of the window → its agent goes idle, but its
+        // plan is not declared finished: one step was still open when it stopped writing.
         let res = sync_harness_session_into_store(
             &mut store,
             &{
@@ -3873,8 +3919,43 @@ mod tests {
             },
         );
         assert_eq!(res.at("count"), &json!(1), "only the live Claude process is still listed");
-        assert_eq!(store.state.arr("tracks")[0].s("status"), "done");
+        assert_eq!(store.state.arr("tracks")[0].s("status"), "running");
         assert_eq!(store.state.arr("agents")[0].s("status"), "idle");
+    }
+
+    #[test]
+    fn plan_moves_follow_the_session() {
+        let step = |status: &'static str| Step { title: "x".into(), status };
+        let statuses = |steps: &[Step]| steps.iter().map(|s| s.status).collect::<Vec<_>>();
+
+        let mut steps = vec![step("running"), step("pending"), step("pending")];
+        apply_plan_moves(&mut steps, &json!({"advance": true}));
+        assert_eq!(statuses(&steps), ["done", "running", "pending"]);
+        apply_plan_moves(&mut steps, &json!({"done": [2], "start": 3}));
+        assert_eq!(statuses(&steps), ["done", "done", "running"]);
+        apply_plan_moves(&mut steps, &json!({"advance": true}));
+        assert_eq!(statuses(&steps), ["done", "done", "done"]);
+
+        let mut fresh = vec![step("pending"), step("pending")];
+        apply_plan_moves(&mut fresh, &json!({"advance": true}));
+        assert_eq!(statuses(&fresh), ["running", "pending"]);
+        apply_plan_moves(&mut fresh, &json!({"start": 9}));
+        assert_eq!(statuses(&fresh), ["running", "pending"], "an out-of-range step changes nothing");
+    }
+
+    #[test]
+    fn codex_shows_final_answers_only() {
+        let tmp = TempDir::new("codex-phase");
+        let line = |v: Value| v.to_string() + "\n";
+        let mut body = line(json!({"type":"session_meta","payload":{"id":"phase-1","cwd":"/tmp/p"}}));
+        body += &line(json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"修一下登录"}]}}));
+        body += &line(json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"我先看看代码"}]}}));
+        body += &line(json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"登录已修好"}]}}));
+        tmp.write_aged("rollout-phase.jsonl", body, 5);
+        let path = tmp.path("rollout-phase.jsonl");
+        let parsed = parse_codex_file(Path::new(&path), &path).unwrap();
+        let texts: Vec<&str> = parsed.messages.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(texts, ["修一下登录", "登录已修好"]);
     }
 
     #[test]

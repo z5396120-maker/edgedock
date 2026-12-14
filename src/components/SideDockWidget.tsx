@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { api } from '../api';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -9,6 +10,8 @@ import {
   ChevronUp,
   Cpu,
   Settings2,
+  List,
+  ExternalLink,
   GitBranch,
   Info,
   Maximize2,
@@ -136,6 +139,67 @@ function formatElapsedShort(iso?: string, nowMs = Date.now()): string {
   return formatShortSec(Math.max(0, (nowMs - start) / 1000));
 }
 
+/** What the user changed about the side rail: pinned sessions in their order, and the ones
+ * taken off it. Only the rail changes; the sessions themselves are never touched. */
+interface RailPrefs {
+  pinned: string[];
+  hidden: string[];
+}
+const RAIL_KEY = 'vibeplan-rail';
+const RAIL_AUTO_MAX = 8;
+const RAIL_RECENT_MS = 24 * 60 * 60_000;
+
+function loadRailPrefs(): RailPrefs {
+  try {
+    const v = JSON.parse(window.localStorage.getItem(RAIL_KEY) || '{}');
+    return {
+      pinned: Array.isArray(v.pinned) ? v.pinned.filter((x: unknown) => typeof x === 'string') : [],
+      hidden: Array.isArray(v.hidden) ? v.hidden.filter((x: unknown) => typeof x === 'string') : [],
+    };
+  } catch {
+    return { pinned: [], hidden: [] };
+  }
+}
+
+/** How to get back to a session in the app it came from. Codex has a link for it; Claude Code
+ * resumes from its folder with a command; Antigravity offers neither. */
+function nativeOpener(m: Agent): { label: string; run: () => void } | null {
+  const sid = m.sessionId || '';
+  if (sid.startsWith('codex-')) {
+    const id = sid.slice('codex-'.length);
+    return { label: '在 Codex 打开', run: () => { window.location.href = `codex://threads/${id}`; } };
+  }
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-/.test(sid) && m.id.startsWith('agent-auto-claude-')) {
+    const cmd = `${m.cwd ? `cd '${m.cwd.replace(/'/g, `'\\''`)}' && ` : ''}claude --resume ${sid}`;
+    return {
+      label: '复制恢复命令',
+      run: () => { void navigator.clipboard?.writeText(cmd).catch(() => undefined); },
+    };
+  }
+  return null;
+}
+
+/** "刚刚" / "25 分钟前" / "3 小时前" / "2 天前" — how long ago a session last wrote anything. */
+function formatAgo(iso?: string, nowMs = Date.now()): string {
+  if (!iso) return '';
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return '';
+  const min = Math.max(0, Math.floor((nowMs - at) / 60000));
+  if (min < 1) return '刚刚';
+  if (min < 60) return `${min} 分钟前`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return `${h} 小时前`;
+  return `${Math.floor(h / 24)} 天前`;
+}
+
+/** "13:47" for a reading taken today, "12/13 13:47" otherwise. */
+function formatReadingTime(ms?: number): string {
+  if (!ms || !Number.isFinite(ms)) return '';
+  const d = new Date(ms);
+  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  return d.toDateString() === new Date().toDateString() ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+}
+
 function ringColor(status: Track['status']): string {
   if (status === 'needs_input') return 'var(--amber-accent)';
   if (status === 'review_ready' || status === 'done') return 'var(--emerald-accent)';
@@ -228,6 +292,21 @@ export function SideDockWidget({
   const toneLabel =
     toneChoice === 'auto' ? '外观：跟随系统' : toneChoice === 'dark' ? '外观：深色' : '外观：白色';
   const [showSteps, setShowSteps] = useState(true);
+  const [showOlderRounds, setShowOlderRounds] = useState(false);
+  const [railPrefs, setRailPrefs] = useState<RailPrefs>(loadRailPrefs);
+  const [railMenu, setRailMenu] = useState<string | null>(null);
+  const [copiedHint, setCopiedHint] = useState(false);
+  const railOrderRef = useRef<string[]>([]);
+  const updateRail = (fn: (p: RailPrefs) => RailPrefs) =>
+    setRailPrefs((prev) => {
+      const next = fn(prev);
+      try {
+        window.localStorage.setItem(RAIL_KEY, JSON.stringify(next));
+      } catch {
+        /* private mode: the change lasts until the page reloads */
+      }
+      return next;
+    });
   const [showSubs, setShowSubs] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const chatEndRef = useRef<HTMLDivElement | null>(null);
@@ -384,14 +463,54 @@ export function SideDockWidget({
     (sub) => sub.lifecycle !== 'closed' && sub.status === 'working'
   ).length;
 
-  // Sort parallel Master threads cleanly: Needs You (alert) > Working > Idle
-  const orderedMasters = [...effectiveMasters].sort((a, b) => {
-    const sa = getMasterScope(a);
-    const sb = getMasterScope(b);
-    if (sa.mHasAlert !== sb.mHasAlert) return sa.mHasAlert ? -1 : 1;
-    if (sa.mIsWorking !== sb.mIsWorking) return sa.mIsWorking ? -1 : 1;
-    return 0;
-  });
+  // The side rail: pinned sessions first, in the order the user gave them; then up to eight
+  // others that were active in the last 24 hours (or need you now), most recent first.
+  // Everything else waits in the "会话" list.
+  const lastActive = (m: Agent) => Date.parse(m.lastActivityAt || m.createdAt) || 0;
+  const pinnedMasters = railPrefs.pinned
+    .map((id) => effectiveMasters.find((m) => m.id === id))
+    .filter((m): m is Agent => Boolean(m));
+  const autoMasters = effectiveMasters
+    .filter((m) => !railPrefs.pinned.includes(m.id) && !railPrefs.hidden.includes(m.id))
+    .filter((m) => {
+      const sc = getMasterScope(m);
+      return sc.mHasAlert || m.status === 'working' || nowMs - lastActive(m) < RAIL_RECENT_MS;
+    })
+    .sort((a, b) => lastActive(b) - lastActive(a))
+    .slice(0, RAIL_AUTO_MAX);
+  let railIds = [...pinnedMasters, ...autoMasters].map((m) => m.id);
+  // While the pointer is on the rail or a chat is open, nothing jumps: keep the order the
+  // user is looking at and only drop or append what came and went.
+  if (hoveredTab !== null || dockState === 'expanded') {
+    const kept = railOrderRef.current.filter((id) => railIds.includes(id));
+    railIds = [...kept, ...railIds.filter((id) => !kept.includes(id))];
+  }
+  railOrderRef.current = railIds;
+  const orderedMasters = railIds
+    .map((id) => effectiveMasters.find((m) => m.id === id))
+    .filter((m): m is Agent => Boolean(m));
+  const offRailMasters = effectiveMasters
+    .filter((m) => !railIds.includes(m.id))
+    .sort((a, b) => lastActive(b) - lastActive(a));
+  const togglePin = (id: string) =>
+    updateRail((p) =>
+      p.pinned.includes(id)
+        ? { ...p, pinned: p.pinned.filter((x) => x !== id) }
+        : { pinned: [...p.pinned, id], hidden: p.hidden.filter((x) => x !== id) }
+    );
+  const movePinned = (id: string, delta: number) =>
+    updateRail((p) => {
+      const at = p.pinned.indexOf(id);
+      const to = at + delta;
+      if (at < 0 || to < 0 || to >= p.pinned.length) return p;
+      const pinned = [...p.pinned];
+      [pinned[at], pinned[to]] = [pinned[to], pinned[at]];
+      return { ...p, pinned };
+    });
+  const hideFromRail = (id: string) =>
+    updateRail((p) => ({ pinned: p.pinned.filter((x) => x !== id), hidden: [...p.hidden.filter((x) => x !== id), id] }));
+  const restoreToRail = (id: string) =>
+    updateRail((p) => ({ pinned: [...p.pinned.filter((x) => x !== id), id], hidden: p.hidden.filter((x) => x !== id) }));
 
   // Resolve the EXACT bound live session & scoped messages for the currently selected Main Thread
   const currentPrimaryTrack =
@@ -418,6 +537,22 @@ export function SideDockWidget({
     if (master?.sessionId && m.sessionId === master.sessionId) return true;
     return false;
   });
+
+  // One round = what you said plus the answers that followed it. The latest round stays open;
+  // earlier ones fold away until asked for.
+  const lastRoundStart = (() => {
+    for (let i = scopedMasterMessages.length - 1; i >= 0; i -= 1) {
+      if (scopedMasterMessages[i].role === 'user') return i;
+    }
+    return 0;
+  })();
+  const olderRounds = scopedMasterMessages.slice(0, lastRoundStart).filter((m) => m.role === 'user').length;
+  const visibleMessages = showOlderRounds ? scopedMasterMessages : scopedMasterMessages.slice(lastRoundStart);
+  useEffect(() => setShowOlderRounds(false), [master?.id, currentPrimaryTrack?.id]);
+  // Opening the quota card asks Antigravity for a fresh figure (the server limits it to once a minute).
+  useEffect(() => {
+    if (hoveredTab === 'quota') void api.refreshQuota().catch(() => undefined);
+  }, [hoveredTab]);
 
   const showPopover = dockState === 'expanded' && effectiveBookmark !== null;
 
@@ -544,9 +679,10 @@ export function SideDockWidget({
 
   const renderTaskLeaf = (rawTask: Task, stepIdx?: number) => {
     const inMember = stepIdx === undefined;
+    // The plan says this step is under way, but its session has written nothing lately.
     const paused = !inMember && Boolean(selectedMaster?.sessionId) &&
       selectedMaster?.status !== 'working' && rawTask.status === 'running';
-    const task: Task = paused ? { ...rawTask, status: 'todo' } : rawTask;
+    const task: Task = rawTask;
     const assignee = agentsById.get(task.assignedAgentId);
     const showOwner = !inMember && assignee?.role === 'sub';
     const summary = (task.outputSummary || task.detail || '').trim();
@@ -564,25 +700,25 @@ export function SideDockWidget({
         ? `${task.liveUnits.done}/${task.liveUnits.total}${
             task.liveEtaSeconds ? ` · 余${formatShortSec(task.liveEtaSeconds)}` : ''
           }`
-        : `${task.progress}%${elapsed ? ` · ${elapsed}` : ''}${
+        : task.progress > 0
+        ? `${task.progress}%${elapsed ? ` · ${elapsed}` : ''}${
             task.liveEtaSeconds ? ` · 余${formatShortSec(task.liveEtaSeconds)}` : ''
-          }`;
+          }`
+        : '进行中';
     const statusLabel =
       task.status === 'done'
         ? '已完成'
         : task.status === 'running'
-        ? runningPill
+        ? paused ? '停在这一步' : runningPill
         : task.status === 'blocked'
         ? '需拍板'
-        : paused
-        ? '已停下'
         : '待执行';
 
     return (
       <button
         key={task.id}
-        className={`dock-task-leaf is-${task.status} ${
-          task.status === 'running' ? 'is-working-breathe' : ''
+        className={`dock-task-leaf is-${task.status} ${paused ? 'is-paused' : ''} ${
+          task.status === 'running' && !paused ? 'is-working-breathe' : ''
         }`}
         onClick={() => {
           setActiveBookmark({ kind: 'master' });
@@ -1002,6 +1138,24 @@ export function SideDockWidget({
                     {activeThreadSession ? ` · ${activeThreadSession.sessionId.replace(/^(codex|agy)-/, '').slice(0, 6)}` : ''}
                   </span>
                 </div>
+                {master && nativeOpener(master) && (() => {
+                  const opener = nativeOpener(master)!;
+                  return (
+                    <button
+                      className="chat-head-btn"
+                      title={opener.label === '复制恢复命令' ? '复制一条命令，在终端粘贴即可回到这个 Claude Code 会话' : '回到 Codex 里的这个会话'}
+                      onClick={() => {
+                        opener.run();
+                        if (opener.label === '复制恢复命令') {
+                          setCopiedHint(true);
+                          window.setTimeout(() => setCopiedHint(false), 1800);
+                        }
+                      }}
+                    >
+                      <ExternalLink size={11} /> {copiedHint && opener.label === '复制恢复命令' ? '已复制' : opener.label}
+                    </button>
+                  );
+                })()}
                 <button
                   className="chat-head-btn"
                   disabled={submitting}
@@ -1037,7 +1191,7 @@ export function SideDockWidget({
             </button>
             {showSteps && (selectedScope.mActiveTracks.length === 0 ? (
               <div className="dock-empty-plan">
-                {master?.name || '主控'} 暂无进行中计划，等待通过 MCP 同步。
+                这个会话没有列计划。
               </div>
             ) : (() => {
               const unfinished = selectedScope.mActiveTracks.filter((tr) => tr.status !== 'done');
@@ -1058,7 +1212,7 @@ export function SideDockWidget({
                 const badgeLabel = isRework
                   ? '修订中'
                   : openDone
-                  ? stageStopped ? '已停下' : '进行中'
+                  ? stageStopped ? '空闲' : '进行中'
                   : TRACK_STATUS_LABEL[tr.status];
                 const isOpen = expandedTracks[tr.id] ?? !isHistory;
 
@@ -1096,12 +1250,15 @@ export function SideDockWidget({
                     {isOpen && (
                       <div className="dock-task-subtree">
                         {stageTasks.map((task, idx) => renderTaskLeaf(task, idx))}
-                        {(stageTasks.length === 0 || tr.status === 'review_ready' || tr.status === 'needs_input') && (
+                        {stageTasks.length === 0 && (
+                          <div className="dock-task-empty">这个会话没有列计划。</div>
+                        )}
+                        {(tr.status === 'review_ready' || tr.status === 'needs_input') && (
                           <button type="button" className="dock-stage-action" onClick={() => {
                             setDetailTab('plan');
                             onSelectTrack(tr.id);
                           }}>
-                            {tr.status === 'review_ready' ? '查看验收内容' : tr.status === 'needs_input' ? '查看待回复问题' : '查看计划详情'}
+                            {tr.status === 'review_ready' ? '查看验收内容' : '查看待回复问题'}
                             <ChevronRight size={13} />
                           </button>
                         )}
@@ -1297,7 +1454,17 @@ export function SideDockWidget({
                   <div style={{ fontSize: 11.5, color: 'var(--text-muted)', padding: '12px 4px', textAlign: 'center' }}>
                     此主线暂无对话记录，直接输入即可精准发送给 {master?.name || '当前主控'}。
                   </div>
-                ) : scopedMasterMessages.map((msg) => (
+                ) : (<>
+                {olderRounds > 0 && (
+                  <button
+                    type="button"
+                    className="chat-older-rounds"
+                    onClick={() => setShowOlderRounds((v) => !v)}
+                  >
+                    {showOlderRounds ? '收起更早的对话' : `更早的 ${olderRounds} 轮对话`}
+                  </button>
+                )}
+                {visibleMessages.map((msg) => (
                   <div key={msg.id} className={`chat-bubble ${msg.role}`}>
                     <div className="chat-meta">
                       <span>{msg.role === 'master' ? (master?.name || '主控').split(' · ')[0] : '你'}</span>
@@ -1372,6 +1539,7 @@ export function SideDockWidget({
                       )}
                   </div>
                 ))}
+                </>)}
                 <div ref={chatEndRef} />
               </div>
 
@@ -1500,7 +1668,16 @@ export function SideDockWidget({
           })()}
 
       {/* Free-standing bookmarks tucked into the screen edge; touching one pops it out */}
-      <div className="dock-tabs" onMouseLeave={() => setHoveredTab(null)}>
+      <div
+        className="dock-tabs"
+        onMouseLeave={() => {
+          setHoveredTab(null);
+          setRailMenu(null);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') setRailMenu(null);
+        }}
+      >
         {orderedMasters.map((m) => {
           const scope = getMasterScope(m);
           const label = `${m.name} ${m.model}`.toLowerCase();
@@ -1529,11 +1706,11 @@ export function SideDockWidget({
             : needsReview
             ? '等你验收'
             : isRunning
-            ? '正在运行'
+            ? '进行中'
             : totalTasks > 0 && doneTasks === totalTasks
             ? '已完成'
-            : totalTasks > 0
-            ? '已停下'
+            : m.lastActivityAt
+            ? `空闲 · 最后活动 ${formatAgo(m.lastActivityAt, nowMs)}`
             : '空闲';
           const runningSubs = scope.mSubs.filter(
             (sub) => sub.lifecycle !== 'closed' && sub.status === 'working'
@@ -1542,9 +1719,10 @@ export function SideDockWidget({
           const isOut = isOpen || hoveredTab === m.id;
           const rowTitle = primaryTrack?.title || m.name;
 
+          const pinnedAt = railPrefs.pinned.indexOf(m.id);
           return (
+            <div key={m.id} className="dock-tab-slot">
             <button
-              key={m.id}
               type="button"
               data-tab={m.id}
               className={`dock-tab is-${tone} ${isOut ? 'is-out' : ''} ${isOpen ? 'is-open' : ''}`}
@@ -1557,9 +1735,14 @@ export function SideDockWidget({
               }}
               onClick={(e) => {
                 e.currentTarget.blur();
+                setRailMenu(null);
                 toggleBookmark(m.id);
               }}
-              aria-label={`${rowTitle} · ${statusText}`}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setRailMenu((cur) => (cur === m.id ? null : m.id));
+              }}
+              aria-label={`${rowTitle} · ${statusText}${pinnedAt >= 0 ? ' · 已固定' : ''}`}
             >
               <span className="dock-tab-progress" aria-hidden="true">
                 <span style={{ width: `${scope.mProgress}%` }} />
@@ -1576,9 +1759,68 @@ export function SideDockWidget({
                 </span>
               </span>
               {isOut && totalTasks > 0 && <span className="dock-tab-pct">{scope.mProgress}%</span>}
+              {pinnedAt >= 0 && <span className="dock-tab-pin" aria-hidden="true" />}
             </button>
+            {railMenu === m.id && (
+              <div className="dock-tab-flyout dock-rail-menu" role="menu">
+                <button type="button" role="menuitem" onClick={() => { togglePin(m.id); setRailMenu(null); }}>
+                  {pinnedAt >= 0 ? '取消固定' : '固定在侧栏'}
+                </button>
+                {pinnedAt >= 0 && (
+                  <>
+                    <button type="button" role="menuitem" disabled={pinnedAt === 0} onClick={() => movePinned(m.id, -1)}>
+                      上移
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={pinnedAt === railPrefs.pinned.length - 1}
+                      onClick={() => movePinned(m.id, 1)}
+                    >
+                      下移
+                    </button>
+                  </>
+                )}
+                <button type="button" role="menuitem" onClick={() => { hideFromRail(m.id); setRailMenu(null); }}>
+                  从侧栏去掉
+                </button>
+              </div>
+            )}
+            </div>
           );
         })}
+
+        {/* Every session not on the rail: taken off, or quiet for more than a day */}
+        {offRailMasters.length > 0 && (
+          <div
+            data-tab="sessions"
+            className={`dock-tab dock-tab-tools dock-tab-sessions ${hoveredTab === 'sessions' ? 'is-out' : ''}`}
+            onMouseEnter={() => setHoveredTab('sessions')}
+            aria-label={`会话 · 另有 ${offRailMasters.length} 个`}
+          >
+            <List size={13} />
+            <span className="dock-tab-sessions-count">{offRailMasters.length}</span>
+            {hoveredTab === 'sessions' && (
+              <div className="dock-tab-flyout dock-sessions-list">
+                <div className="dock-quota-head"><span>会话 · 不在侧栏的 {offRailMasters.length} 个</span></div>
+                {offRailMasters.slice(0, 40).map((m) => (
+                  <div key={m.id} className="dock-sessions-row">
+                    <button type="button" className="dock-sessions-open" onClick={() => toggleBookmark(m.id)}>
+                      <span className="dock-sessions-name">{m.name}</span>
+                      <span className="dock-sessions-meta">
+                        {railPrefs.hidden.includes(m.id) ? '已从侧栏去掉 · ' : ''}
+                        {m.status === 'working' ? '进行中' : `最后活动 ${formatAgo(m.lastActivityAt || m.createdAt, nowMs)}`}
+                      </span>
+                    </button>
+                    <button type="button" className="dock-sessions-restore" onClick={() => restoreToRail(m.id)}>
+                      放回侧栏
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Quotas: three bars always in view, the full rows on touch */}
         {modelQuotas.length > 0 && (
@@ -1674,6 +1916,14 @@ export function SideDockWidget({
                               <Sparkles size={12} className={`q-ico ${vendorTone}`} />
                             )}
                             <span>{g.vendor}</span>
+                            {q.observedAtMs ? (
+                              <span
+                                className={`dock-quota-age ${nowMs - q.observedAtMs > 30 * 60_000 ? 'is-old' : ''}`}
+                                title="厂商给出这个数字的时间"
+                              >
+                                {formatReadingTime(q.observedAtMs)}
+                              </span>
+                            ) : null}
                             <ChevronRight size={11} className={`dock-quota-chevron ${isOpen ? 'is-open' : ''}`} />
                           </span>
                           {hasProviderPct ? (
@@ -1700,7 +1950,9 @@ export function SideDockWidget({
                         {isOpen && (
                           <div className="dock-quota-models">
                             <div className="dock-quota-1h">
-                              {q.remainingLabel} · 1h {hourK}K tok · {g.usageLastHourCalls}次 · {q.resetLabel}
+                              {q.remainingLabel} · {q.resetLabel}
+                              {q.observedAtMs ? ` · ${formatReadingTime(q.observedAtMs)} 的读数` : ''}
+                              {hourK > 0 ? ` · 1h ${hourK}K tok · ${g.usageLastHourCalls}次` : ''}
                             </div>
                             {g.rows.flatMap((row) =>
                               row.mergedModels?.length

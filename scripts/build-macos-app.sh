@@ -3,11 +3,24 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="VibePlan Studio"
-APP_BUNDLE="$ROOT_DIR/dist-app/${APP_NAME}.app"
+BUNDLE_ID="com.vibeplan.studio"
+PORT=3456
+OUT_DIR="$ROOT_DIR/dist-app"
+STAGED=0
+# --staged: a trial build beside the everyday one. Own folder, name, bundle id, port and data
+# file, with its own copy of the page and backend, so it never replaces the running app.
+if [[ "${1:-}" == "--staged" ]]; then
+  STAGED=1
+  APP_NAME="VibePlan Studio 试用版"
+  BUNDLE_ID="com.vibeplan.studio.staged"
+  PORT=3457
+  OUT_DIR="$ROOT_DIR/dist-app/staged"
+fi
+APP_BUNDLE="$OUT_DIR/${APP_NAME}.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RES_DIR="$CONTENTS_DIR/Resources"
-ICONSET_DIR="$ROOT_DIR/dist-app/AppIcon.iconset"
+ICONSET_DIR="$OUT_DIR/AppIcon.iconset"
 BACKEND_BIN="$ROOT_DIR/backend/target/release/vibeplan"
 
 echo "1. Building frontend bundle and Rust backend..."
@@ -32,6 +45,18 @@ swiftc -O \
   "$ROOT_DIR/macos/VibePlanApp.swift" \
   -o "$MACOS_DIR/VibePlanStudio"
 
+EXTRA_PLIST=""
+if [[ "$STAGED" == 1 ]]; then
+  echo "4b. Copying page, backend and a snapshot of the data into the trial build..."
+  cp "$BACKEND_BIN" "$MACOS_DIR/vibeplan"
+  cp -R "$ROOT_DIR/dist" "$RES_DIR/dist"
+  STAGED_DATA="$OUT_DIR/data/workspace.json"
+  mkdir -p "$OUT_DIR/data"
+  [[ -f "$STAGED_DATA" || ! -f "$ROOT_DIR/data/workspace.json" ]] || cp "$ROOT_DIR/data/workspace.json" "$STAGED_DATA"
+  EXTRA_PLIST="  <key>VibePlanDataFile</key>
+  <string>$STAGED_DATA</string>"
+fi
+
 echo "5. Writing Info.plist..."
 cat >"$CONTENTS_DIR/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -41,17 +66,17 @@ cat >"$CONTENTS_DIR/Info.plist" <<EOF
   <key>CFBundleDevelopmentRegion</key>
   <string>zh_CN</string>
   <key>CFBundleDisplayName</key>
-  <string>VibePlan Studio</string>
+  <string>$APP_NAME</string>
   <key>CFBundleExecutable</key>
   <string>VibePlanStudio</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
-  <string>com.vibeplan.studio</string>
+  <string>$BUNDLE_ID</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>VibePlan Studio</string>
+  <string>$APP_NAME</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -71,6 +96,9 @@ cat >"$CONTENTS_DIR/Info.plist" <<EOF
   <string>$ROOT_DIR</string>
   <key>VibePlanBackendBin</key>
   <string>$BACKEND_BIN</string>
+  <key>VibePlanPort</key>
+  <integer>$PORT</integer>
+$EXTRA_PLIST
 </dict>
 </plist>
 EOF

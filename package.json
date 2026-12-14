@@ -23,7 +23,8 @@
     "install:mcp": "bash scripts/install-mcp.sh",
     "test": "npm run build:backend && cd backend && cargo test --release && cd .. && node --test tests/e2e-verify.mjs",
     "desktop": "bash scripts/launch-desktop.sh",
-    "build:app": "bash scripts/build-macos-app.sh"
+    "build:app": "bash scripts/build-macos-app.sh",
+    "build:app:staged": "bash scripts/build-macos-app.sh --staged"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",

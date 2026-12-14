@@ -13,8 +13,13 @@ final class FloatingPanel: NSPanel {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKDownloadDelegate {
-    private let baseUrl = URL(string: "http://127.0.0.1:3456/?desktop=1")!
-    private let healthUrl = URL(string: "http://127.0.0.1:3456/api/state")!
+    /// A staged build runs beside the everyday one on a port and data file of its own.
+    private let port: Int = (Bundle.main.infoDictionary?["VibePlanPort"] as? Int) ?? 3456
+    private lazy var baseUrl = URL(string: "http://127.0.0.1:\(port)/?desktop=1")!
+    private lazy var healthUrl = URL(string: "http://127.0.0.1:\(port)/api/state")!
+    /// The backend holds the other end: when this app goes away, crash included, the pipe
+    /// closes and the backend exits with it.
+    private var backendLifeline: Pipe?
 
     private var webView: WKWebView!
     private var floatingPanel: FloatingPanel!
@@ -430,6 +435,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             decisionHandler(.download)
             return
         }
+        // "在 Codex 打开" hands the session link to the Codex app instead of the web view.
+        if let url = navigationAction.request.url, url.scheme == "codex" {
+            NSWorkspace.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
         decisionHandler(.allow)
     }
 
@@ -501,7 +512,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
 
     @objc private func openInBrowser() {
-        if let url = URL(string: "http://127.0.0.1:3456/") {
+        if let url = URL(string: "http://127.0.0.1:\(port)/") {
             NSWorkspace.shared.open(url)
         }
     }
@@ -572,6 +583,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             let projectDir = (info["VibePlanProjectDir"] as? String)
                 ?? Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().path
             let candidates = [
+                Bundle.main.url(forAuxiliaryExecutable: "vibeplan")?.path,
                 info["VibePlanBackendBin"] as? String,
                 URL(fileURLWithPath: projectDir).appendingPathComponent("backend/target/release/vibeplan").path,
             ].compactMap { $0 }
@@ -583,9 +595,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 proc.currentDirectoryURL = URL(fileURLWithPath: projectDir)
                 var env = ProcessInfo.processInfo.environment
                 env["VIBEPLAN_ROOT"] = projectDir
+                env["PORT"] = String(self.port)
+                env["VIBEPLAN_PARENT_PIPE"] = "1"
+                var dataDir = URL(fileURLWithPath: projectDir).appendingPathComponent("data")
+                if let dataFile = info["VibePlanDataFile"] as? String {
+                    env["VIBEPLAN_DATA_FILE"] = dataFile
+                    env["VIBEPLAN_TELEMETRY_ENABLED"] = "1"
+                    dataDir = URL(fileURLWithPath: dataFile).deletingLastPathComponent()
+                }
+                if let dist = Bundle.main.url(forResource: "dist", withExtension: nil) {
+                    env["VIBEPLAN_DIST_DIR"] = dist.path
+                }
                 proc.environment = env
+                let lifeline = Pipe()
+                proc.standardInput = lifeline
 
-                let dataDir = URL(fileURLWithPath: projectDir).appendingPathComponent("data")
                 try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
                 let logPath = dataDir.appendingPathComponent("vibeplan-studio.log").path
                 if !FileManager.default.fileExists(atPath: logPath) {
@@ -600,6 +624,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 do {
                     try proc.run()
                     self.backendProcess = proc
+                    self.backendLifeline = lifeline
                 } catch {
                     return
                 }

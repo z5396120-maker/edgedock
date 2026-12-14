@@ -231,3 +231,124 @@
   outline: 2px solid var(--step-ink);
   outline-offset: -2px;
 }
+
+/* Earlier conversation rounds fold behind one quiet line. */
+.bookmark-dock-root .chat-older-rounds {
+  display: block;
+  margin: 0 auto 10px;
+  padding: 3px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+/* A step the plan still has open while its session sits idle. */
+.bookmark-dock-root .chat-fold-area .dock-task-leaf.is-paused .dock-task-pill {
+  color: var(--text-muted);
+  background: transparent;
+}
+
+/* When the vendor gave the figure; dims once it is half an hour old. */
+.bookmark-dock-root .dock-quota-age {
+  margin-left: 4px;
+  font: 500 10.5px/1 ui-monospace, monospace;
+  color: var(--text-muted);
+}
+.bookmark-dock-root .dock-quota-age.is-old { color: var(--text-dim); }
+
+/* Each bookmark sits in a slot so its right-click menu can open beside it. */
+.bookmark-dock-root .dock-tab-slot {
+  position: relative;
+  display: flex;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+.bookmark-dock-root.left .dock-tab-slot { justify-content: flex-start; }
+
+.bookmark-dock-root .dock-tab-pin {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+.bookmark-dock-root.left .dock-tab-pin { left: auto; right: 3px; }
+
+.bookmark-dock-root .dock-rail-menu {
+  pointer-events: auto;
+  top: 0;
+  bottom: auto;
+  right: calc(100% - 1px);
+  width: 132px;
+  padding: 4px;
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+}
+.bookmark-dock-root.left .dock-rail-menu { right: auto; left: calc(100% - 1px); border-radius: 10px; }
+.bookmark-dock-root .dock-rail-menu button {
+  text-align: left;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.bookmark-dock-root .dock-rail-menu button:hover:not(:disabled) { background: var(--bg-hover); }
+.bookmark-dock-root .dock-rail-menu button:disabled { color: var(--text-dim); cursor: default; }
+
+/* The "会话" bookmark and its list of everything not on the rail. */
+.bookmark-dock-root .dock-tab-sessions { gap: 3px; }
+.bookmark-dock-root .dock-tab-sessions-count { font-size: 10px; color: var(--text-muted); }
+.bookmark-dock-root .dock-sessions-list {
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: 0 6px 6px;
+}
+.bookmark-dock-root .dock-sessions-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 8px;
+}
+.bookmark-dock-root .dock-sessions-row:hover { background: var(--bg-hover); }
+.bookmark-dock-root .dock-sessions-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 6px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+.bookmark-dock-root .dock-sessions-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.bookmark-dock-root .dock-sessions-meta { font-size: 10.5px; color: var(--text-muted); }
+.bookmark-dock-root .dock-sessions-restore {
+  flex: none;
+  margin-right: 6px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
