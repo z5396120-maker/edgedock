@@ -275,6 +275,19 @@ function quotaTone(pct: number): string {
 }
 
 /** Which app a session lives in: its tag on the rail and its name in the chat. */
+/** The Claude desktop app's own next-step actions, in its words. */
+const APP_ACTION_LABELS: Record<string, string> = {
+  commit: '提交',
+  create_pr: '创建 PR',
+  merge: '合并',
+  fix_ci: '修 CI',
+  address_comments: '处理评论',
+  resolve_conflicts: '解决冲突',
+  verify: '验证',
+  archive: '归档',
+  new_session: '新会话',
+};
+
 const VOICE_NAMES: Record<string, string> = { claude: 'Claude 语音', codex: 'Codex 语音', antigravity: 'Antigravity 语音', apple: '本机识别' };
 
 function clientOf(m: { name: string; model: string }) {
@@ -1692,6 +1705,54 @@ export function SideDockWidget({
                 <div ref={chatEndRef} />
               </div>
 
+              {master?.nextStep && !master.pendingQuestion && (() => {
+                const step = master.nextStep;
+                const opener = nativeOpener(master);
+                const appName = clientOf(master).name;
+                return (
+                  <div className="dock-next-step" role="status" aria-label="下一步">
+                    <p className="dock-next-recap">{step.recap}</p>
+                    {step.ask && <p className="dock-next-ask">{step.ask}</p>}
+                    {(step.actions?.length ?? 0) > 0 && (
+                      <div className="dock-next-actions">
+                        {step.actions!.map((a, i) =>
+                          a.action ? (
+                            // The app's own actions (commit, PR…) only run inside that app.
+                            <button
+                              key={i}
+                              type="button"
+                              className="ask-btn"
+                              title={`这个按钮要在 ${appName} 里点`}
+                              disabled={!opener}
+                              onClick={opener?.run}
+                            >
+                              {APP_ACTION_LABELS[a.action] || a.action} · 去 {appName}
+                            </button>
+                          ) : (
+                            <button
+                              key={i}
+                              type="button"
+                              className={`ask-btn ${i === 0 ? 'is-primary' : ''}`}
+                              disabled={submitting}
+                              onClick={() => {
+                                setSubmitting(true);
+                                onMasterChat({
+                                  message: a.label || '',
+                                  ...(currentPrimaryTrack ? { trackId: currentPrimaryTrack.id } : {}),
+                                })
+                                  .catch(() => setSendError(draftKey))
+                                  .finally(() => setSubmitting(false));
+                              }}
+                            >
+                              {a.label}
+                            </button>
+                          )
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               {master?.pendingApproval && (() => {
                 const opener = nativeOpener(master);
                 const appName = master.pendingApproval.provider === 'antigravity' ? 'Antigravity' : clientOf(master).name;

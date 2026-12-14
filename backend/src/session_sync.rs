@@ -878,6 +878,8 @@ struct ClaudeTail {
     plan: PlanInfo,
     /// The multiple-choice question the session is waiting on (`AskUserQuestion`), or Null.
     question: Value,
+    /// The desktop app's "next step" box for the last turn (recap, question, buttons), or Null.
+    next_step: Value,
 }
 
 fn parse_claude_tail(raw: &str) -> ClaudeTail {
@@ -889,6 +891,7 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
     let mut last_user_prompt = String::new();
     let mut task_map: Vec<(String, Step)> = Vec::new();
     let mut question = Value::Null;
+    let mut next_step = Value::Null;
 
     for (idx, line) in raw.split('\n').enumerate() {
         let trimmed = js_trim(line);
@@ -976,6 +979,22 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
         if let Some(blocks) = msg.at("content").as_array() {
             for b in blocks {
                 match b.at("type").as_str() {
+                    Some("tool_use") if b.at("name").as_str().is_some_and(|n| n.ends_with("ccd_turn__wrap_up")) => {
+                        let input = b.at("input");
+                        let actions = match input.at("actions") {
+                            Value::String(s) => parse_json(s).unwrap_or(Value::Null),
+                            other => other.clone(),
+                        };
+                        if input.t("recap") {
+                            next_step = json!({
+                                "id": b.at("id").clone(),
+                                "at": entry.at("timestamp").clone(),
+                                "recap": input.at("recap").clone(),
+                                "ask": input.at("ask").clone(),
+                                "actions": if actions.is_array() { actions } else { json!([]) },
+                            });
+                        }
+                    }
                     Some("tool_use") if b.at("name").as_str() == Some("AskUserQuestion") => {
                         let questions = b.at("input").at("questions");
                         if questions.as_array().is_some_and(|q| !q.is_empty()) {
@@ -1003,6 +1022,16 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
             };
             if typed && !entry.t("toolUseResult") && entry.at("isMeta").as_bool() != Some(true) {
                 question = Value::Null;
+            }
+        }
+        // A new message from you starts the next turn: the last turn's box is done with.
+        if next_step.is_object() && role.as_str() == Some("user") && entry.at("isMeta").as_bool() != Some(true) {
+            let typed = match msg.at("content") {
+                Value::String(s) => !js_trim(s).is_empty(),
+                c => c.as_array().is_some_and(|bl| bl.iter().any(|b| b.at("type").as_str() == Some("text"))),
+            };
+            if typed && !entry.t("toolUseResult") {
+                next_step = Value::Null;
             }
         }
 
@@ -1080,7 +1109,7 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
         steps = tail_slice(&all, 12).to_vec();
     }
     steps.truncate(12);
-    ClaudeTail { conclusions: final_replies_only(items), plan: PlanInfo { steps, model, last_user_prompt }, question }
+    ClaudeTail { conclusions: final_replies_only(items), plan: PlanInfo { steps, model, last_user_prompt }, question, next_step }
 }
 
 fn claude_tail(jsonl_path: &str) -> Arc<ClaudeTail> {
@@ -1143,6 +1172,8 @@ struct Session {
     question: Value,
     /// Something the session is waiting for you to approve in its own app, or Null.
     approval: Value,
+    /// The last turn's "next step" box (Claude desktop), or Null.
+    next_step: Value,
 }
 
 /// A sub-agent found in a session's own logs (never self-reported).
@@ -2619,6 +2650,7 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
             s.model = tail.plan.model.clone();
             s.steps = tail.plan.steps.clone();
             s.question = tail.question.clone();
+            s.next_step = tail.next_step.clone();
             if let Some(path) = s.jsonl_path.as_deref().filter(|_| s.alive) {
                 s.subagents = claude_running_subagents(path, &clock);
             }
@@ -2781,6 +2813,16 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
                     && owner.at("lastActivityAt").as_str() != Some(session.updated_at.as_str())
                 {
                     owner.set("lastActivityAt", session.updated_at.as_str());
+                    changed = true;
+                }
+                if owner.at("nextStep") != &session.next_step {
+                    if session.next_step.is_null() {
+                        if let Some(o) = owner.as_object_mut() {
+                            o.remove("nextStep");
+                        }
+                    } else {
+                        owner.set("nextStep", session.next_step.clone());
+                    }
                     changed = true;
                 }
                 if owner.at("pendingApproval") != &session.approval {
@@ -4511,6 +4553,16 @@ mod tests {
         let parsed = parse_codex_file(Path::new(&path), &path).unwrap();
         let texts: Vec<&str> = parsed.messages.iter().map(|m| m.content.as_str()).collect();
         assert_eq!(texts, ["修一下登录", "登录已修好"]);
+    }
+
+    #[test]
+    fn claude_next_step_box_until_you_reply() {
+        let wrap = r#"{"timestamp":"2026-12-14T08:00:00Z","message":{"role":"assistant","id":"m1","content":[{"type":"tool_use","id":"w1","name":"mcp__ccd_turn__wrap_up","input":{"recap":"改好了","ask":"开始接入吗？","actions":[{"label":"开始接入"},{"action":"commit"}]}}]}}"#;
+        let tail = parse_claude_tail(wrap);
+        assert_eq!(tail.next_step.s("recap"), "改好了");
+        assert_eq!(tail.next_step.at("actions").as_array().map(|a| a.len()), Some(2));
+        let replied = format!("{wrap}\n{}", r#"{"timestamp":"2026-12-14T08:01:00Z","message":{"role":"user","content":"开始接入"}}"#);
+        assert!(parse_claude_tail(&replied).next_step.is_null());
     }
 
     #[test]

@@ -528,3 +528,30 @@ html .bookmark-dock-root .composer-input-row button.dock-voice-btn.is-on {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* The last turn's "next step" box, as the session's own app shows it. */
+.bookmark-dock-root .dock-next-step {
+  margin: 6px 10px 0;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--g-fill);
+  border: 1px solid var(--g-line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+.bookmark-dock-root .dock-next-recap {
+  margin: 0;
+  opacity: 0.85;
+  line-height: 1.5;
+}
+.bookmark-dock-root .dock-next-ask {
+  margin: 0;
+  font-weight: 600;
+}
+.bookmark-dock-root .dock-next-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
