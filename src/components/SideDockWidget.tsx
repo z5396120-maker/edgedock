@@ -157,22 +157,17 @@ function loadRailPrefs(): RailPrefs {
   }
 }
 
-/** How to get back to a session in the app it came from. Codex has a link for it; Claude Code
- * resumes from its folder with a command; Antigravity offers neither. */
+/** "回到原会话": the server opens the session in the app it runs in. Codex threads and
+ * Claude Code sessions (desktop or terminal) can be opened; Antigravity has no such link. */
 function nativeOpener(m: Agent): { label: string; run: () => void } | null {
   const sid = m.sessionId || '';
-  if (sid.startsWith('codex-')) {
-    const id = sid.slice('codex-'.length);
-    return { label: '在 Codex 打开', run: () => { window.location.href = `codex://threads/${id}`; } };
-  }
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}-/.test(sid) && m.id.startsWith('agent-auto-claude-')) {
-    const cmd = `${m.cwd ? `cd '${m.cwd.replace(/'/g, `'\\''`)}' && ` : ''}claude --resume ${sid}`;
-    return {
-      label: '复制恢复命令',
-      run: () => { void navigator.clipboard?.writeText(cmd).catch(() => undefined); },
-    };
-  }
-  return null;
+  const app = sid.startsWith('codex-')
+    ? 'Codex'
+    : /^[0-9a-f]{8}-[0-9a-f]{4}-/.test(sid) && m.id.startsWith('agent-auto-claude-')
+    ? 'Claude'
+    : null;
+  if (!app) return null;
+  return { label: `回到 ${app}`, run: () => void api.openSession(sid).catch(() => undefined) };
 }
 
 /** "刚刚" / "25 分钟前" / "3 小时前" / "2 天前" — how long ago a session last wrote anything. */
@@ -355,8 +350,10 @@ export function SideDockWidget({
   const [showOlderRounds, setShowOlderRounds] = useState(false);
   const [railPrefs, setRailPrefs] = useState<RailPrefs>(loadRailPrefs);
   const [railMenu, setRailMenu] = useState<string | null>(null);
-  const [copiedHint, setCopiedHint] = useState(false);
   const railOrderRef = useRef<string[]>([]);
+  // Dragging a bookmark up or down the rail: where it started, and where it would land.
+  const [railDrag, setRailDrag] = useState<{ id: string; startY: number; dy: number; moved: boolean } | null>(null);
+  const suppressClickRef = useRef(false);
   const updateRail = (fn: (p: RailPrefs) => RailPrefs) =>
     setRailPrefs((prev) => {
       const next = fn(prev);
@@ -567,6 +564,14 @@ export function SideDockWidget({
       const pinned = [...p.pinned];
       [pinned[at], pinned[to]] = [pinned[to], pinned[at]];
       return { ...p, pinned };
+    });
+  /** Drop a dragged bookmark at rail position `to`: it is pinned there. Pinned bookmarks sit
+   * on top, so a drop further down lands just after the last pinned one. */
+  const dropOnRail = (id: string, to: number) =>
+    updateRail((p) => {
+      const pinned = p.pinned.filter((x) => x !== id);
+      pinned.splice(Math.max(0, Math.min(to, pinned.length)), 0, id);
+      return { pinned, hidden: p.hidden.filter((x) => x !== id) };
     });
   const hideFromRail = (id: string) =>
     updateRail((p) => ({ pinned: p.pinned.filter((x) => x !== id), hidden: [...p.hidden.filter((x) => x !== id), id] }));
@@ -1202,18 +1207,8 @@ export function SideDockWidget({
                 {master && nativeOpener(master) && (() => {
                   const opener = nativeOpener(master)!;
                   return (
-                    <button
-                      className="chat-head-btn"
-                      title={opener.label === '复制恢复命令' ? '复制一条命令，在终端粘贴即可回到这个 Claude Code 会话' : '回到 Codex 里的这个会话'}
-                      onClick={() => {
-                        opener.run();
-                        if (opener.label === '复制恢复命令') {
-                          setCopiedHint(true);
-                          window.setTimeout(() => setCopiedHint(false), 1800);
-                        }
-                      }}
-                    >
-                      <ExternalLink size={11} /> {copiedHint && opener.label === '复制恢复命令' ? '已复制' : opener.label}
+                    <button className="chat-head-btn" title="切到这个会话原来的窗口" onClick={opener.run}>
+                      <ExternalLink size={11} /> {opener.label}
                     </button>
                   );
                 })()}
@@ -1794,8 +1789,40 @@ export function SideDockWidget({
                 // when the window is re-activated and the browser restores focus to it.
                 if (e.currentTarget.matches(':focus-visible')) setHoveredTab(m.id);
               }}
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                e.currentTarget.setPointerCapture(e.pointerId);
+                setRailDrag({ id: m.id, startY: e.clientY, dy: 0, moved: false });
+              }}
+              onPointerMove={(e) => {
+                if (!railDrag || railDrag.id !== m.id) return;
+                const dy = e.clientY - railDrag.startY;
+                if (railDrag.moved || Math.abs(dy) > 6) {
+                  setRailDrag({ ...railDrag, dy, moved: true });
+                  setHoveredTab(null);
+                }
+              }}
+              onPointerUp={(e) => {
+                const drag = railDrag;
+                setRailDrag(null);
+                if (!drag || drag.id !== m.id || !drag.moved) return;
+                // The click that ends a drag is not a click; any later one is.
+                suppressClickRef.current = true;
+                window.setTimeout(() => { suppressClickRef.current = false; }, 0);
+                // Which slot the pointer ended over.
+                const slots = [...(e.currentTarget.closest('.dock-tabs')?.querySelectorAll('.dock-tab-slot') || [])];
+                let to = slots.findIndex((el) => e.clientY < el.getBoundingClientRect().bottom);
+                if (to < 0) to = slots.length - 1;
+                dropOnRail(m.id, to);
+              }}
+              onPointerCancel={() => setRailDrag(null)}
+              style={railDrag?.id === m.id && railDrag.moved ? { transform: `translateY(${railDrag.dy}px)`, zIndex: 5, cursor: 'grabbing' } : undefined}
               onClick={(e) => {
                 e.currentTarget.blur();
+                if (suppressClickRef.current) {
+                  suppressClickRef.current = false;
+                  return;
+                }
                 setRailMenu(null);
                 toggleBookmark(m.id);
               }}

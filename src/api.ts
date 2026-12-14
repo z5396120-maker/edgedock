@@ -21,6 +21,9 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 export const api = {
   getState: () => request<WorkspaceState>('/api/state'),
   /** Ask vendors that do not report on their own (Antigravity) for a fresh reading. */
+  /** Bring a session up in the app it runs in (Codex, Claude). */
+  openSession: (sessionId: string) =>
+    request<{ ok: boolean }>('/api/sessions/open', { method: 'POST', body: JSON.stringify({ sessionId }) }),
   refreshQuota: () => request('/api/quota/refresh', { method: 'POST', body: '{}' }),
   createDepartment: (payload: {
     name: string;

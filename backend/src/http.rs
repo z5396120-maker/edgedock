@@ -631,6 +631,15 @@ fn route(req: &Request, shared: &Shared, dist_dir: &Path, writer: &mut TcpStream
     if post && path == "/api/telemetry/refresh" {
         return ok(telemetry::sync_local_telemetry_into_store(&mut lock(shared), &Value::Null));
     }
+    // "回到原会话": open the session in the app it runs in.
+    if post && path == "/api/sessions/open" {
+        let body = req.json()?;
+        let Some(url) = session_sync::native_open_url(body.s("sessionId")) else {
+            return ok(json!({ "ok": false, "reason": "这个会话所在的应用没有提供打开链接" }));
+        };
+        let opened = std::process::Command::new("/usr/bin/open").arg(&url).status().map(|s| s.success()).unwrap_or(false);
+        return ok(json!({ "ok": opened }));
+    }
     // Opening the quota panel asks Antigravity again (at most once a minute); the answer
     // arrives with the next telemetry pass.
     if post && path == "/api/quota/refresh" {

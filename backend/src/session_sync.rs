@@ -693,6 +693,53 @@ fn map_step_status(raw: &str) -> &'static str {
 
 /// `update_plan` without a new list: `{advance:true}` finishes the step in progress and starts
 /// the next one; `{done:[n], start:m}` names steps by their 1-based place.
+/// The link that brings a session back up in the app it runs in, or `None` when that app has
+/// no such link. Codex threads open by id. A Claude session started in the desktop app opens
+/// its own window; one started in a terminal is pulled into the desktop app by the same id.
+pub fn native_open_url(session_id: &str) -> Option<String> {
+    let is_id = |s: &str| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if let Some(id) = session_id.strip_prefix("codex-") {
+        return is_id(id).then(|| format!("codex://threads/{id}"));
+    }
+    if session_id.starts_with("agy-") || !is_id(session_id) {
+        return None;
+    }
+    let root = crate::util::home_dir().join("Library/Application Support/Claude/claude-code-sessions");
+    let desktop_id = fs::read_dir(&root).ok().and_then(|accounts| {
+        accounts.flatten().find_map(|account| {
+            fs::read_dir(account.path()).ok()?.flatten().find_map(|space| {
+                fs::read_dir(space.path()).ok()?.flatten().find_map(|file| {
+                    let name = file.file_name().to_string_lossy().to_string();
+                    if !name.starts_with("local_") || !name.ends_with(".json") {
+                        return None;
+                    }
+                    let v: Value = serde_json::from_str(&fs::read_to_string(file.path()).ok()?).ok()?;
+                    (v.at("cliSessionId").as_str() == Some(session_id))
+                        .then(|| v.s("sessionId").to_string())
+                        .filter(|id| id.strip_prefix("local_").is_some_and(is_id))
+                })
+            })
+        })
+    });
+    Some(match desktop_id {
+        Some(local) => format!("claude://code/continue?session={local}"),
+        None => format!("claude://resume?session={session_id}"),
+    })
+}
+
+/// Keeps what the user said and, of the replies in each round, only the last one: the
+/// remarks made while working ("now running the tests") are not conclusions.
+fn final_replies_only(items: Vec<Msg>) -> Vec<Msg> {
+    let mut out: Vec<Msg> = Vec::with_capacity(items.len());
+    for m in items {
+        if m.role != "user" && out.last().is_some_and(|prev| prev.role != "user") {
+            out.pop();
+        }
+        out.push(m);
+    }
+    out
+}
+
 fn apply_plan_moves(steps: &mut [Step], input: &Value) {
     if steps.is_empty() {
         return;
@@ -863,7 +910,14 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
                     idx.to_string()
                 }
             };
-            if role.as_str() == Some("user") {
+            // Tool results come back as "user" entries, sometimes with a short note
+            // ("Tool loaded.") beside them; neither is something the user said.
+            let is_tool_echo = entry.t("toolUseResult")
+                || entry.at("isMeta").as_bool() == Some(true)
+                || msg.at("content").as_array().is_some_and(|blocks| {
+                    blocks.iter().any(|b| b.at("type").as_str() == Some("tool_result"))
+                });
+            if role.as_str() == Some("user") && !is_tool_echo {
                 let content = msg.at("content");
                 let text = match content {
                     Value::String(s) => js_trim(s).to_string(),
@@ -989,7 +1043,7 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
         steps = tail_slice(&all, 12).to_vec();
     }
     steps.truncate(12);
-    ClaudeTail { conclusions: items, plan: PlanInfo { steps, model, last_user_prompt } }
+    ClaudeTail { conclusions: final_replies_only(items), plan: PlanInfo { steps, model, last_user_prompt } }
 }
 
 fn claude_tail(jsonl_path: &str) -> Arc<ClaudeTail> {
@@ -2710,6 +2764,53 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
         let matched_track_id: Option<Value> =
             matched.and_then(|ti| state.arr("tracks")[ti].get("id").cloned());
 
+        // Of this session's synced replies, keep only the last of each round (the session went
+        // on working after the others), and drop tool echoes saved by older versions.
+        {
+            let prefix = format!("{}:", u16_prefix(sid, 8));
+            let mine = |m: &Value| {
+                m.at("source").as_str() == Some("harness-sync")
+                    && m.at("sessionId").as_str() == Some(sid)
+                    && m.s("externalId").starts_with(&prefix)
+            };
+            let mut order: Vec<(f64, usize)> = state
+                .arr("masterMessages")
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| mine(m))
+                .map(|(i, m)| (date_parse(m.at("timestamp")), i))
+                .collect();
+            order.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            let msgs = state.arr("masterMessages");
+            let mut drop: HashSet<usize> = HashSet::new();
+            let mut prev_reply: Option<usize> = None;
+            for &(_, i) in &order {
+                let m = &msgs[i];
+                if m.at("role").as_str() == Some("user") {
+                    if m.at("content").as_str().is_some_and(|c| re_claude_noise().is_match(c) || c.trim() == "Tool loaded.") {
+                        drop.insert(i);
+                        continue;
+                    }
+                    prev_reply = None;
+                } else {
+                    if let Some(p) = prev_reply {
+                        drop.insert(p);
+                    }
+                    prev_reply = Some(i);
+                }
+            }
+            if !drop.is_empty() {
+                let dropped: HashSet<String> = drop.iter().map(|&i| msgs[i].s("externalId").to_string()).collect();
+                let mut i = 0;
+                state.arr_mut("masterMessages").retain(|_| {
+                    let keep = !drop.contains(&i);
+                    i += 1;
+                    keep
+                });
+                existing_ext_ids.retain(|e| !dropped.contains(e));
+                changed = true;
+            }
+        }
         for item in &extracted {
             let scoped_ext_id = format!("{}:{}", u16_prefix(sid, 8), item.external_id);
             if existing_ext_ids.contains(&scoped_ext_id) || existing_ext_ids.contains(&item.external_id) {
@@ -3941,6 +4042,50 @@ mod tests {
         assert_eq!(statuses(&fresh), ["running", "pending"]);
         apply_plan_moves(&mut fresh, &json!({"start": 9}));
         assert_eq!(statuses(&fresh), ["running", "pending"], "an out-of-range step changes nothing");
+    }
+
+    #[test]
+    fn open_links_reach_the_right_window() {
+        assert_eq!(native_open_url("codex-01a2-ff").as_deref(), Some("codex://threads/01a2-ff"));
+        assert_eq!(native_open_url("agy-1234"), None);
+        assert_eq!(native_open_url("codex-../../x"), None);
+        // A Claude session the desktop app knows opens its own window; any other is imported.
+        let home = std::env::temp_dir().join(format!("vp-open-{}", std::process::id()));
+        let dir = home.join("Library/Application Support/Claude/claude-code-sessions/acct/space");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("backlog"), "").unwrap();
+        fs::write(
+            dir.join("local_abc-123.json"),
+            r#"{"sessionId":"local_abc-123","cliSessionId":"11111111-2222-3333-4444-555555555555"}"#,
+        )
+        .unwrap();
+        let old = std::env::var_os("HOME");
+        std::env::set_var("HOME", &home);
+        let known = native_open_url("11111111-2222-3333-4444-555555555555");
+        let other = native_open_url("99999999-2222-3333-4444-555555555555");
+        match old {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+        let _ = fs::remove_dir_all(&home);
+        assert_eq!(known.as_deref(), Some("claude://code/continue?session=local_abc-123"));
+        assert_eq!(other.as_deref(), Some("claude://resume?session=99999999-2222-3333-4444-555555555555"));
+    }
+
+    #[test]
+    fn claude_shows_what_was_said_and_the_last_reply() {
+        let lines = [
+            json!({"type":"user","uuid":"u1","message":{"role":"user","content":"修一下侧栏"}}),
+            json!({"type":"assistant","message":{"id":"a1","role":"assistant","content":[{"type":"text","text":"先看代码"}]}}),
+            json!({"type":"assistant","message":{"id":"a2","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Read","input":{}}]}}),
+            json!({"type":"user","uuid":"u2","toolUseResult":{},"message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"t1","content":"..."},{"type":"text","text":"Tool loaded."}]}}),
+            json!({"type":"assistant","message":{"id":"a3","role":"assistant","content":[{"type":"text","text":"侧栏已修好"}]}}),
+        ];
+        let raw: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        let tail = parse_claude_tail(&raw);
+        let texts: Vec<&str> = tail.conclusions.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(texts, ["修一下侧栏", "侧栏已修好"]);
     }
 
     #[test]
