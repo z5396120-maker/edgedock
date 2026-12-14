@@ -302,13 +302,11 @@ const APP_ACTION_LABELS: Record<string, string> = {
 
 const VOICE_NAMES: Record<string, string> = { claude: 'Claude 语音', codex: 'Codex 语音', antigravity: 'Antigravity 语音', apple: '本机识别' };
 
-/** The first two characters of a title (Chinese), or its first short word — enough to tell
- * bookmarks apart at a glance. */
+/** The start of a title, enough to tell bookmarks apart at a glance. */
 function shortLabel(title: string): string {
   const t = title.replace(/^[\s"'“「（(【\[]+/, '');
-  if (/^[\u3400-\u9fff]/.test(t)) return t.slice(0, 3);
-  const word = t.split(/[\s·:：,，/]+/)[0] || '';
-  return word.slice(0, 6);
+  // As much as the bookmark can show; the rest is cut off by its width.
+  return t.slice(0, 12);
 }
 
 function clientOf(m: { name: string; model: string }) {

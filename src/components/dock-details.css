@@ -553,9 +553,9 @@
 .bookmark-dock-root .dock-tab-sessions,
 .bookmark-dock-root .dock-tab-sessions.is-out,
 .bookmark-dock-root .dock-tab-quota.is-out {
-  width: 74px;
-  min-width: 74px;
-  max-width: 74px;
+  width: 88px;
+  min-width: 88px;
+  max-width: 88px;
 }
 .bookmark-dock-root .dock-tab-slot > .dock-tab:not(.is-out) .dock-tab-body { display: none; }
 .bookmark-dock-root .dock-tab-short {
@@ -616,19 +616,33 @@
 .bookmark-dock-root .dock-tab.app-codex { --app: #8b5cf6; }
 .bookmark-dock-root .dock-tab.app-agy { --app: #14b8a6; }
 .bookmark-dock-root .dock-tab-slot > .dock-tab[class*='app-'] {
-  background-image: linear-gradient(
-    color-mix(in srgb, var(--app) 16%, transparent),
-    color-mix(in srgb, var(--app) 16%, transparent)
-  );
   box-shadow: inset 3px 0 0 var(--app);
 }
 .bookmark-dock-root.left .dock-tab-slot > .dock-tab[class*='app-'] {
   box-shadow: inset -3px 0 0 var(--app);
 }
 .bookmark-dock-root .dock-tab-slot > .dock-tab[class*='app-'] .dock-tab-short {
-  max-width: 48px;
+  flex: 1;
+  max-width: none;
+  text-overflow: clip;
   color: color-mix(in srgb, var(--app) 78%, var(--text));
 }
 .bookmark-dock-root .dock-tab-slot > .dock-tab[class*='app-'] .dock-tab-title {
   color: color-mix(in srgb, var(--app) 70%, var(--text));
+}
+
+/* The other rail tabs line up with the bookmarks: same width, contents centred and inset alike. */
+.bookmark-dock-root .dock-tab-slot > .dock-tab:not(.is-out) { padding-inline: 8px 6px; gap: 6px; }
+.bookmark-dock-root .dock-tab-sessions:not(.is-out),
+.bookmark-dock-root .dock-tab-tools:not(.is-out):not(.dock-tab-sessions) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+.bookmark-dock-root .dock-tab-quota:not(.is-out) { padding-inline: 12px 10px; }
+.bookmark-dock-root .dock-tab-sessions-count { font-size: 11.5px; font-weight: 600; }
+.bookmark-dock-root .dock-tab-slot > .dock-tab:not(.is-out) .dock-tab-short {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent);
 }
