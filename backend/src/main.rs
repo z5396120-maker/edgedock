@@ -14,6 +14,7 @@ mod dispatch;
 mod http;
 mod mcp;
 mod orchestrator;
+mod permissions;
 mod router;
 mod session_sync;
 mod store;
@@ -28,6 +29,7 @@ fn main() {
         Some("mcp") => mcp::run(),
         Some("statusline") => telemetry::run_statusline(),
         Some("connect") => connect::run(&args[1..]),
+        Some("permission-hook") => permissions::run_hook(&args[1..]),
         Some("debug") => debug(args.get(1).map(String::as_str).unwrap_or("")),
         _ => cli::run(&args),
     };

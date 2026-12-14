@@ -91,12 +91,14 @@ fn connect(home: &Path, check: bool) -> Value {
         vec![
             step("登记看板", register_claude(&home.join(".claude.json"), &bin)),
             step("额度读数", claude_status_line(&home.join(".claude").join("settings.json"), &bin)),
+            step("在看板上批准操作", claude_permission_hook(&home.join(".claude").join("settings.json"), &bin)),
             step("协作规则", sync_rules(&home.join(".claude").join("CLAUDE.md"))),
         ]
     });
     tool("codex", "Codex", codex, &|| {
         vec![
             step("登记看板", register_codex(&home.join(".codex").join("config.toml"), &bin)),
+            step("在看板上批准操作", codex_permission_hook(&home.join(".codex").join("config.toml"), &bin)),
             step("协作规则", sync_rules(&home.join(".codex").join("AGENTS.md"))),
         ]
     });
@@ -241,6 +243,97 @@ fn claude_status_line(path: &Path, bin: &str) -> Result<String, String> {
     Ok("已开启官方额度读数".into())
 }
 
+/// Claude Code asks the board before showing its own permission prompt (PermissionRequest hook);
+/// with no board running the hook steps aside at once. Other hooks of the user are kept.
+fn claude_permission_hook(path: &Path, bin: &str) -> Result<String, String> {
+    let mut map = read_json_object(path)?;
+    let command = format!("\"{bin}\" permission-hook claude");
+    let hooks = map.entry("hooks").or_insert_with(|| json!({}));
+    let Some(hooks) = hooks.as_object_mut() else {
+        return Err(format!("{} 里的 hooks 不是常见写法，没有改动它", path.display()));
+    };
+    let list = hooks.entry("PermissionRequest").or_insert_with(|| json!([]));
+    let Some(list) = list.as_array_mut() else {
+        return Err(format!("{} 里的 PermissionRequest 不是常见写法，没有改动它", path.display()));
+    };
+    // Drop an older copy of ours (any install path), keep everything else.
+    let is_ours = |h: &Value| h.get("command").and_then(Value::as_str).is_some_and(|c| c.contains("permission-hook claude") && c.contains("vibeplan"));
+    for group in list.iter_mut() {
+        if let Some(inner) = group.get_mut("hooks").and_then(Value::as_array_mut) {
+            inner.retain(|h| !is_ours(h));
+        }
+    }
+    list.retain(|g| g.get("hooks").and_then(Value::as_array).is_none_or(|a| !a.is_empty()));
+    list.push(json!({ "hooks": [{ "type": "command", "command": command, "timeout": 600 }] }));
+    write_json(path, map)?;
+    Ok("已开启：Claude 要你批准的操作，侧栏上也能点允许 / 拒绝".into())
+}
+
+const CODEX_HOOK_START: &str = "# >>> vibeplan permission hook (managed by VibePlan Studio)";
+const CODEX_HOOK_END: &str = "# <<< vibeplan permission hook";
+
+/// Codex runs its PermissionRequest hooks only after you trust them once in Codex itself.
+fn codex_permission_hook(path: &Path, bin: &str) -> Result<String, String> {
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(format!("读不了 {}：{err}", path.display())),
+    };
+    // Take out older copies of our hook (with or without the marker lines around them).
+    let lines: Vec<&str> = raw.lines().collect();
+    let is_header = |l: &str| l.trim_start().starts_with('[');
+    let mut kept: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let t = lines[i].trim();
+        if t == CODEX_HOOK_START || t == CODEX_HOOK_END {
+            i += 1;
+            continue;
+        }
+        if t == "[[hooks.PermissionRequest]]" {
+            let mut j = i + 1;
+            while j < lines.len() && lines[j].trim().is_empty() {
+                j += 1;
+            }
+            if j < lines.len() && lines[j].trim() == "[[hooks.PermissionRequest.hooks]]" {
+                let mut k = j + 1;
+                while k < lines.len() && !is_header(lines[k]) && !lines[k].trim().starts_with(CODEX_HOOK_START) {
+                    k += 1;
+                }
+                let body = lines[j + 1..k].join("\n");
+                if body.contains("permission-hook codex") && body.contains("vibeplan") {
+                    i = k;
+                    continue;
+                }
+            }
+        }
+        kept.push(lines[i]);
+        i += 1;
+    }
+    let mut rest = kept.join("\n");
+    while rest.contains("\n\n\n") {
+        rest = rest.replace("\n\n\n", "\n\n");
+    }
+    // Hooks written another way (inline tables) cannot take an appended table safely.
+    let inline = regex::Regex::new(r#"(?m)^\s*(hooks\s*=|hooks\s*\.\s*PermissionRequest\s*=|PermissionRequest\s*=)"#).unwrap();
+    if inline.is_match(&rest) {
+        return Err(format!("{} 里的 hooks 用了别的写法，没有改动它", path.display()));
+    }
+    let mut text = rest.trim_end().to_string();
+    if !text.is_empty() {
+        text.push_str("\n\n");
+    }
+    let command = format!("\"{bin}\" permission-hook codex");
+    if command.contains('\'') {
+        return Err("安装路径里有单引号，没法写进 Codex 设置".into());
+    }
+    text.push_str(&format!(
+        "{CODEX_HOOK_START}\n[[hooks.PermissionRequest]]\n[[hooks.PermissionRequest.hooks]]\ntype = \"command\"\ncommand = '{command}'\ntimeout = 600\n{CODEX_HOOK_END}\n"
+    ));
+    write_atomic(path, &text)?;
+    Ok("已加上；还要在 Codex 里确认一次才生效：设置 → Hooks（或在 Codex 命令行输入 /hooks），信任 VibePlan 的钩子".into())
+}
+
 /// Replaces any `[mcp_servers.vibeplan]` table (and its sub-tables) at the end of the file.
 fn register_codex(path: &Path, bin: &str) -> Result<String, String> {
     let raw = match fs::read_to_string(path) {
@@ -260,7 +353,7 @@ fn register_codex(path: &Path, bin: &str) -> Result<String, String> {
             skipping = true;
             continue;
         }
-        if header.is_match(line) {
+        if header.is_match(line) || t.starts_with("# >>> vibeplan") {
             skipping = false;
             table = t.to_string();
         } else if !skipping && inline.is_match(line)
@@ -401,6 +494,39 @@ mod tests {
         assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert!(fs::read_to_string(&real).unwrap().contains(RULES_START));
         assert_eq!(fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn permission_hooks_are_added_once_and_others_kept() {
+        let home = tmp_home("perm-hook");
+        let settings = home.join("settings.json");
+        fs::write(&settings, r#"{"hooks":{"PermissionRequest":[{"matcher":"Bash","hooks":[{"type":"command","command":"/mine.sh"}]}],"Stop":[]}}"#).unwrap();
+        claude_permission_hook(&settings, "/A/vibeplan").unwrap();
+        claude_permission_hook(&settings, "/B/vibeplan").unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+        let list = v["hooks"]["PermissionRequest"].as_array().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["hooks"][0]["command"], "/mine.sh");
+        assert_eq!(list[1]["hooks"][0]["command"], "\"/B/vibeplan\" permission-hook claude");
+        assert!(v["hooks"]["Stop"].is_array());
+
+        let cfg = home.join("config.toml");
+        fs::write(&cfg, "model = \"x\"\n\n[[hooks.PreToolUse]]\nmatcher = \"^Bash$\"\n").unwrap();
+        for bin in ["/A/vibeplan", "/B/vibeplan"] {
+            register_codex(&cfg, bin).unwrap();
+            codex_permission_hook(&cfg, bin).unwrap();
+            register_codex(&cfg, bin).unwrap();
+            codex_permission_hook(&cfg, bin).unwrap();
+        }
+        let text = fs::read_to_string(&cfg).unwrap();
+        assert_eq!(text.matches("[[hooks.PermissionRequest]]").count(), 1, "{text}");
+        assert_eq!(text.matches("[mcp_servers.vibeplan]").count(), 1, "{text}");
+        assert_eq!(text.matches(CODEX_HOOK_START).count(), 1, "{text}");
+        assert!(text.contains("'\"/B/vibeplan\" permission-hook codex'") && !text.contains("/A/"));
+        assert!(text.contains("[[hooks.PreToolUse]]"));
+        let inline = home.join("inline.toml");
+        fs::write(&inline, "hooks = { }\n").unwrap();
+        assert!(codex_permission_hook(&inline, "/B/vibeplan").is_err());
     }
 
     #[test]

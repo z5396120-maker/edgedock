@@ -88,7 +88,9 @@ pub fn serve() -> i32 {
         }
     }
     eprintln!("[server] listening on http://127.0.0.1:{port}/");
-    let shared: Shared = Store::open().into_shared();
+    let mut store = Store::open();
+    crate::permissions::clear_on_start(&mut store);
+    let shared: Shared = store.into_shared();
     let dist_dir = std::env::var_os("VIBEPLAN_DIST_DIR")
         .filter(|d| !d.is_empty())
         .map(std::path::PathBuf::from)
@@ -145,6 +147,9 @@ pub fn serve() -> i32 {
                 let mut store = lock(&poll_store);
                 watcher::poll_task_watchers(&mut store, None);
                 session_sync::sync_harness_session_into_store(&mut store, &Value::Null);
+                if crate::permissions::tidy(&mut store) {
+                    store.broadcast_state();
+                }
             });
         });
     }
@@ -557,6 +562,20 @@ fn route(req: &Request, shared: &Shared, dist_dir: &Path, writer: &mut TcpStream
 
     if get && path == "/api/state" {
         return ok(lock(shared).state.clone());
+    }
+    // Permission requests from the Claude Code / Codex hook (see permissions.rs).
+    if post && path == "/api/permissions" {
+        return ok(crate::permissions::create(&mut lock(shared), &req.json()?));
+    }
+    if post && path == "/api/permissions/decide" {
+        return ok(crate::permissions::decide(&mut lock(shared), &req.json()?)?);
+    }
+    if post && path == "/api/permissions/withdraw" {
+        return ok(crate::permissions::withdraw(&mut lock(shared), req.json()?.s("id")));
+    }
+    if get && path == "/api/permissions/status" {
+        let id = req.query("id").unwrap_or("").to_string();
+        return ok(crate::permissions::status(&mut lock(shared), &id));
     }
     // Lets a client tell this board from some other server that took over a port.
     if get && path == "/api/whoami" {

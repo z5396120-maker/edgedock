@@ -213,7 +213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }.joined(separator: "\n")
         let ask = NSAlert()
         ask.messageText = "把看板接入你的 AI 编程工具？"
-        ask.informativeText = "\(list)\n\n会让这些工具把进度、提问和额度报到 VibePlan，并同步协作规则。改动前会先备份原来的设置，已有的设置不动。"
+        ask.informativeText = "\(list)\n\n会让这些工具把进度、提问和额度报到 VibePlan，并同步协作规则。Claude 和 Codex 要你批准的操作，也能直接在侧栏点「允许 / 拒绝」（看板没开时照常在原 App 里问你）。改动前会先备份原来的设置，已有的设置不动。"
         ask.addButton(withTitle: "一键接入")
         ask.addButton(withTitle: "以后再说")
         let answer = ask.runModal()

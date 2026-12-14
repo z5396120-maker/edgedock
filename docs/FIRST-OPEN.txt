@@ -21,6 +21,8 @@ VibePlan Studio · 安装与第一次打开
 3. 第一次打开后会弹出「接入 AI 编程工具」，点「一键接入」。
    它会自动找到这台 Mac 上的 Claude Code、Codex、Antigravity，把看板接进去（改动前会先备份原设置）。
    接入后，重新打开这些 AI 工具（或新开一个会话）就能在看板上看到进度。
+   Claude 或 Codex 要你批准某个操作时，侧栏上对应的书签会亮起，点开就能直接「允许 / 拒绝」；
+   Codex 要先在它自己的「设置 → Hooks」（或命令行里输入 /hooks）里信任一次 VibePlan 的钩子才会生效。
    以后想重新接入：点屏幕右上角菜单栏的 VibePlan 图标 →「接入 AI 编程工具…」。
 
 需要：Apple 芯片（M 系列）的 Mac，macOS 13 或更新；

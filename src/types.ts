@@ -31,8 +31,19 @@ export interface Agent {
   activity?: { text: string; at?: string };
   /** The Claude desktop app's "next step" box for the last turn. */
   nextStep?: { id?: string; at?: string; recap: string; ask?: string; actions?: { label?: string; action?: string }[] };
-  /** Something the session waits for you to approve in its own app (Antigravity only). */
-  pendingApproval?: { provider: string; tool?: string; detail?: string; since?: string };
+  /** Something the session waits for you to approve: in its own app (Antigravity), or on the board (Claude Code / Codex, with an id). */
+  pendingApproval?: {
+    provider: string;
+    tool?: string;
+    detail?: string;
+    since?: string;
+    /** Set when the request waits on the board itself: it can be answered from here. */
+    id?: string;
+    /** Claude offers "always allow" for this one. */
+    canAlways?: boolean;
+    /** What that "always" choice does, in Claude's terms ("以后「npm test」都允许"). */
+    alwaysLabel?: string;
+  };
   createdAt: string;
 }
 

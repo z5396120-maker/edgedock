@@ -29,6 +29,9 @@ export const api = {
   /** Open a file shown in a conversation with its usual app, or show it in Finder. */
   openSessionFile: (path: string, reveal = false) =>
     request<{ ok: boolean }>('/api/session-file/open', { method: 'POST', body: JSON.stringify({ path, reveal }) }),
+  /** Answer a permission request a Claude Code / Codex session is waiting on. */
+  decidePermission: (id: string, behavior: 'allow' | 'deny', always = false) =>
+    request<{ ok: boolean }>('/api/permissions/decide', { method: 'POST', body: JSON.stringify({ id, behavior, always }) }),
   /** Bring a session up in the app it runs in (Codex, Claude). */
   openSession: (sessionId: string) =>
     request<{ ok: boolean }>('/api/sessions/open', { method: 'POST', body: JSON.stringify({ sessionId }) }),

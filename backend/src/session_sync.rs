@@ -3158,7 +3158,9 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
                     }
                     changed = true;
                 }
-                if owner.at("pendingApproval") != &session.approval {
+                // A request waiting on the board (it carries an id) is kept by permissions.rs.
+                let from_board = owner.at("pendingApproval").t("id");
+                if !from_board && owner.at("pendingApproval") != &session.approval {
                     if session.approval.is_null() {
                         if let Some(o) = owner.as_object_mut() {
                             o.remove("pendingApproval");

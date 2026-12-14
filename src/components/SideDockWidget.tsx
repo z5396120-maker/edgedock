@@ -167,6 +167,20 @@ function loadRailPrefs(): RailPrefs {
   }
 }
 
+/** "想要运行命令": what a permission request is about, by tool. */
+const TOOL_ACTION: Record<string, string> = {
+  Bash: '运行命令',
+  Monitor: '运行命令',
+  Edit: '修改文件',
+  MultiEdit: '修改文件',
+  Write: '写入文件',
+  NotebookEdit: '修改笔记本',
+  apply_patch: '修改文件',
+  WebFetch: '访问网页',
+  WebSearch: '搜索网页',
+  Read: '读取文件',
+};
+
 /** "回到原会话": the server opens the session in the app it runs in. Codex threads and
  * Claude Code sessions (desktop or terminal) can be opened; Antigravity has no such link. */
 function nativeOpener(m: Agent): { label: string; run: () => void } | null {
@@ -1889,18 +1903,42 @@ export function SideDockWidget({
                 );
               })()}
               {master?.pendingApproval && (() => {
+                const ask = master.pendingApproval;
                 const opener = nativeOpener(master);
-                const appName = master.pendingApproval.provider === 'antigravity' ? 'Antigravity' : clientOf(master).name;
+                const appName = ask.provider === 'antigravity' ? 'Antigravity' : clientOf(master).name;
+                const toolLabel = TOOL_ACTION[ask.tool || ''] || (ask.tool?.startsWith('mcp__') ? '调用工具' : ask.tool ? `使用 ${ask.tool}` : '');
+                const answer = (behavior: 'allow' | 'deny', always = false) => {
+                  if (!ask.id) return;
+                  setSubmitting(true);
+                  setSendError(null);
+                  api
+                    .decidePermission(ask.id, behavior, always)
+                    .catch(() => setSendError(`perm:${ask.id}`))
+                    .finally(() => setSubmitting(false));
+                };
                 return (
-                  <div className="dock-approval" role="status">
+                  <div className={`dock-approval ${ask.id ? 'is-actionable' : ''}`} role="status">
                     <span className="dock-approval-text">
-                      <strong>{appName} 有个操作等你批准</strong>
-                      {master.pendingApproval.detail && <code>{master.pendingApproval.detail}</code>}
+                      <strong>{appName} 想要{toolLabel || '执行一个操作'}，等你批准</strong>
+                      {ask.detail && <code title={ask.detail}>{ask.detail}</code>}
+                      {sendError === `perm:${ask.id}` && <span role="alert" className="dock-send-error">没送到，可能已在 {appName} 里回答过了。</span>}
                     </span>
-                    {opener && (
-                      <button type="button" className="ask-btn is-primary" onClick={opener.run}>
-                        去 {appName} 批准
-                      </button>
+                    {ask.id ? (
+                      <span className="dock-approval-actions">
+                        <button type="button" className="ask-btn" disabled={submitting} onClick={() => answer('deny')}>拒绝</button>
+                        {ask.canAlways && (
+                          <button type="button" className="ask-btn" disabled={submitting} onClick={() => answer('allow', true)} title="和 Claude 自己的「不再询问」选项一样">
+                            {ask.alwaysLabel || '以后都允许'}
+                          </button>
+                        )}
+                        <button type="button" className="ask-btn is-primary" disabled={submitting} onClick={() => answer('allow')}>允许</button>
+                      </span>
+                    ) : (
+                      opener && (
+                        <button type="button" className="ask-btn is-primary" onClick={opener.run}>
+                          去 {appName} 批准
+                        </button>
+                      )
                     )}
                   </div>
                 );
@@ -2124,7 +2162,9 @@ export function SideDockWidget({
             : asking
             ? '等你回答选择题'
             : approving
-            ? '等你在原 app 批准'
+            ? m.pendingApproval?.id
+              ? '等你批准（点开就能批）'
+              : '等你在原 app 批准'
             : scope.mHasAlert
             ? '等你回复'
             : isRunning
