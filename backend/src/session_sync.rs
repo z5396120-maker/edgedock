@@ -2784,6 +2784,64 @@ fn json_or_null(v: &Value) -> String {
 /// Keys: `sessionsDir`, `projectsDir`, `maxSessions`, `includeEphemeral` (Claude);
 /// `brainDir`, `includeAntigravity`; `codexSessionsDir`, `includeCodex`; `maxAgeMs`;
 /// `autoCreateTracks`. Extras: `nowMs`, `homeDir`.
+/// One session, one live state. When a session has moved on to another task on the board, its
+/// older tasks stop speaking for it: they get its live state instead of an old snapshot, and an
+/// old "running" / "等你验收" / "等你回复" that the session has since left behind is closed, so
+/// it cannot keep a bookmark busy or waiting on you.
+fn settle_older_tracks(state: &mut Value, sid: &str, current: usize, live: &Value) -> bool {
+    let current_at = {
+        let t = &state.arr("tracks")[current];
+        t.opt_s("updatedAt").or_else(|| t.opt_s("createdAt")).unwrap_or("").to_string()
+    };
+    let mut changed = false;
+    let mut closed: Vec<String> = Vec::new();
+    for (i, track) in state.arr_mut("tracks").iter_mut().enumerate() {
+        let same = track.s("sessionId") == sid || track.at("harnessSession").s("sessionId") == sid;
+        if i == current || !same {
+            continue;
+        }
+        if track.at("harnessSession") != live {
+            track.set("harnessSession", live.clone());
+            changed = true;
+        }
+        let at = track.opt_s("updatedAt").or_else(|| track.opt_s("createdAt")).unwrap_or("").to_string();
+        let left_behind = !current_at.is_empty() && at.as_str() < current_at.as_str();
+        if left_behind && matches!(track.s("status"), "running" | "review_ready" | "needs_input") {
+            track.set("status", "done");
+            if let Some(o) = track.as_object_mut() {
+                o.remove("pendingPrompt");
+            }
+            closed.push(track.s("id").to_string());
+            changed = true;
+        }
+    }
+    // A master still shown as waiting on you only because of an old task: let it go.
+    let waiting: HashSet<String> = state
+        .arr("tracks")
+        .iter()
+        .filter(|t| matches!(t.s("status"), "review_ready" | "needs_input"))
+        .filter_map(|t| t.opt_s("ownerAgentId").map(str::to_string))
+        .collect();
+    for agent in state.arr_mut("agents").iter_mut() {
+        if matches!(agent.s("status"), "reviewing" | "waiting_human")
+            && agent.s("role") == "master"
+            && !waiting.contains(agent.s("id"))
+            && (agent.s("sessionId") == sid)
+        {
+            agent.set("status", "idle");
+            changed = true;
+        }
+    }
+    if !closed.is_empty() {
+        for task in state.arr_mut("tasks").iter_mut() {
+            if closed.iter().any(|id| task.s("trackId") == id) && matches!(task.s("status"), "running" | "blocked") {
+                task.set("status", "pending");
+            }
+        }
+    }
+    changed
+}
+
 pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Value {
     let clock = Clock::from_options(options);
     let custom_claude_only = (options.t("sessionsDir") || options.t("projectsDir"))
@@ -2947,6 +3005,9 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
                 }
                 (track.get("ownerAgentId").cloned(), track.t("autoSynced"), track.get("title").cloned())
             };
+            if settle_older_tracks(state, sid, ti, &public_session) {
+                changed = true;
+            }
             let is_busy = session.is_busy();
             if let Some(ai) = find_agent_idx(state, owner_id.as_ref()) {
                 let owner = &mut state.arr_mut("agents")[ai];
@@ -4726,6 +4787,29 @@ mod tests {
         let parsed = parse_codex_file(Path::new(&path), &path).unwrap();
         let texts: Vec<&str> = parsed.messages.iter().map(|m| m.content.as_str()).collect();
         assert_eq!(texts, ["修一下登录", "登录已修好"]);
+    }
+
+    #[test]
+    fn older_tasks_of_a_session_stop_speaking_for_it() {
+        let live = json!({"sessionId":"codex-1","status":"idle"});
+        let mut state = json!({
+            "tracks": [
+                {"id":"old","sessionId":"codex-1","status":"review_ready","updatedAt":"2026-12-12T08:00:00Z","pendingPrompt":{"x":1},
+                 "harnessSession":{"sessionId":"codex-1","status":"busy"}},
+                {"id":"new","sessionId":"codex-1","status":"done","updatedAt":"2026-12-14T10:48:00Z"},
+                {"id":"other","sessionId":"claude-2","status":"running","updatedAt":"2026-12-01T00:00:00Z"}
+            ],
+            "tasks": [{"id":"t1","trackId":"old","status":"running"},{"id":"t2","trackId":"other","status":"running"}]
+        });
+        assert!(settle_older_tracks(&mut state, "codex-1", 1, &live));
+        let old = &state.arr("tracks")[0];
+        assert_eq!(old.s("status"), "done");
+        assert_eq!(old.at("harnessSession").s("status"), "idle");
+        assert!(old.at("pendingPrompt").is_null());
+        assert_eq!(state.arr("tracks")[2].s("status"), "running");
+        assert_eq!(state.arr("tasks")[0].s("status"), "pending");
+        assert_eq!(state.arr("tasks")[1].s("status"), "running");
+        assert!(!settle_older_tracks(&mut state, "codex-1", 1, &live));
     }
 
     #[test]

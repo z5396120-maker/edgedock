@@ -857,8 +857,10 @@ export function SideDockWidget({
   const renderTaskLeaf = (rawTask: Task, stepIdx?: number) => {
     const inMember = stepIdx === undefined;
     // The plan says this step is under way, but its session has written nothing lately.
-    const paused = !inMember && Boolean(selectedMaster?.sessionId) &&
-      selectedMaster?.status !== 'working' && rawTask.status === 'running';
+    // A step left "running" inside a task that is already over has stopped as well.
+    const trackOver = tracks.find((tr) => tr.id === rawTask.trackId)?.status === 'done';
+    const paused = rawTask.status === 'running' && (trackOver || (!inMember && Boolean(selectedMaster?.sessionId) &&
+      selectedMaster?.status !== 'working'));
     const task: Task = rawTask;
     const assignee = agentsById.get(task.assignedAgentId);
     const showOwner = !inMember && assignee?.role === 'sub';
