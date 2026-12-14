@@ -702,3 +702,63 @@
 .bookmark-dock-root:not(.is-light) .dock-tab-pin-badge { --pin-ring: #2c2c2e; background: #e5e5ea; color: #1c1c1e; }
 .bookmark-dock-root.is-light .dock-tab-pin-badge { background: #3a3a3c; color: #fff; }
 .bookmark-dock-root .dock-tab.is-out .dock-tab-pin-badge { right: -2px; bottom: -2px; width: 13px; height: 13px; }
+
+/* Live state, same colours as before: running breathes blue with a light running round its
+   ring, waiting-on-you blinks amber, error stays red, done / idle stay still. The tint sits
+   under the content so it works in every skin. */
+.bookmark-dock-root .dock-tab-slot > .dock-tab { isolation: isolate; }
+.bookmark-dock-root .dock-tab-slot > .dock-tab::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--bm, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+.bookmark-dock-root .dock-tab-slot > .dock-tab.is-running::after { animation: vpTabBreathe 2.6s ease-in-out infinite; }
+.bookmark-dock-root .dock-tab-slot > .dock-tab.is-alert::after { animation: vpTabBlink 1.1s ease-in-out infinite; }
+.bookmark-dock-root .dock-tab-slot > .dock-tab.is-error::after { opacity: 0.22; }
+@keyframes vpTabBreathe { 0%, 100% { opacity: 0.08; } 50% { opacity: 0.26; } }
+@keyframes vpTabBlink { 0%, 100% { opacity: 0.1; } 50% { opacity: 0.45; } }
+
+.bookmark-dock-root .dock-tab-ring::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+  -webkit-mask: radial-gradient(circle, transparent 0 7.75px, #000 8.25px);
+  mask: radial-gradient(circle, transparent 0 7.75px, #000 8.25px);
+}
+.bookmark-dock-root .dock-tab.is-out .dock-tab-ring::after,
+.bookmark-dock-root .chat-head .chat-head-ring::after {
+  -webkit-mask: radial-gradient(circle, transparent 0 10.75px, #000 11.25px);
+  mask: radial-gradient(circle, transparent 0 10.75px, #000 11.25px);
+}
+/* Running: a short bright arc travels round the ring. */
+.bookmark-dock-root .dock-tab.is-running .dock-tab-ring::after,
+.bookmark-dock-root .chat-head-ring.is-running::after {
+  opacity: 1;
+  background: conic-gradient(from 0deg, transparent 0 68%, color-mix(in srgb, var(--bm) 40%, #fff) 88%, transparent 100%);
+  animation: vpRingSpin 1.4s linear infinite;
+}
+/* Waiting on you: the whole ring pulses amber. */
+.bookmark-dock-root .dock-tab.is-alert .dock-tab-ring::before,
+.bookmark-dock-root .chat-head-ring.is-alert::before {
+  background: var(--bm);
+  animation: vpRingPulse 1.1s ease-in-out infinite;
+}
+.bookmark-dock-root .dock-tab.is-error .dock-tab-ring::before { background: var(--bm); }
+@keyframes vpRingSpin { to { transform: rotate(360deg); } }
+@keyframes vpRingPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .bookmark-dock-root .dock-tab-slot > .dock-tab::after,
+  .bookmark-dock-root .dock-tab-ring::before,
+  .bookmark-dock-root .dock-tab-ring::after { animation: none !important; }
+  .bookmark-dock-root .dock-tab-slot > .dock-tab.is-running::after { opacity: 0.18; }
+  .bookmark-dock-root .dock-tab-slot > .dock-tab.is-alert::after { opacity: 0.35; }
+}
