@@ -772,3 +772,33 @@
 .bookmark-dock-root .chat-avatar.has-icon img { width: 26px; height: 26px; display: block; }
 /* Sessions list rows lead with the same icon-in-ring as the bookmarks. */
 .bookmark-dock-root .dock-sessions-name .dock-tab-ring { margin-right: 2px; }
+
+/* The panel's progress bar matches the rings: same thickness, same grey track, status colour,
+   a light sweeping along it while running, blinking while it waits on you. */
+.bookmark-dock-root .dock-current-meter[class*='tone-'] {
+  position: relative;
+  height: 2.75px;
+  background: color-mix(in srgb, var(--text-muted, #8e8e93) 30%, transparent);
+}
+.bookmark-dock-root .dock-current-meter.tone-running { --bm: var(--s-blue, #38bdf8); }
+.bookmark-dock-root .dock-current-meter.tone-done { --bm: var(--s-green, #34d399); }
+.bookmark-dock-root .dock-current-meter.tone-alert { --bm: var(--s-amber, #f59e0b); }
+.bookmark-dock-root.is-light .dock-current-meter.tone-running { --bm: var(--s-blue, #0284c7); }
+.bookmark-dock-root.is-light .dock-current-meter.tone-done { --bm: var(--s-green, #059669); }
+.bookmark-dock-root.is-light .dock-current-meter.tone-alert { --bm: var(--s-amber, #d97706); }
+.bookmark-dock-root .dock-current-meter[class*='tone-'] > span { position: relative; overflow: hidden; background: var(--bm); }
+.bookmark-dock-root .dock-current-meter.tone-running > span::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--bm) 40%, #fff), transparent);
+  animation: vpBarSweep 1.4s linear infinite;
+}
+.bookmark-dock-root .dock-current-meter.tone-alert > span { animation: vpRingPulse 1.1s ease-in-out infinite; }
+.bookmark-dock-root .dock-current-pct { font-variant-numeric: tabular-nums; }
+@keyframes vpBarSweep { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) {
+  .bookmark-dock-root .dock-current-meter > span,
+  .bookmark-dock-root .dock-current-meter > span::after { animation: none !important; }
+}

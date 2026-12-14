@@ -1330,18 +1330,20 @@ export function SideDockWidget({
           )}
 
           {/* Chat with the opened task's master */}
-          {masterChatOpen && (() => { const chatClient = clientOf(master || { name: '', model: '' }); return (
+          {masterChatOpen && (() => {
+            const chatClient = clientOf(master || { name: '', model: '' });
+            const headTone =
+              master?.pendingQuestion || master?.pendingApproval
+                ? 'alert'
+                : master?.status === 'working' || activeThreadSession?.status === 'busy'
+                ? 'running'
+                : 'done';
+            return (
             <section className="bookmark-popover master-chat-subcard">
               <div className="chat-head">
                 {/* The same icon and ring as this session's bookmark, so the two read as one. */}
                 <span
-                  className={`dock-tab-ring chat-head-ring is-${
-                    master?.pendingQuestion || master?.pendingApproval
-                      ? 'alert'
-                      : master?.status === 'working' || activeThreadSession?.status === 'busy'
-                      ? 'running'
-                      : 'done'
-                  }`}
+                  className={`dock-tab-ring chat-head-ring is-${headTone}`}
                   aria-hidden="true"
                   style={{ '--p': overallProgress } as CSSProperties}
                 >
@@ -1397,7 +1399,7 @@ export function SideDockWidget({
                   <span className="dock-step-count">
                     {currentTasks.filter((t) => t.status === 'done').length}/{currentTasks.length} 步
                   </span>
-                  <span className="dock-current-meter" aria-hidden="true">
+                  <span className={`dock-current-meter tone-${headTone}`} aria-hidden="true">
                     <span style={{ width: `${overallProgress}%` }} />
                   </span>
                   <strong className="dock-current-pct">{overallProgress}%</strong>
