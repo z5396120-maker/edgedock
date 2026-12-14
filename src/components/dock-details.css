@@ -1039,3 +1039,5 @@ html .bookmark-dock-root .dock-tab-card .dock-tab-flyout.dock-tools-flyout { wid
 .bookmark-dock-root .dock-qh { --qm-ok: var(--s-green, #30d158); --qm-warn: var(--s-amber, #ff9f0a); --qm-low: var(--s-red, #ff453a); }
 .bookmark-dock-root .dock-q-metarow { display: flex; align-items: center; gap: 6px; }
 .bookmark-dock-root .dock-q-metarow .dock-q-eye { margin-top: 0; }
+
+.bookmark-dock-root .dock-sessions-empty { padding: 6px 8px 8px; font-size: 11.5px; color: var(--text-muted); }

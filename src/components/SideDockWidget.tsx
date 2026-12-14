@@ -2454,20 +2454,21 @@ export function SideDockWidget({
               })()}
           <span className="dock-card-rule" aria-hidden="true" />
           <div className="dock-card-actions">
-          {offRailMasters.length > 0 && (
+          {(
             <div
               data-tab="sessions"
               className={`dock-card-btn dock-tab-sessions-half ${hoveredTab === 'sessions' ? 'is-on' : ''}`}
               onMouseEnter={() => setHoveredTab('sessions')}
-              aria-label={`会话 · 另有 ${offRailMasters.length} 个`}
+              aria-label={offRailMasters.length ? `会话 · 另有 ${offRailMasters.length} 个` : '会话 · 都在侧栏上'}
             >
               <span className="dock-card-ico">
                 <List size={12} />
-                <span className="dock-card-count">{offRailMasters.length}</span>
+                {offRailMasters.length > 0 && <span className="dock-card-count">{offRailMasters.length}</span>}
               </span>
               {hoveredTab === 'sessions' && (
                 <div className="dock-tab-flyout dock-sessions-list">
-                  <div className="dock-quota-head"><span>会话 · 不在侧栏的 {offRailMasters.length} 个</span></div>
+                  <div className="dock-quota-head"><span>{offRailMasters.length ? `会话 · 不在侧栏的 ${offRailMasters.length} 个` : '会话'}</span></div>
+                  {offRailMasters.length === 0 && <div className="dock-sessions-empty">所有会话都在侧栏上了</div>}
                   {offRailMasters.slice(0, 40).map((m) => {
                     const info = sessionInfo(m);
                     const client = clientOf(m);
