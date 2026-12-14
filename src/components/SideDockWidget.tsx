@@ -1,6 +1,7 @@
 import { createPortal } from 'react-dom';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { api } from '../api';
+import { MessageText } from './MessageText';
 import { QuestionCard } from './QuestionCard';
 import {
   AlertTriangle,
@@ -470,6 +471,9 @@ export function SideDockWidget({
   const [showSubs, setShowSubs] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  // Follow new messages only while you are at the bottom, as the agent apps do: reading an
+  // earlier reply is not interrupted by the next one arriving.
+  const chatAtBottom = useRef(true);
 
   const hasRunningTasks = tasks.some((t) => t.status === 'running');
   useEffect(() => {
@@ -495,8 +499,13 @@ export function SideDockWidget({
     setShowSubs(false);
   }, [openMasterNonce, targetMaster]);
 
+  // Another conversation opens at its latest message.
   useEffect(() => {
-    if (dockState === 'expanded' && masterChatOpen) {
+    chatAtBottom.current = true;
+  }, [selectedMasterId]);
+
+  useEffect(() => {
+    if (dockState === 'expanded' && masterChatOpen && chatAtBottom.current) {
       chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [masterMessages.length, dockState, masterChatOpen]);
@@ -1686,7 +1695,13 @@ export function SideDockWidget({
             })()}
               </div>
 
-              <div className="popover-chat-list">
+              <div
+                className="popover-chat-list"
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  chatAtBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+                }}
+              >
                 {scopedMasterMessages.length === 0 ? (
                   <div style={{ fontSize: 11.5, color: 'var(--text-muted)', padding: '12px 4px', textAlign: 'center' }}>
                     此主线暂无对话记录，直接输入即可精准发送给 {master?.name || '当前主控'}。
@@ -1724,7 +1739,7 @@ export function SideDockWidget({
                         })}
                       </span>
                     </div>
-                    <div className="chat-text">{msg.content}</div>
+                    <MessageText text={msg.content} markdown={msg.role === 'master'} />
 
                     {msg.role === 'master' &&
                       msg.kind === 'decision' &&
@@ -1789,6 +1804,12 @@ export function SideDockWidget({
                   </div>
                 ))}
                 </>)}
+                {master?.status === 'working' && master.activity?.text && !master.pendingQuestion && (
+                  <div className="chat-activity" role="status" aria-live="polite">
+                    <span className="chat-activity-dot" aria-hidden="true" />
+                    <span className="chat-activity-text">正在{master.activity.text}</span>
+                  </div>
+                )}
                 <div ref={chatEndRef} />
               </div>
 

@@ -27,6 +27,8 @@ export interface Agent {
   pendingQuestion?: PendingQuestion;
   /** Files it sent you and pictures you sent it in the conversation, newest last. */
   sessionFiles?: { path: string; name: string; image: boolean; from: 'agent' | 'user'; at?: string; caption?: string }[];
+  /** What the session is doing right now (its latest tool call), while it works. */
+  activity?: { text: string; at?: string };
   /** The Claude desktop app's "next step" box for the last turn. */
   nextStep?: { id?: string; at?: string; recap: string; ask?: string; actions?: { label?: string; action?: string }[] };
   /** Something the session waits for you to approve in its own app (Antigravity only). */

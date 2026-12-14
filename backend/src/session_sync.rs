@@ -23,6 +23,10 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_TAIL_BYTES: u64 = 512 * 1024;
+/// Messages are shown whole in the session panel (long ones fold there); these only guard
+/// against a pasted log filling the saved board.
+const MAX_USER_CHARS: usize = 8000;
+const MAX_REPLY_CHARS: usize = 24000;
 const MAX_HEAD_BYTES: u64 = 8 * 1024;
 /// Codex puts its whole base prompt in the first line (`session_meta`), ~30 KB in practice.
 const MAX_FIRST_LINE_BYTES: u64 = 1024 * 1024;
@@ -882,6 +886,35 @@ struct ClaudeTail {
     next_step: Value,
     /// Files it sent you and pictures you sent it, newest last.
     files: Vec<Value>,
+    /// What it is doing right now (its latest tool call), `{ text, at }`, or Null once it has
+    /// answered.
+    activity: Value,
+}
+
+/// "运行：跑测试" / "读取 App.tsx": a tool call in a few words, or None for bookkeeping calls
+/// the user does not need to see.
+fn describe_tool_call(name: &str, input: &Value) -> Option<String> {
+    let base = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+    let short = |t: &str| u16_prefix(js_trim(t.lines().next().unwrap_or("")), 60).to_string();
+    let text = match name {
+        "Bash" => format!("运行：{}", short(input.opt_s("description").unwrap_or_else(|| input.s("command")))),
+        "Read" => format!("读取 {}", base(input.s("file_path"))),
+        "Edit" | "MultiEdit" => format!("修改 {}", base(input.s("file_path"))),
+        "Write" => format!("写入 {}", base(input.s("file_path"))),
+        "NotebookEdit" => format!("修改 {}", base(input.s("notebook_path"))),
+        "Grep" | "Glob" => format!("搜索 {}", short(input.s("pattern"))),
+        "WebSearch" => format!("搜索网页：{}", short(input.s("query"))),
+        "WebFetch" => "读取网页".to_string(),
+        "Agent" | "Task" => format!("派子代理：{}", short(input.s("description"))),
+        "AskUserQuestion" => "等你回答问题".to_string(),
+        "ToolSearch" | "TodoWrite" | "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" => return None,
+        n if n.contains("ccd_turn__") || n.contains("vibeplan__") || n.contains("ccd_session__mark_chapter") => return None,
+        n if n.contains("computer-use__") => "操作电脑上的 App".to_string(),
+        n if n.contains("Browser__") || n.contains("claude-in-chrome__") => "操作浏览器".to_string(),
+        n if n.starts_with("mcp__") => format!("调用 {}", n.rsplit("__").next().unwrap_or(n)),
+        n => format!("调用 {n}"),
+    };
+    Some(text)
 }
 
 /// A file or picture shown in a conversation: `{ path, name, image, from, at, caption? }`.
@@ -982,6 +1015,7 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
     let mut task_map: Vec<(String, Step)> = Vec::new();
     let mut question = Value::Null;
     let mut next_step = Value::Null;
+    let mut activity = Value::Null;
     let mut files: Vec<Value> = Vec::new();
 
     for (idx, line) in raw.split('\n').enumerate() {
@@ -1006,7 +1040,7 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
                 external_id: format!("claude-u:{id}"),
                 role: "user",
                 kind: None,
-                content: u16_prefix(&text, 800).to_string(),
+                content: u16_prefix(&text, MAX_USER_CHARS).to_string(),
                 timestamp: truthy_clone(entry.at("timestamp")),
             });
             last_user_prompt = text;
@@ -1048,7 +1082,7 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
                         external_id: format!("claude-u:{}", uuid_or_idx()),
                         role: "user",
                         kind: None,
-                        content: u16_prefix(&text, 800).to_string(),
+                        content: u16_prefix(&text, MAX_USER_CHARS).to_string(),
                         timestamp: ts,
                     });
                 }
@@ -1071,14 +1105,14 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
                                     external_id: ext_id,
                                     role: "master",
                                     kind: Some("brief"),
-                                    content: u16_prefix(&text, 1200).to_string(),
+                                    content: u16_prefix(&text, MAX_REPLY_CHARS).to_string(),
                                     timestamp: ts,
                                 });
                             }
                             Some(&at) => {
                                 let existing = &mut items[at];
                                 if u16_len(&text) >= u16_len(&existing.content) {
-                                    existing.content = u16_prefix(&text, 1200).to_string();
+                                    existing.content = u16_prefix(&text, MAX_REPLY_CHARS).to_string();
                                     existing.timestamp = ts;
                                 }
                             }
@@ -1109,6 +1143,23 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
                         }
                     }
                     _ => {}
+                }
+            }
+        }
+
+        // ── what it is doing right now ──
+        if role.as_str() == Some("assistant") {
+            if let Some(blocks) = msg.at("content").as_array() {
+                let mut called = false;
+                for b in blocks.iter().filter(|b| b.at("type").as_str() == Some("tool_use")) {
+                    called = true;
+                    if let Some(text) = describe_tool_call(b.s("name"), b.at("input")) {
+                        activity = json!({ "text": text, "at": entry.at("timestamp").clone() });
+                    }
+                }
+                // A reply with no tool call ends the turn.
+                if !called && blocks.iter().any(|b| b.at("type").as_str() == Some("text")) {
+                    activity = Value::Null;
                 }
             }
         }
@@ -1251,7 +1302,7 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
         steps = tail_slice(&all, 12).to_vec();
     }
     steps.truncate(12);
-    ClaudeTail { conclusions: final_replies_only(items), plan: PlanInfo { steps, model, last_user_prompt }, question, next_step, files: newest_files(files, 8) }
+    ClaudeTail { conclusions: final_replies_only(items), plan: PlanInfo { steps, model, last_user_prompt }, question, next_step, files: newest_files(files, 8), activity }
 }
 
 fn claude_tail(jsonl_path: &str) -> Arc<ClaudeTail> {
@@ -1318,6 +1369,8 @@ struct Session {
     next_step: Value,
     /// Files and pictures shown in the conversation, newest last.
     files: Vec<Value>,
+    /// What it is doing right now, `{ text, at }`, or Null.
+    activity: Value,
 }
 
 /// A sub-agent found in a session's own logs (never self-reported).
@@ -1747,7 +1800,7 @@ fn parse_agy_file(path: &Path) -> Option<AgyParsed> {
                     external_id: format!("agy-u:{}", step_index_or(&entry, "step_index", messages.len())),
                     role: "user",
                     kind: None,
-                    content: u16_prefix(&text, 800).to_string(),
+                    content: u16_prefix(&text, MAX_USER_CHARS).to_string(),
                     timestamp: ts,
                 });
                 last_user_prompt = text;
@@ -2188,7 +2241,7 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
                     external_id: format!("codex-u:{}", step_index_or(&entry, "ordinal", messages.len())),
                     role: "user",
                     kind: None,
-                    content: u16_prefix(&text, 800).to_string(),
+                    content: u16_prefix(&text, MAX_USER_CHARS).to_string(),
                     timestamp: ts,
                 });
                 last_user_prompt = text;
@@ -2197,7 +2250,7 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
                     external_id: format!("codex-a:{}", step_index_or(&entry, "ordinal", messages.len())),
                     role: "master",
                     kind: Some("brief"),
-                    content: u16_prefix(&text, 1200).to_string(),
+                    content: u16_prefix(&text, MAX_REPLY_CHARS).to_string(),
                     timestamp: ts,
                 });
             }
@@ -2903,6 +2956,7 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
             s.steps = tail.plan.steps.clone();
             s.question = tail.question.clone();
             s.next_step = tail.next_step.clone();
+            s.activity = tail.activity.clone();
             s.files = tail.files.clone();
             if let Some(path) = s.jsonl_path.as_deref().filter(|_| s.alive) {
                 s.subagents = claude_running_subagents(path, &clock);
@@ -3082,6 +3136,18 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
                     }
                     changed = true;
                 }
+                // Only while it works: an idle session is doing nothing.
+                let activity = if session.status == "idle" { Value::Null } else { session.activity.clone() };
+                if owner.at("activity") != &activity {
+                    if activity.is_null() {
+                        if let Some(o) = owner.as_object_mut() {
+                            o.remove("activity");
+                        }
+                    } else {
+                        owner.set("activity", activity);
+                    }
+                    changed = true;
+                }
                 if owner.at("nextStep") != &session.next_step {
                     if session.next_step.is_null() {
                         if let Some(o) = owner.as_object_mut() {
@@ -3226,6 +3292,18 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
         for item in &extracted {
             let scoped_ext_id = format!("{}:{}", u16_prefix(sid, 8), item.external_id);
             if existing_ext_ids.contains(&scoped_ext_id) || existing_ext_ids.contains(&item.external_id) {
+                // A reply saved while it was still being written, or cut by an older version:
+                // keep the whole of it.
+                if let Some(saved) = state.arr_mut("masterMessages").iter_mut().find(|m| {
+                    let ext = m.s("externalId");
+                    ext == scoped_ext_id || ext == item.external_id
+                }) {
+                    let old = saved.s("content").to_string();
+                    if u16_len(&item.content) > u16_len(&old) && item.content.starts_with(js_trim(&old)) {
+                        saved.set("content", item.content.clone());
+                        changed = true;
+                    }
+                }
                 continue;
             }
             let timestamp = item.timestamp_value(&clock);
@@ -4868,6 +4946,22 @@ mod tests {
         let tail = parse_claude_tail(&raw);
         let texts: Vec<&str> = tail.conclusions.iter().map(|m| m.content.as_str()).collect();
         assert_eq!(texts, ["修一下侧栏", "侧栏已修好"]);
+    }
+
+    #[test]
+    fn claude_activity_follows_tool_calls() {
+        let lines = [
+            json!({"type":"user","uuid":"u1","message":{"role":"user","content":"跑一下测试"}}),
+            json!({"type":"assistant","timestamp":"t1","message":{"id":"a1","role":"assistant","content":[
+                {"type":"tool_use","id":"t1","name":"Bash","input":{"command":"npm test","description":"Run the tests"}}]}}),
+            json!({"type":"assistant","message":{"id":"a2","role":"assistant","content":[
+                {"type":"tool_use","id":"t2","name":"mcp__ccd_turn__update_plan","input":{}}]}}),
+        ];
+        let raw: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        assert_eq!(parse_claude_tail(&raw).activity.s("text"), "运行：Run the tests");
+        let done = raw + &json!({"type":"assistant","message":{"id":"a3","role":"assistant","content":[{"type":"text","text":"测试都过了"}]}}).to_string();
+        assert!(parse_claude_tail(&done).activity.is_null());
+        assert_eq!(describe_tool_call("Read", &json!({"file_path":"/a/b/App.tsx"})).unwrap(), "读取 App.tsx");
     }
 
     #[test]
