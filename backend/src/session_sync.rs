@@ -3317,6 +3317,97 @@ pub fn forward_chat_to_cli_session(harness_session: &Value, bin: &str, message: 
     res
 }
 
+/// Codex desktop's "Follow-up behavior" while a task runs: queue, steer or interrupt
+/// (`[desktop] followUpQueueMode` in ~/.codex/config.toml; steer when not set).
+fn codex_follow_up_mode(home: &str) -> String {
+    let text = fs::read_to_string(node_join(&node_join(home, ".codex"), "config.toml")).unwrap_or_default();
+    let mut in_desktop = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_desktop = line == "[desktop]";
+        } else if in_desktop {
+            if let Some(v) = line.strip_prefix("followUpQueueMode") {
+                return v.trim_start_matches([' ', '=']).trim().trim_matches('"').to_string();
+            }
+        }
+    }
+    "steer".to_string()
+}
+
+/// The running Antigravity app's local service, from the hub file it leaves for its own
+/// `agy` command line: (port, csrf token), newest first.
+fn antigravity_hubs(home: &str) -> Vec<(u64, String)> {
+    let dir = node_join(&node_join(&node_join(home, ".gemini"), "antigravity"), "daemon");
+    let mut files: Vec<(SystemTime, PathBuf)> = fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.starts_with("hub_") && n.ends_with(".json")
+        })
+        .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH), e.path()))
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files
+        .into_iter()
+        .filter_map(|(_, p)| {
+            let v: Value = serde_json::from_str(&fs::read_to_string(p).ok()?).ok()?;
+            let port = v.get("httpPort")?.as_u64()?;
+            let token = v.get("csrfToken")?.as_str()?.to_string();
+            Some((port, token))
+        })
+        .collect()
+}
+
+/// A board message for a Codex / Antigravity conversation that is in the middle of a task,
+/// handed over the way that app's own box would. Ok(note for the chat) or Err(reason).
+///   Codex: its queue (the only way in from outside); the note says so when its setting is steer.
+///   Antigravity: straight into the conversation; the app applies its own default.
+pub fn deliver_mid_task(harness_session: &Value, message: &str, options: &Value) -> Result<String, String> {
+    let sid = harness_session.s("sessionId");
+    let raw_id = sid.strip_prefix("codex-").or_else(|| sid.strip_prefix("agy-")).unwrap_or(sid);
+    let home = home_base(options);
+    if harness_session.s("provider") == "codex" {
+        let bin = options.opt_s("codexBin").map(str::to_string).or_else(|| {
+            find_agent_cli(
+                &["codex"],
+                &[
+                    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex".to_string(),
+                    "/Applications/Codex.app/Contents/Resources/codex".to_string(),
+                ],
+            )
+        });
+        let Some(bin) = bin else { return Err("这台电脑上没找到 Codex 的命令行".to_string()) };
+        let res = run_forward_cli(&bin, &["queue", "--thread", raw_id, "--message", message], None, 60_000);
+        if res.s("mode") != "resumed" {
+            return Err(res.s("error").to_string());
+        }
+        return Ok(match codex_follow_up_mode(&home).as_str() {
+            "queue" => "Codex 正在执行任务，已按它的设置排上队，这一步做完会接着处理。".to_string(),
+            _ => "Codex 的设置是在任务中补发，但它的会话只能在 Codex 自己的窗口里补发；从看板只能排队：已排上队，这一步做完会接着处理。"
+                .to_string(),
+        });
+    }
+    let hubs = antigravity_hubs(&home);
+    if hubs.is_empty() {
+        return Err("Antigravity 没在运行".to_string());
+    }
+    let body = json!({ "cascadeId": raw_id, "items": [{ "text": message }] });
+    let mut last = String::new();
+    for (port, token) in hubs {
+        let url = format!("http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage");
+        match ureq::post(&url).set("x-codeium-csrf-token", &token).timeout(Duration::from_secs(20)).send_json(body.clone()) {
+            Ok(_) => return Ok("已交给 Antigravity，按它自己的设置处理（排队或在当前任务里补发）。".to_string()),
+            Err(ureq::Error::Status(code, resp)) => {
+                last = format!("{code} {}", u16_prefix(&resp.into_string().unwrap_or_default(), 200));
+            }
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(last)
+}
+
 // ───────────────────────────────────── tests ─────────────────────────────────────
 
 #[cfg(test)]
