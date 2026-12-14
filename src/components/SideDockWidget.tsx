@@ -2170,6 +2170,13 @@ export function SideDockWidget({
               <span className="dock-tab-progress" aria-hidden="true">
                 <span style={{ width: `${scope.mProgress}%` }} />
               </span>
+              {!isOut && (
+                // The app's icon inside a ring: the ring's colour is the status, how far
+                // round it goes is how much of the plan is done.
+                <span className="dock-tab-ring" aria-hidden="true" style={{ '--p': scope.mProgress } as CSSProperties}>
+                  <img src={`/app-icons/${client.cls}.png`} alt="" draggable={false} />
+                </span>
+              )}
               {!isOut && <span className="dock-tab-short" aria-hidden="true">{shortTitle}</span>}
               <span className="dock-tab-body" aria-hidden={!isOut}>
                 <span className="dock-tab-title">{rowTitle}</span>

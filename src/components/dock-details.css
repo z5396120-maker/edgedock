@@ -610,19 +610,38 @@
   color: var(--text-muted);
 }
 
-/* Which app a bookmark belongs to is the colour of its edge line only: Claude dusty rose,
-   Codex mist blue, Antigravity sage (muted, never competing with status colours). The status still shows as the dot and the progress line. */
-.bookmark-dock-root .dock-tab.app-claude { --app: #c4907a; }
-.bookmark-dock-root .dock-tab.app-codex { --app: #8394b0; }
-.bookmark-dock-root .dock-tab.app-agy { --app: #8aae9c; }
-.bookmark-dock-root .dock-tab-slot > .dock-tab[class*='app-'] {
-  box-shadow: inset 3px 0 0 var(--app);
+/* A bookmark shows its app's icon inside a progress ring (the ring's colour is the status)
+   and the start of its title. No tint, no edge line, no separate dot or progress bar. */
+.bookmark-dock-root .dock-tab-slot > .dock-tab:not(.is-out)::before,
+.bookmark-dock-root .dock-tab-slot > .dock-tab:not(.is-out) .dock-tab-progress { display: none; }
+.bookmark-dock-root .dock-tab-ring {
+  --ring-track: color-mix(in srgb, var(--text-muted, #8e8e93) 24%, transparent);
+  position: relative;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
 }
-.bookmark-dock-root.left .dock-tab-slot > .dock-tab[class*='app-'] {
-  box-shadow: inset -3px 0 0 var(--app);
+.bookmark-dock-root .dock-tab-ring::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(var(--bm, #8e8e93) calc(var(--p, 0) * 1%), var(--ring-track) 0);
+  -webkit-mask: radial-gradient(circle, transparent 0 8.25px, #000 8.75px);
+  mask: radial-gradient(circle, transparent 0 8.25px, #000 8.75px);
 }
-.bookmark-dock-root .dock-tab-slot > .dock-tab[class*='app-'] .dock-tab-short {
+.bookmark-dock-root .dock-tab-ring img {
+  width: 13px;
+  height: 13px;
+  border-radius: 3.5px;
+  display: block;
+  pointer-events: none;
+}
+.bookmark-dock-root .dock-tab-slot > .dock-tab .dock-tab-short {
   flex: 1;
+  min-width: 0;
   max-width: none;
   text-overflow: clip;
 }
