@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { api } from '../api';
+import { QuestionCard } from './QuestionCard';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -1641,6 +1642,22 @@ export function SideDockWidget({
                 <div ref={chatEndRef} />
               </div>
 
+              {master?.pendingQuestion ? (<div className="dock-ask-slot">
+                  <QuestionCard
+                    key={master.pendingQuestion.toolUseId}
+                    pending={master.pendingQuestion}
+                    disabled={submitting}
+                    onSubmit={(text) => {
+                      setSubmitting(true);
+                      onMasterChat({
+                        message: text,
+                        ...(currentPrimaryTrack ? { trackId: currentPrimaryTrack.id } : {}),
+                      })
+                        .catch(() => setSendError(draftKey))
+                        .finally(() => setSubmitting(false));
+                    }}
+                  />
+              </div>) : (
               <form className="dock-chat-composer" onSubmit={handleSendChat}>
                 {sendError === draftKey && <span role="alert" className="dock-send-error">发送失败，草稿已保留。请重试。</span>}
                 <div className="composer-input-row">
@@ -1665,6 +1682,7 @@ export function SideDockWidget({
                   </button>
                 </div>
               </form>
+              )}
             </section>
           ); })()}
         </div>
@@ -1790,9 +1808,12 @@ export function SideDockWidget({
           // A master bound to a live session is running only while that session is busy;
           // a step left "running" by a session that went quiet does not count.
           const isRunning = m.sessionId ? m.status === 'working' : scope.mIsWorking;
-          const tone = hasError ? 'error' : scope.mHasAlert || needsReview ? 'alert' : isRunning ? 'running' : 'done';
+          const asking = Boolean(m.pendingQuestion);
+          const tone = hasError ? 'error' : asking || scope.mHasAlert || needsReview ? 'alert' : isRunning ? 'running' : 'done';
           const statusText = hasError
             ? '出错 / 卡住'
+            : asking
+            ? '等你回答选择题'
             : scope.mHasAlert
             ? '等你回复'
             : needsReview

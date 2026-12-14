@@ -876,6 +876,8 @@ struct ClaudeTail {
     /// Every conclusion message found in the tail (callers take the last N).
     conclusions: Vec<Msg>,
     plan: PlanInfo,
+    /// The multiple-choice question the session is waiting on (`AskUserQuestion`), or Null.
+    question: Value,
 }
 
 fn parse_claude_tail(raw: &str) -> ClaudeTail {
@@ -886,6 +888,7 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
     let mut model: Option<String> = None;
     let mut last_user_prompt = String::new();
     let mut task_map: Vec<(String, Step)> = Vec::new();
+    let mut question = Value::Null;
 
     for (idx, line) in raw.split('\n').enumerate() {
         let trimmed = js_trim(line);
@@ -969,6 +972,40 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
             }
         }
 
+        // ── a question waiting for an answer ──
+        if let Some(blocks) = msg.at("content").as_array() {
+            for b in blocks {
+                match b.at("type").as_str() {
+                    Some("tool_use") if b.at("name").as_str() == Some("AskUserQuestion") => {
+                        let questions = b.at("input").at("questions");
+                        if questions.as_array().is_some_and(|q| !q.is_empty()) {
+                            question = json!({
+                                "toolUseId": b.at("id").clone(),
+                                "askedAt": entry.at("timestamp").clone(),
+                                "questions": questions.clone(),
+                            });
+                        }
+                    }
+                    Some("tool_result")
+                        if question.is_object() && b.at("tool_use_id") == question.at("toolUseId") =>
+                    {
+                        question = Value::Null;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Anything the user typed after the question also settles it.
+        if question.is_object() && role.as_str() == Some("user") {
+            let typed = match msg.at("content") {
+                Value::String(s) => !js_trim(s).is_empty(),
+                c => c.as_array().is_some_and(|bl| bl.iter().any(|b| b.at("type").as_str() == Some("text"))),
+            };
+            if typed && !entry.t("toolUseResult") && entry.at("isMeta").as_bool() != Some(true) {
+                question = Value::Null;
+            }
+        }
+
         // ── plan / model / last prompt ──
         if let Some(m) = msg.at("model").as_str().filter(|m| !m.is_empty()) {
             model = Some(m.to_string());
@@ -1043,7 +1080,7 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
         steps = tail_slice(&all, 12).to_vec();
     }
     steps.truncate(12);
-    ClaudeTail { conclusions: final_replies_only(items), plan: PlanInfo { steps, model, last_user_prompt } }
+    ClaudeTail { conclusions: final_replies_only(items), plan: PlanInfo { steps, model, last_user_prompt }, question }
 }
 
 fn claude_tail(jsonl_path: &str) -> Arc<ClaudeTail> {
@@ -1102,6 +1139,8 @@ struct Session {
     messages: Vec<Msg>,
     /// Sub-agents this session is running right now, straight from its logs.
     subagents: Vec<RealSub>,
+    /// A multiple-choice question the session is waiting on, or Null.
+    question: Value,
 }
 
 /// A sub-agent found in a session's own logs (never self-reported).
@@ -2548,6 +2587,7 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
             };
             s.model = tail.plan.model.clone();
             s.steps = tail.plan.steps.clone();
+            s.question = tail.question.clone();
             if let Some(path) = s.jsonl_path.as_deref().filter(|_| s.alive) {
                 s.subagents = claude_running_subagents(path, &clock);
             }
@@ -2698,6 +2738,16 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
                     && owner.at("lastActivityAt").as_str() != Some(session.updated_at.as_str())
                 {
                     owner.set("lastActivityAt", session.updated_at.as_str());
+                    changed = true;
+                }
+                if owner.at("pendingQuestion") != &session.question {
+                    if session.question.is_null() {
+                        if let Some(o) = owner.as_object_mut() {
+                            o.remove("pendingQuestion");
+                        }
+                    } else {
+                        owner.set("pendingQuestion", session.question.clone());
+                    }
                     changed = true;
                 }
                 if owner_auto {
@@ -4245,6 +4295,18 @@ mod tests {
         let bin = tmp.write(".local/bin/claude", format!("#!/bin/sh\n{script}\n"));
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
         tmp.0.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn claude_question_waits_until_answered() {
+        let ask = r#"{"timestamp":"2026-12-14T08:00:00Z","message":{"role":"assistant","id":"m1","content":[{"type":"tool_use","id":"tu1","name":"AskUserQuestion","input":{"questions":[{"question":"用哪种？","header":"方式","multiSelect":false,"options":[{"label":"A (Recommended)","description":"甲"},{"label":"B","description":"乙"}]}]}}]}}"#;
+        let tail = parse_claude_tail(ask);
+        assert_eq!(tail.question.at("toolUseId").as_str(), Some("tu1"));
+        assert_eq!(tail.question.at("questions").as_array().map(|q| q.len()), Some(1));
+        let answered = format!("{ask}\n{}", r#"{"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"ok"}]},"toolUseResult":{}}"#);
+        assert!(parse_claude_tail(&answered).question.is_null());
+        let typed = format!("{ask}\n{}", r#"{"message":{"role":"user","content":"不用了"}}"#);
+        assert!(parse_claude_tail(&typed).question.is_null());
     }
 
     #[cfg(unix)]

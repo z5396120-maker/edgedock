@@ -357,3 +357,115 @@ html .bookmark-dock-root.left .dock-tab-pin { left: auto; right: 2px; transform:
   .bookmark-dock-root { --g-sheet: rgb(30, 33, 44); }
   .bookmark-dock-root.is-light { --g-sheet: rgb(252, 252, 254); }
 }
+
+/* ---------- A question the session is waiting on (as in the original app) ---------- */
+.bookmark-dock-root .ask-card {
+  margin-top: 2px;
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--g-fill);
+  box-shadow: inset 0 0 0 0.5px var(--g-line), inset 0 1px 0 var(--g-hi);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.bookmark-dock-root .ask-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+.bookmark-dock-root .ask-tab,
+.bookmark-dock-root .ask-chip {
+  padding: 2px 9px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--g-fill);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.bookmark-dock-root .ask-chip { align-self: flex-start; cursor: default; }
+.bookmark-dock-root .ask-tab.is-on { background: var(--g-accent); color: #fff; }
+.bookmark-dock-root .ask-tab.is-done:not(.is-on)::after { content: " ✓"; }
+.bookmark-dock-root .ask-question { margin: 0; font-size: 13px; font-weight: 650; line-height: 1.5; }
+.bookmark-dock-root .ask-options { display: flex; flex-direction: column; gap: 5px; }
+.bookmark-dock-root .ask-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 0.5px var(--g-line);
+  transition: background-color 0.12s ease, box-shadow 0.12s ease;
+}
+.bookmark-dock-root .ask-option:hover { background: var(--g-fill-hover); }
+.bookmark-dock-root .ask-option.is-on {
+  background: color-mix(in srgb, var(--g-accent) 12%, transparent);
+  box-shadow: inset 0 0 0 1.5px var(--g-accent);
+}
+.bookmark-dock-root .ask-key {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--g-fill-hover);
+  color: var(--text-muted);
+  font: 600 11px/1 ui-monospace, monospace;
+}
+.bookmark-dock-root .ask-key.is-box { border-radius: 6px; }
+.bookmark-dock-root .ask-option.is-on .ask-key { background: var(--g-accent); color: #fff; }
+.bookmark-dock-root .ask-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.bookmark-dock-root .ask-label { font-weight: 600; line-height: 20px; }
+.bookmark-dock-root .ask-rec {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--s-green) 16%, transparent);
+  color: var(--s-green);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.bookmark-dock-root .ask-desc { font-size: 11.5px; line-height: 1.5; color: var(--text-muted); }
+.bookmark-dock-root .ask-other { align-items: center; cursor: text; }
+.bookmark-dock-root .ask-other input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+.bookmark-dock-root .ask-other input::placeholder { color: var(--text-dim); }
+.bookmark-dock-root .ask-foot { display: flex; align-items: center; gap: 6px; }
+.bookmark-dock-root .ask-hint { margin-right: auto; font-size: 11px; color: var(--text-dim); }
+.bookmark-dock-root .ask-btn {
+  height: 28px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--g-fill-hover);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.bookmark-dock-root .ask-btn.is-primary { background: var(--g-accent); color: #fff; }
+.bookmark-dock-root .ask-btn:disabled { opacity: 0.45; cursor: default; }
+/* The question takes the composer's place, as in the original app. */
+.bookmark-dock-root .dock-ask-slot {
+  flex: none;
+  max-height: 58%;
+  overflow-y: auto;
+  padding: 8px 12px 12px;
+  scrollbar-width: thin;
+}

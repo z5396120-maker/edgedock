@@ -23,6 +23,8 @@ export interface Agent {
   cwd?: string;
   /** When the agent's own session last wrote anything (synced sessions only). */
   lastActivityAt?: string;
+  /** A multiple-choice question this session is waiting on (read from its own log). */
+  pendingQuestion?: PendingQuestion;
   createdAt: string;
 }
 
@@ -348,3 +350,14 @@ export const TRACK_STATUS_LABEL: Record<TrackStatus, string> = {
   done: '已完成',
   superseded: '已作废',
 };
+
+export interface PendingQuestion {
+  toolUseId: string;
+  askedAt?: string;
+  questions: {
+    question: string;
+    header?: string;
+    multiSelect?: boolean;
+    options: { label: string; description?: string }[];
+  }[];
+}
