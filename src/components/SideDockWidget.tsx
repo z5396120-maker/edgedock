@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { api } from '../api';
 import { QuestionCard } from './QuestionCard';
@@ -422,19 +423,30 @@ export function SideDockWidget({
   const railOrderRef = useRef<string[]>([]);
   // Dragging a bookmark up or down the rail: where it started, and where it would land.
   const [railDrag, setRailDrag] = useState<{
-    id: string; startY: number; dy: number; moved: boolean;
-    /** Pointer at the far screen edge: letting go moves the whole rail to that side. */
-    toSide?: boolean;
+    id: string; startX: number; startY: number; dy: number; moved: boolean;
+    /** Dragged sideways: the whole rail is being moved to the other side. `gx` is the
+     * pointer, `armed` means it is past the middle, so letting go switches sides. */
+    side?: boolean; gx?: number; armed?: boolean;
     /** Where it started, where it would land, slot centres and spacing measured at press. */
     from: number; to: number; centers: number[]; pitch: number;
   } | null>(null);
   const [railLanded, setRailLanded] = useState(false);
+  // In the desktop app the rail's window covers only one side of the screen, so the app
+  // itself draws the outline that follows the pointer and decides where it lands.
+  const sideBridge = (window as Window & { webkit?: { messageHandlers?: { vibeplan?: { postMessage: (b: unknown) => void } } } })
+    .webkit?.messageHandlers?.vibeplan;
+  useEffect(() => {
+    const w = window as Window & { __vibeplanSideDragEnd?: () => void };
+    w.__vibeplanSideDragEnd = () => setRailDrag((d) => (d?.side ? null : d));
+    return () => { delete w.__vibeplanSideDragEnd; };
+  }, []);
   // Esc or leaving the window drops nothing: the bookmark goes back where it was.
   useEffect(() => {
     if (!railDrag) return;
     const cancel = (e?: KeyboardEvent) => {
       if (e && e.key !== 'Escape') return;
       e?.preventDefault();
+      sideBridge?.postMessage({ sideDrag: 'cancel' });
       suppressClickRef.current = true;
       window.setTimeout(() => { suppressClickRef.current = false; }, 0);
       setRailDrag(null);
@@ -2130,12 +2142,9 @@ export function SideDockWidget({
           return (
             <div
               key={m.id}
-              className={`dock-tab-slot ${railDrag?.moved ? 'is-sorting' : ''} ${railDrag?.moved && railDrag.id === m.id ? 'is-dragging' : ''} ${railDrag?.toSide && railDrag.id === m.id ? 'is-side-arm' : ''} ${railLanded ? 'is-landed' : ''}`}
+              className={`dock-tab-slot ${railDrag?.moved ? 'is-sorting' : ''} ${railDrag?.moved && railDrag.id === m.id ? 'is-dragging' : ''} ${railDrag?.side && railDrag.id === m.id ? 'is-side-drag' : ''} ${railLanded ? 'is-landed' : ''}`}
               style={slotStyle}
             >
-            {railDrag?.toSide && railDrag.id === m.id && (
-              <span className="dock-side-hint" role="status">松手移到{dockSide === 'right' ? '左' : '右'}侧</span>
-            )}
             <button
               type="button"
               data-tab={m.id}
@@ -2156,21 +2165,30 @@ export function SideDockWidget({
                 const centers = slots.map((el) => el.offsetTop + el.offsetHeight / 2);
                 const from = slotIndex;
                 const pitch = centers.length > 1 ? (centers[centers.length - 1] - centers[0]) / (centers.length - 1) : 36;
-                setRailDrag({ id: m.id, startY: e.clientY, dy: 0, moved: false, from, to: from, centers, pitch });
+                setRailDrag({ id: m.id, startX: e.clientX, startY: e.clientY, dy: 0, moved: false, from, to: from, centers, pitch });
               }}
               onPointerMove={(e) => {
                 if (!railDrag || railDrag.id !== m.id) return;
                 const dy = e.clientY - railDrag.startY;
-                // Dragged all the way to the other edge of the screen?
-                const scr = window.screen as Screen & { availLeft?: number };
-                const left0 = scr.availLeft ?? 0;
-                const toSide = dockSide === 'right' ? e.screenX <= left0 + 12 : e.screenX >= left0 + scr.availWidth - 12;
-                if (toSide !== !!railDrag.toSide) {
-                  setRailDrag({ ...railDrag, moved: true, toSide, dy: 0, to: railDrag.from });
+                const dx = e.clientX - railDrag.startX;
+                // Sideways, toward the middle of the screen: move the whole rail instead.
+                const inward = dockSide === 'right' ? -dx : dx;
+                if (!railDrag.side && inward > 24 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                  if (sideBridge) {
+                    const r = e.currentTarget.closest('.dock-tabs')?.getBoundingClientRect();
+                    sideBridge.postMessage({ sideDrag: 'start', rail: r ? [r.x, r.y, r.width, r.height] : [] });
+                  }
+                  setRailDrag({ ...railDrag, moved: true, side: true, dy: 0, to: railDrag.from, gx: e.clientX });
                   setHoveredTab(null);
                   return;
                 }
-                if (toSide) return;
+                if (railDrag.side) {
+                  if (!sideBridge) {
+                    const armed = dockSide === 'right' ? e.clientX < window.innerWidth / 2 : e.clientX > window.innerWidth / 2;
+                    setRailDrag({ ...railDrag, gx: e.clientX, armed });
+                  }
+                  return;
+                }
                 if (railDrag.moved || Math.abs(dy) > 6) {
                   const { centers, from } = railDrag;
                   const at = (centers[from] ?? 0) + dy;
@@ -2187,8 +2205,11 @@ export function SideDockWidget({
                 // The click that ends a drag is not a click; any later one is.
                 suppressClickRef.current = true;
                 window.setTimeout(() => { suppressClickRef.current = false; }, 0);
-                if (drag.toSide) {
-                  onToggleSide();
+                if (drag.side) {
+                  // The desktop app decides from where the pointer really is; the page only
+                  // knows in a browser.
+                  if (sideBridge) sideBridge.postMessage({ sideDrag: 'end' });
+                  else if (drag.armed) onToggleSide();
                   return;
                 }
                 // Land without animating the slots back from their preview offsets.
@@ -2272,6 +2293,33 @@ export function SideDockWidget({
 
         {/* Tools group below a thin line: quotas, then sessions list + tools in one tab. */}
         <div className="dock-rail-sep" aria-hidden="true" />
+        {railDrag?.side && !sideBridge && railDrag.gx != null && (() => {
+          const rail = document.querySelector('.bookmark-dock-root .dock-tabs')?.getBoundingClientRect();
+          if (!rail) return null;
+          const target = dockSide === 'right' ? 'left' : 'right';
+          return createPortal(
+            <div className={`dock-side-overlay ${document.querySelector('.bookmark-dock-root.is-light') ? 'is-light' : ''}`} aria-hidden="true">
+              {railDrag.armed && (
+                <div
+                  className={`dock-side-slot at-${target}`}
+                  style={{ top: rail.y, height: rail.height, width: rail.width }}
+                >
+                  <span>松手移到{target === 'left' ? '左' : '右'}侧</span>
+                </div>
+              )}
+              <div
+                className={`dock-side-ghost ${railDrag.armed ? 'is-armed' : ''}`}
+                style={{
+                  top: rail.y,
+                  height: rail.height,
+                  width: rail.width,
+                  left: Math.min(Math.max(0, railDrag.gx - rail.width / 2), window.innerWidth - rail.width),
+                }}
+              />
+            </div>,
+            document.body
+          );
+        })()}
 
         {/* One card at the bottom: quota meters on top (touch for the full rows), then the
             sessions list and the tools as two small icons. */}

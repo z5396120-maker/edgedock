@@ -12,6 +12,55 @@ final class FloatingPanel: NSPanel {
     override var canBecomeMain: Bool { true }
 }
 
+/// Drawn while a bookmark is dragged sideways: an outline of the rail that follows the
+/// pointer, and once past the middle of the screen a dashed spot where it will land.
+final class SideDragView: NSView {
+    var ghost: NSRect = .zero
+    var slot: NSRect?
+    var slotLabel = ""
+    var light = false
+    override var isFlipped: Bool { false }
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.clear.set()
+        dirtyRect.fill()
+        let blue = NSColor(red: 0.04, green: 0.52, blue: 1, alpha: 1)
+        if let slot {
+            let p = NSBezierPath(roundedRect: slot.insetBy(dx: 1, dy: 1), xRadius: 12, yRadius: 12)
+            blue.withAlphaComponent(0.13).setFill()
+            p.fill()
+            p.lineWidth = 2
+            p.setLineDash([7, 5], count: 2, phase: 0)
+            blue.setStroke()
+            p.stroke()
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+                .foregroundColor: NSColor.white,
+            ]
+            // One character per line, top to bottom, on a blue chip.
+            let chars = slotLabel.map { String($0) }
+            let lineH: CGFloat = 16
+            let chipH = CGFloat(chars.count) * lineH + 14
+            let chip = NSRect(x: slot.midX - 13, y: slot.midY - chipH / 2, width: 26, height: chipH)
+            blue.setFill()
+            NSBezierPath(roundedRect: chip, xRadius: 8, yRadius: 8).fill()
+            for (i, c) in chars.enumerated() {
+                let str = NSAttributedString(string: c, attributes: attrs)
+                let size = str.size()
+                str.draw(at: NSPoint(x: chip.midX - size.width / 2, y: chip.maxY - 7 - lineH * CGFloat(i + 1) + (lineH - size.height) / 2))
+            }
+        }
+        if ghost.width > 0 {
+            let p = NSBezierPath(roundedRect: ghost.insetBy(dx: 0.75, dy: 0.75), xRadius: 12, yRadius: 12)
+            let ink = light ? NSColor.black : NSColor.white
+            (light ? NSColor.black.withAlphaComponent(0.05) : NSColor.white.withAlphaComponent(0.1)).setFill()
+            p.fill()
+            p.lineWidth = 1.5
+            ink.withAlphaComponent(slot == nil ? 0.55 : 0.3).setStroke()
+            p.stroke()
+        }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKDownloadDelegate {
     /// A staged build runs beside the everyday one on a port and data file of its own.
     private let port: Int = (Bundle.main.infoDictionary?["VibePlanPort"] as? Int) ?? 3456
@@ -45,6 +94,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     /// Holds the frosted backing with the web view on top of it.
     private var floatingContainer: NSView!
     private var lastReportedPointer: NSPoint?
+    /// Moving the rail to the other side: the see-through window that draws the outline,
+    /// the rail's size, and whether letting go now switches sides.
+    private var sideDragWindow: NSPanel?
+    private var sideDragView: SideDragView?
+    private var sideDragRail: NSRect?
+    private var sideDragArmed = false
 
     private let voice = VoiceInput()
 
@@ -280,6 +335,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             }
             return
         }
+        if sideDragRail != nil {
+            // The drag keeps the window listening wherever the pointer goes; letting go of
+            // the button ends it even if the page never hears about it.
+            if floatingPanel.ignoresMouseEvents { floatingPanel.ignoresMouseEvents = false }
+            if NSEvent.pressedMouseButtons & 1 == 0 {
+                finishSideDrag(commit: true)
+            } else {
+                updateSideDrag()
+            }
+            return
+        }
         let mouse = NSEvent.mouseLocation
         let inside: Bool
         if currentRects.isEmpty || currentHasModal {
@@ -337,6 +403,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             case "start": voice.start(client: client)
             case "stop": voice.stop()
             default: voice.toggle(client: client)
+            }
+            return
+        }
+        if let phase = body["sideDrag"] as? String {
+            switch phase {
+            case "start":
+                let r = (body["rail"] as? [Double]) ?? []
+                startSideDrag(rail: r.count >= 4 ? NSRect(x: r[0], y: r[1], width: r[2], height: r[3]) : nil)
+            case "end": finishSideDrag(commit: true)
+            default: finishSideDrag(commit: false)
             }
             return
         }
@@ -496,6 +572,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
 
     // MARK: - Menu Actions
+    // MARK: - Moving the rail to the other side
+
+    private func startSideDrag(rail: NSRect?) {
+        guard currentLayoutMode == "dock", sideDragRail == nil,
+              let screen = floatingPanel.screen ?? NSScreen.main else { return }
+        let frame = floatingPanel.frame
+        // Page points from the top-left of the web view, to screen points.
+        let r = rail ?? NSRect(x: 0, y: 0, width: 72, height: 400)
+        sideDragRail = NSRect(x: frame.minX + r.minX, y: frame.maxY - r.maxY, width: r.width, height: r.height)
+        sideDragArmed = false
+        let visible = screen.visibleFrame
+        let win = sideDragWindow ?? {
+            let w = NSPanel(contentRect: visible, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            w.isOpaque = false
+            w.backgroundColor = .clear
+            w.hasShadow = false
+            w.ignoresMouseEvents = true
+            w.level = .floating
+            w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            w.hidesOnDeactivate = false
+            let v = SideDragView(frame: NSRect(origin: .zero, size: visible.size))
+            v.autoresizingMask = [.width, .height]
+            w.contentView = v
+            sideDragView = v
+            sideDragWindow = w
+            return w
+        }()
+        win.setFrame(visible, display: false)
+        sideDragView?.light = currentTone == "light"
+        win.order(.above, relativeTo: floatingPanel.windowNumber)
+        updateSideDrag()
+    }
+
+    private func updateSideDrag() {
+        guard let rail = sideDragRail, let win = sideDragWindow, let view = sideDragView else { return }
+        let area = win.frame
+        let mouse = NSEvent.mouseLocation
+        let goingLeft = currentDockSide == "right"
+        sideDragArmed = goingLeft ? mouse.x < area.midX : mouse.x > area.midX
+        // In the overlay's own points.
+        let y = rail.minY - area.minY
+        let gx = min(max(0, mouse.x - area.minX - rail.width / 2), area.width - rail.width)
+        view.ghost = NSRect(x: gx, y: y, width: rail.width, height: rail.height)
+        view.slot = sideDragArmed
+            ? NSRect(x: goingLeft ? 6 : area.width - rail.width - 6, y: y, width: rail.width, height: rail.height)
+            : nil
+        view.slotLabel = goingLeft ? "松手移到左侧" : "松手移到右侧"
+        view.needsDisplay = true
+    }
+
+    private func finishSideDrag(commit: Bool) {
+        guard sideDragRail != nil else { return }
+        let switchSide = commit && sideDragArmed
+        sideDragRail = nil
+        sideDragArmed = false
+        sideDragWindow?.orderOut(nil)
+        webView.evaluateJavaScript("window.__vibeplanSideDragEnd && window.__vibeplanSideDragEnd()", completionHandler: nil)
+        if switchSide { sendDesktopCommand("toggleSide") }
+        updateClickThrough()
+    }
+
     private func sendDesktopCommand(_ cmd: String) {
         webView.evaluateJavaScript("window.__vibeplanDesktopCommand && window.__vibeplanDesktopCommand('\(cmd)');", completionHandler: nil)
     }
