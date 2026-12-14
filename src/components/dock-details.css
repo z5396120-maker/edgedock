@@ -881,3 +881,7 @@ html .bookmark-dock-root .dock-tab-quota-bars .dock-rail-qtrack { height: 9px; }
 html .bookmark-dock-root .dock-tab-quota:not(.is-out) { padding: 7px 6px 6px; }
 /* The card's bars use the same colours. */
 .bookmark-dock-root .dock-qfill { background: var(--s-green, #30d158); }
+
+/* A question to read here and answer in the original app: options are not buttons. */
+.bookmark-dock-root .ask-option:disabled { cursor: default; opacity: 1; }
+.bookmark-dock-root .ask-option:disabled:hover { background: inherit; }

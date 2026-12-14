@@ -9,9 +9,13 @@ export function QuestionCard({
   pending,
   disabled,
   onSubmit,
+  answerIn,
 }: {
   pending: PendingQuestion;
   disabled: boolean;
+  /** Set when the question can only be answered in the original app (Claude's question dialog
+   * takes no outside answer): the options are shown to read, and the button opens that app. */
+  answerIn?: { app: string; open: () => void };
   /** text: the answer as a message; answers[i]: what was picked / written for question i. */
   onSubmit: (text: string, answers: { selected: string[]; other: string }[]) => void;
 }) {
@@ -85,6 +89,7 @@ export function QuestionCard({
               role={q.multiSelect ? 'checkbox' : 'radio'}
               aria-checked={on}
               className={`ask-option ${on ? 'is-on' : ''}`}
+              disabled={Boolean(answerIn)}
               onClick={() => toggle(opt.label)}
             >
               <span className={`ask-key ${q.multiSelect ? 'is-box' : ''}`}>{on ? '✓' : n + 1}</span>
@@ -98,7 +103,7 @@ export function QuestionCard({
             </button>
           );
         })}
-        <label className={`ask-option ask-other ${other[at].trim() ? 'is-on' : ''}`}>
+        {!answerIn && <label className={`ask-option ask-other ${other[at].trim() ? 'is-on' : ''}`}>
           <span className="ask-key">{q.options.length + 1}</span>
           <input
             value={other[at]}
@@ -130,8 +135,26 @@ export function QuestionCard({
               {last ? '发送' : '下一题'}
             </button>
           )}
-        </label>
+        </label>}
       </div>
+      {answerIn ? (
+      <div className="ask-foot">
+        <span className="ask-hint">{answerIn.app} 的选择题只能在 {answerIn.app} 里点选，这里先看题</span>
+        {at > 0 && (
+          <button type="button" className="ask-btn" onClick={() => setAt(at - 1)}>
+            上一题
+          </button>
+        )}
+        {!last && (
+          <button type="button" className="ask-btn" onClick={() => setAt(at + 1)}>
+            下一题
+          </button>
+        )}
+        <button type="button" className="ask-btn is-primary" onClick={answerIn.open}>
+          去 {answerIn.app} 回答
+        </button>
+      </div>
+      ) : (
       <div className="ask-foot">
         <span className="ask-hint">{q.multiSelect ? '可多选' : '单选'} · 回答会送回原会话</span>
         {at > 0 && (
@@ -154,6 +177,7 @@ export function QuestionCard({
           </button>
         )}
       </div>
+      )}
     </section>
   );
 }

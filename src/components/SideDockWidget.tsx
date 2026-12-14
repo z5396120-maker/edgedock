@@ -1873,6 +1873,13 @@ export function SideDockWidget({
                     key={master.pendingQuestion.toolUseId}
                     pending={master.pendingQuestion}
                     disabled={submitting}
+                    answerIn={(() => {
+                      // Claude's question dialog takes no answer from outside: a reply sent from
+                      // here only arrives after it is closed. Send the user there instead.
+                      if (master.pendingQuestion.provider) return undefined;
+                      const opener = nativeOpener(master);
+                      return opener ? { app: 'Claude', open: opener.run } : undefined;
+                    })()}
                     onSubmit={(text, answers) => {
                       setSubmitting(true);
                       setSendError(null);
