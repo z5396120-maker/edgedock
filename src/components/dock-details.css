@@ -553,9 +553,9 @@
 .bookmark-dock-root .dock-tab-sessions,
 .bookmark-dock-root .dock-tab-sessions.is-out,
 .bookmark-dock-root .dock-tab-quota.is-out {
-  width: 88px;
-  min-width: 88px;
-  max-width: 88px;
+  width: 72px;
+  min-width: 72px;
+  max-width: 72px;
 }
 .bookmark-dock-root .dock-tab-slot > .dock-tab:not(.is-out) .dock-tab-body { display: none; }
 .bookmark-dock-root .dock-tab-short {
@@ -610,11 +610,11 @@
   color: var(--text-muted);
 }
 
-/* Which app a bookmark belongs to is the colour of its edge line only: Claude terracotta,
-   Codex violet, Antigravity teal. The status still shows as the dot and the progress line. */
-.bookmark-dock-root .dock-tab.app-claude { --app: #d97757; }
-.bookmark-dock-root .dock-tab.app-codex { --app: #8b5cf6; }
-.bookmark-dock-root .dock-tab.app-agy { --app: #14b8a6; }
+/* Which app a bookmark belongs to is the colour of its edge line only: Claude dusty rose,
+   Codex mist blue, Antigravity sage (muted, never competing with status colours). The status still shows as the dot and the progress line. */
+.bookmark-dock-root .dock-tab.app-claude { --app: #c4907a; }
+.bookmark-dock-root .dock-tab.app-codex { --app: #8394b0; }
+.bookmark-dock-root .dock-tab.app-agy { --app: #8aae9c; }
 .bookmark-dock-root .dock-tab-slot > .dock-tab[class*='app-'] {
   box-shadow: inset 3px 0 0 var(--app);
 }
