@@ -2291,32 +2291,26 @@ export function SideDockWidget({
               </div>
             )}
               <span className="dock-tab-quota-bars" aria-label="额度剩余">
-                {quotaLines.map((line) => (
-                  // One row per product, two columns like the panel: 5 小时 | 7 天.
-                  <span
-                    key={line.key}
-                    className="dock-rail-qrow"
-                    title={`${line.name}${line.scope ? `（${line.scope}）` : ''}：${
-                      line.windows.length
-                        ? (['5h', '7d'] as const)
-                            .map((label) => {
-                              const w = line.windows.find((x) => x.label === label);
-                              return `${label === '5h' ? '5 小时' : '7 天'} ${w ? `剩 ${w.remainingPct}%` : '—'}`;
-                            })
-                            .join(' · ')
-                        : line.note || '暂无读数'
-                    }`}
-                  >
-                    {(['5h', '7d'] as const).map((label) => {
-                      const w = line.windows.find((x) => x.label === label);
-                      return (
-                        <span key={label} className={`dock-rail-qtrack ${w ? '' : 'is-unknown'}`}>
-                          {w && <span className={quotaFillClass(w.remainingPct)} style={{ width: `${Math.max(6, w.remainingPct)}%` }} />}
-                        </span>
-                      );
-                    })}
-                  </span>
-                ))}
+                {quotaLines.map((line) => {
+                  // One bar per product: whichever of 5 小时 / 7 天 runs out first (less left).
+                  const w = line.windows.length
+                    ? line.windows.reduce((low, x) => (x.remainingPct < low.remainingPct ? x : low))
+                    : null;
+                  const span = w ? (w.label === '5h' ? '5 小时' : '7 天') : '';
+                  return (
+                    <span
+                      key={line.key}
+                      className={`dock-rail-qtrack ${w ? '' : 'is-unknown'}`}
+                      title={`${line.name}${line.scope ? `（${line.scope}）` : ''}：${
+                        w
+                          ? `${span}剩 ${w.remainingPct}%${w.resetsAtMs ? `，${formatUntil(w.resetsAtMs, nowMs)}后重置` : ''}（先用完的那个）`
+                          : line.note || '暂无读数'
+                      }`}
+                    >
+                      {w && <span className={quotaFillClass(w.remainingPct)} style={{ width: `${Math.max(4, w.remainingPct)}%` }} />}
+                    </span>
+                  );
+                })}
               </span>
           </div>
         )}

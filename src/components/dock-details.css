@@ -529,15 +529,10 @@
 .bookmark-dock-root .dock-q-name { gap: 2px; }
 .bookmark-dock-root .dock-q-title { margin-bottom: 1px; }
 
-/* Rail quota tab: one row per product, 5 小时 | 7 天 side by side, as in the panel. */
+/* Rail quota tab: one thin bar per product, coloured like the panel. */
 .bookmark-dock-root .dock-tab-quota-bars {
   gap: 4px;
   justify-content: center;
-}
-.bookmark-dock-root .dock-rail-qrow {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 3px;
 }
 .bookmark-dock-root .dock-tab-quota-bars .dock-rail-qtrack {
   display: block;
