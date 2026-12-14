@@ -2,7 +2,7 @@
 name = "vibeplan"
 version = "2.0.0"
 edition = "2021"
-license = "MIT"
+license = "PolyForm-Noncommercial-1.0.0"
 description = "VibePlan Studio backend: HTTP/SSE server, stdio MCP server and CLI in one binary."
 
 [[bin]]

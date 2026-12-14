@@ -116,4 +116,6 @@ npm test
 
 ## License
 
-[MIT](LICENSE)
+[PolyForm Noncommercial 1.0.0](LICENSE)：可以自由查看、修改、转发，个人、学习、研究和公益用途都可以；**不允许商用**，商用请先联系作者授权。
+
+本仓库此前按 MIT 发布的旧版本仍适用 MIT；从本版本起改用上述协议。
