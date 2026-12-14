@@ -2366,31 +2366,59 @@ export function SideDockWidget({
                 </div>
               </div>
             )}
-              <span className="dock-tab-quota-bars" aria-label="额度剩余">
-                {quotaLines.map((line) => {
-                  // One bar per product: whichever of 5 小时 / 7 天 runs out first (less left).
+              {(() => {
+                // One meter per subscription, each showing whichever of 5 小时 / 7 天 runs out
+                // first. It adapts to how many there are: one gets a ring and a long bar,
+                // two to five stand side by side, more show the four tightest and "+N".
+                const items = quotaLines.map((line) => {
                   const w = line.windows.length
                     ? line.windows.reduce((low, x) => (x.remainingPct < low.remainingPct ? x : low))
                     : null;
                   const span = w ? (w.label === '5h' ? '5 小时' : '7 天') : '';
+                  return {
+                    line,
+                    pct: w ? w.remainingPct : null,
+                    badge: line.key.startsWith('agy-') ? (line.scope?.startsWith('Gemini') ? 'G' : 'C') : '',
+                    title: `${line.name}${line.scope ? `（${line.scope}）` : ''}：${
+                      w
+                        ? `${span}剩 ${w.remainingPct}%${w.resetsAtMs ? `，${formatUntil(w.resetsAtMs, nowMs)}后重置` : ''}（先用完的那个）`
+                        : line.note || '暂无读数'
+                    }`,
+                  };
+                });
+                const tone = (pct: number | null) => (pct == null ? 'is-unknown' : pct <= 15 ? 'is-low' : pct <= 35 ? 'is-warn' : 'is-ok');
+                if (items.length === 1) {
+                  const it = items[0];
                   return (
-                    <span
-                      key={line.key}
-                      className={`dock-rail-qtrack ${w ? '' : 'is-unknown'}`}
-                      title={`${line.name}${line.scope ? `（${line.scope}）` : ''}：${
-                        w
-                          ? `${span}剩 ${w.remainingPct}%${w.resetsAtMs ? `，${formatUntil(w.resetsAtMs, nowMs)}后重置` : ''}（先用完的那个）`
-                          : line.note || '暂无读数'
-                      }`}
-                    >
-                      <img className="dock-rail-qicon" src={quotaIcon(line.key)} alt="" draggable={false} />
-                      <span className="dock-rail-qbar">
-                        {w && <span className={quotaFillClass(w.remainingPct)} style={{ width: `${Math.max(4, w.remainingPct)}%` }} />}
+                    <span className={`dock-quota-meter is-single ${tone(it.pct)}`} title={it.title} aria-label={it.title}>
+                      <span className="dock-tab-ring" style={{ '--p': it.pct ?? 0 } as CSSProperties}>
+                        <img src={quotaIcon(it.line.key)} alt="" draggable={false} />
                       </span>
+                      <span className="dock-qm-hbar"><span style={{ width: `${Math.max(4, it.pct ?? 0)}%` }} /></span>
                     </span>
                   );
-                })}
-              </span>
+                }
+                const shown = items.length <= 5
+                  ? items
+                  : [...items].sort((x, y) => (x.pct ?? 101) - (y.pct ?? 101)).slice(0, 4);
+                const more = items.length - shown.length;
+                return (
+                  <span className={`dock-quota-meter n-${shown.length}`} aria-label="额度剩余">
+                    {shown.map((it) => (
+                      <span key={it.line.key} className={`dock-qm-col ${tone(it.pct)}`} title={it.title}>
+                        <span className="dock-qm-cap">
+                          {it.pct != null && <span style={{ height: `${Math.max(6, it.pct)}%` }} />}
+                        </span>
+                        <span className="dock-qm-icon">
+                          <img src={quotaIcon(it.line.key)} alt="" draggable={false} />
+                          {it.badge && <b>{it.badge}</b>}
+                        </span>
+                      </span>
+                    ))}
+                    {more > 0 && <span className="dock-qm-more" title={`另有 ${more} 个，展开看全部`}>+{more}</span>}
+                  </span>
+                );
+              })()}
           </div>
         )}
 

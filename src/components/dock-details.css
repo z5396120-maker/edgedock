@@ -848,3 +848,36 @@ html .bookmark-dock-root .dock-tab-quota:not(.is-out) { height: auto; min-height
 html .bookmark-dock-root .dock-tab-quota-bars { display: flex; flex-direction: column; gap: 3px; width: 100%; }
 html .bookmark-dock-root .dock-tab-quota-bars .dock-rail-qtrack { height: 9px; }
 .bookmark-dock-root .dock-rail-qicon { width: 9px; height: 9px; }
+
+/* Rail quota tab: battery-style meters, one per subscription, adapting to how many there are.
+   Green = plenty, amber = getting low, red = nearly out. */
+.bookmark-dock-root .dock-quota-meter { --qm-ok: var(--s-green, #30d158); --qm-warn: var(--s-amber, #ff9f0a); --qm-low: var(--s-red, #ff453a);
+  --qm-track: color-mix(in srgb, var(--text-muted, #8e8e93) 30%, transparent);
+  display: flex; justify-content: center; align-items: flex-end; width: 100%; gap: 7px; }
+.bookmark-dock-root .dock-quota-meter .is-ok, .bookmark-dock-root .dock-quota-meter.is-ok { --bm: var(--qm-ok); }
+.bookmark-dock-root .dock-quota-meter .is-warn, .bookmark-dock-root .dock-quota-meter.is-warn { --bm: var(--qm-warn); }
+.bookmark-dock-root .dock-quota-meter .is-low, .bookmark-dock-root .dock-quota-meter.is-low { --bm: var(--qm-low); }
+.bookmark-dock-root .dock-qm-col { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.bookmark-dock-root .dock-qm-cap { position: relative; width: 6px; height: 24px; border-radius: 3px; overflow: hidden; background: var(--qm-track); }
+.bookmark-dock-root .dock-qm-cap > span { position: absolute; left: 0; right: 0; bottom: 0; border-radius: inherit; background: var(--bm); transition: height 0.4s ease; }
+.bookmark-dock-root .dock-qm-col.is-unknown .dock-qm-cap { background: transparent; box-shadow: inset 0 0 0 1px var(--qm-track); }
+.bookmark-dock-root .dock-qm-icon { position: relative; display: block; width: 10px; height: 10px; }
+.bookmark-dock-root .dock-qm-icon img { width: 100%; height: 100%; display: block; border-radius: 2.5px; }
+.bookmark-dock-root .dock-qm-icon b { position: absolute; right: -4px; bottom: -3px; font: 700 6px/7px -apple-system, sans-serif; padding: 0 1.5px; border-radius: 3px;
+  background: var(--text, #1d1d1f); color: var(--surface, #fff); }
+.bookmark-dock-root:not(.is-light) .dock-qm-icon b { background: #e5e5ea; color: #1c1c1e; }
+.bookmark-dock-root .dock-qm-more { align-self: center; font-size: 9px; font-weight: 600; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.bookmark-dock-root .dock-quota-meter.n-2, .bookmark-dock-root .dock-quota-meter.n-3 { gap: 9px; }
+.bookmark-dock-root .dock-quota-meter.n-2 .dock-qm-cap, .bookmark-dock-root .dock-quota-meter.n-3 .dock-qm-cap { width: 7px; }
+.bookmark-dock-root .dock-quota-meter.n-4 { gap: 7px; }
+.bookmark-dock-root .dock-quota-meter.n-5 { gap: 4px; }
+.bookmark-dock-root .dock-quota-meter.n-5 .dock-qm-cap { width: 5px; }
+.bookmark-dock-root .dock-quota-meter.n-5 .dock-qm-icon { width: 8px; height: 8px; }
+/* One subscription: its icon ring and a long bar. */
+.bookmark-dock-root .dock-quota-meter.is-single { align-items: center; gap: 6px; padding: 0 2px; }
+.bookmark-dock-root .dock-quota-meter.is-single .dock-tab-ring::before { background: conic-gradient(var(--bm) calc(var(--p, 0) * 1%), var(--qm-track) 0); }
+.bookmark-dock-root .dock-qm-hbar { flex: 1; height: 5px; border-radius: 3px; overflow: hidden; background: var(--qm-track); }
+.bookmark-dock-root .dock-qm-hbar > span { display: block; height: 100%; border-radius: inherit; background: var(--bm); }
+html .bookmark-dock-root .dock-tab-quota:not(.is-out) { padding: 7px 6px 6px; }
+/* The card's bars use the same colours. */
+.bookmark-dock-root .dock-qfill { background: var(--s-green, #30d158); }
