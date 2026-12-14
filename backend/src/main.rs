@@ -2,12 +2,14 @@
 //!
 //! * `vibeplan serve`            HTTP + SSE server (default port 3456, `PORT` overrides)
 //! * `vibeplan mcp`              stdio MCP server for Claude Code / Codex / Antigravity
+//! * `vibeplan connect`          hook the board into the AI tools on this Mac (`--check`, `--json`)
 //! * `vibeplan <cli command>`    command-line client (`status`, `report-task`, ...)
 //! * `vibeplan debug <what>`     run one collector on JSON read from stdin and print the result
 //!                               (used by the end-to-end tests; never touches the live board)
 
 mod bus;
 mod cli;
+mod connect;
 mod dispatch;
 mod http;
 mod mcp;
@@ -25,6 +27,7 @@ fn main() {
         Some("serve") => http::serve(),
         Some("mcp") => mcp::run(),
         Some("statusline") => telemetry::run_statusline(),
+        Some("connect") => connect::run(&args[1..]),
         Some("debug") => debug(args.get(1).map(String::as_str).unwrap_or("")),
         _ => cli::run(&args),
     };

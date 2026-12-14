@@ -8,7 +8,7 @@
 
 use crate::router::{js_string, js_string_or_empty};
 use crate::store::{Shared, Store};
-use crate::util::{home_dir, now_iso, project_root, take_chars, to_num, truthy, uid, V};
+use crate::util::{home_dir, now_iso, take_chars, to_num, truthy, uid, V};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::io::Read;
@@ -57,7 +57,7 @@ fn resolve_path(p: &Path) -> PathBuf {
 pub fn get_peers_file_path() -> PathBuf {
     match std::env::var_os("VIBEPLAN_PEERS_FILE") {
         Some(p) if !p.is_empty() => resolve_path(Path::new(&p)),
-        _ => resolve_path(&project_root().join("data").join("peers.json")),
+        _ => resolve_path(&crate::util::data_dir().join("peers.json")),
     }
 }
 

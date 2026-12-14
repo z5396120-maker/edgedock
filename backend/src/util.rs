@@ -135,6 +135,78 @@ pub fn parse_iso_ms(s: &str) -> Option<i64> {
     Some(ms)
 }
 
+/// The executable sits inside a downloaded `.app` with no project checkout around it: the
+/// page is in the bundle's Resources and the data lives in Application Support.
+pub fn is_bundled() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let exe = exe.canonicalize().unwrap_or(exe);
+    if !exe.to_string_lossy().contains(".app/Contents/MacOS/") {
+        return false;
+    }
+    // A release app carries its page; a development app built from a checkout does not.
+    let carries_page = exe.parent().and_then(|d| d.parent()).map(|c| c.join("Resources").join("dist").is_dir()).unwrap_or(false);
+    carries_page || !exe.ancestors().skip(1).any(|d| d.join("backend").join("Cargo.toml").is_file())
+}
+
+/// Where the board keeps its files: the folder of `VIBEPLAN_DATA_FILE`, else
+/// `VIBEPLAN_DATA_DIR`, else Application Support for a downloaded app, else `<project>/data`.
+pub fn data_dir() -> PathBuf {
+    if let Some(file) = std::env::var_os("VIBEPLAN_DATA_FILE").filter(|v| !v.is_empty()) {
+        let file = PathBuf::from(file);
+        let file = if file.is_absolute() { file } else { std::env::current_dir().unwrap_or_default().join(file) };
+        if let Some(dir) = file.parent() {
+            return dir.to_path_buf();
+        }
+    }
+    if let Some(dir) = std::env::var_os("VIBEPLAN_DATA_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    if is_bundled() {
+        return home_dir().join("Library").join("Application Support").join("VibePlan Studio");
+    }
+    project_root().join("data")
+}
+
+/// The board's default port; another free one is used when it is taken.
+pub const DEFAULT_PORT: u16 = 3456;
+
+/// File the running board writes its port to, so MCP clients and the CLI can find it.
+pub fn port_file() -> PathBuf {
+    data_dir().join("vibeplan.port")
+}
+
+/// Held by the one board that serves a data folder; a second one would overwrite its saves.
+pub fn server_lock_file() -> PathBuf {
+    data_dir().join("vibeplan-server.lock")
+}
+
+/// The board picks its own port (and writes it down) only in a downloaded app with no `PORT`
+/// given; development and tests keep the fixed port they always had.
+pub fn auto_port() -> bool {
+    std::env::var("PORT").map(|p| p.is_empty()).unwrap_or(true) && is_bundled()
+}
+
+/// Port of the running board: what it last wrote down, else the default.
+pub fn board_port() -> u16 {
+    std::fs::read_to_string(port_file())
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .filter(|p: &u16| *p != 0)
+        .unwrap_or(DEFAULT_PORT)
+}
+
+/// `http://127.0.0.1:<port>` of the running board, without a trailing slash.
+pub fn board_url() -> String {
+    format!("http://127.0.0.1:{}", board_port())
+}
+
+/// The page bundled next to a downloaded app's executable (`Contents/Resources/dist`).
+pub fn bundled_dist_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?.parent()?.join("Resources").join("dist");
+    dir.is_dir().then_some(dir)
+}
+
 pub fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)

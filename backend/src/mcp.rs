@@ -21,7 +21,7 @@ const SUPPORTED_PROTOCOL_VERSIONS: [&str; 2] = ["2025-03-26", "2024-11-05"];
 const FALLBACK_PROTOCOL_VERSION: &str = "2024-11-05";
 
 const SERVER_INSTRUCTIONS: &str = concat!(
-    "VibePlan Studio board: http://127.0.0.1:3456/.\n",
+    "VibePlan Studio board: http://127.0.0.1:3456/ (or the port the app picked).\n",
     "Rules:\n",
     "1. Align Before Coding (New Features/Tasks): First restate the user's desired outcome in plain, non-technical language, then ask clarifying questions one by one for every unclear point (with recommended options). Do NOT edit code or start execution until all points are clear and confirmed.\n",
     "2. Conclusion-Only: During execution, NEVER output intermediate thinking or process narration; output final conclusions only.\n",
@@ -205,9 +205,13 @@ pub(crate) fn base_url_from(raw: Option<String>, all: bool) -> String {
     }
 }
 
-fn base_url() -> &'static str {
-    static URL: OnceLock<String> = OnceLock::new();
-    URL.get_or_init(|| base_url_from(std::env::var("VIBEPLAN_URL").ok(), false))
+/// `VIBEPLAN_URL` when set, else wherever the local board says it is listening (it may have
+/// had to take another port, or start after this process did).
+fn base_url() -> String {
+    match std::env::var("VIBEPLAN_URL").ok().filter(|s| !s.is_empty()) {
+        Some(url) => base_url_from(Some(url), false),
+        None => util::board_url(),
+    }
 }
 
 /// Rewrites whole-number floats as integers so `1.0` serialises as `1`, like `JSON.stringify`.
@@ -371,10 +375,25 @@ pub(crate) fn decode_json_response(res: HttpResponse) -> Result<Value, String> {
 }
 
 fn probe_server() -> bool {
-    matches!(
-        http_request("GET", &format!("{}/api/state", base_url()), None, Duration::from_millis(800)),
-        Ok(r) if r.ok()
-    )
+    let explicit = std::env::var("VIBEPLAN_URL").ok().filter(|s| !s.is_empty()).is_some();
+    if explicit {
+        return matches!(
+            http_request("GET", &format!("{}/api/state", base_url()), None, Duration::from_millis(800)),
+            Ok(r) if r.ok()
+        );
+    }
+    // Our own board, on this data folder: not whatever else answers on that port now.
+    let Ok(res) = http_request("GET", &format!("{}/api/whoami", base_url()), None, Duration::from_millis(800)) else {
+        return false;
+    };
+    if !res.ok() {
+        return false;
+    }
+    let Ok(v) = decode_json_response(res) else { return false };
+    let want = util::data_dir();
+    let want = want.canonicalize().unwrap_or(want);
+    v.get("app").and_then(Value::as_str) == Some("vibeplan")
+        && v.get("dataDir").and_then(Value::as_str).map(std::path::PathBuf::from) == Some(want)
 }
 
 /// `new URL(url)` reduced to what the auto-start rule needs: `(hostname, port)`, with the
@@ -423,8 +442,8 @@ fn spawn_board() -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
-    let root = util::project_root();
-    let data_dir = root.join("data");
+    let data_dir = util::data_dir();
+    let root = if util::is_bundled() { data_dir.clone() } else { util::project_root() };
     std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
     let log = std::fs::OpenOptions::new()
         .append(true)
@@ -453,7 +472,9 @@ fn ensure_server_running() -> Result<(), String> {
     if probe_server() {
         return Ok(());
     }
-    if !is_local_3456(base_url())? {
+    // The local board may be started from here; an explicit other address may not.
+    let explicit = std::env::var("VIBEPLAN_URL").ok().filter(|s| !s.is_empty());
+    if explicit.is_some() && !is_local_3456(&base_url())? {
         return Err(format!("VibePlan server unreachable at {}", base_url()));
     }
 

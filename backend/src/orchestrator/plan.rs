@@ -12,7 +12,10 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 
 const MASTER_COLORS: [&str; 4] = ["#3b82f6", "#8b5cf6", "#10b981", "#f59e0b"];
-const BOARD_URL: &str = "http://127.0.0.1:3456/";
+/// Where the board is open, for the agent to show the user.
+fn board_url() -> String {
+    format!("{}/", crate::util::board_url())
+}
 const FALLBACK_MASTER_ID: &str = "agent-master";
 
 fn matches(pattern: &str, text: &str) -> bool {
@@ -952,7 +955,7 @@ pub fn quick_start_plan(store: &mut Store, payload: &Value) -> R {
         "projectName": state.at("projectName"),
         "track": track.unwrap_or(Value::Null),
         "tasks": tasks,
-        "boardUrl": BOARD_URL,
+        "boardUrl": board_url(),
     }))
 }
 

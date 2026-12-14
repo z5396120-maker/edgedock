@@ -150,7 +150,10 @@ fn pretty(v: &Value) -> String {
 }
 
 fn base_url() -> String {
-    base_url_from(std::env::var("VIBEPLAN_URL").ok(), true)
+    match std::env::var("VIBEPLAN_URL").ok().filter(|s| !s.is_empty()) {
+        Some(url) => base_url_from(Some(url), true),
+        None => crate::util::board_url(),
+    }
 }
 
 fn request_json(method: &str, route: &str, body: Option<&Value>) -> Result<Value, String> {

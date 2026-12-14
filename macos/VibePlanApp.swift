@@ -62,10 +62,29 @@ final class SideDragView: NSView {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKDownloadDelegate {
+    /// A downloaded app: no project checkout around it. The page and the backend ride in the
+    /// bundle, the data lives in Application Support, and the backend picks a free port.
+    private let isBundled = Bundle.main.infoDictionary?["VibePlanProjectDir"] == nil
+    private let bundledDataDir = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/VibePlan Studio")
     /// A staged build runs beside the everyday one on a port and data file of its own.
-    private let port: Int = (Bundle.main.infoDictionary?["VibePlanPort"] as? Int) ?? 3456
-    private lazy var baseUrl = URL(string: "http://127.0.0.1:\(port)/?desktop=1")!
-    private lazy var healthUrl = URL(string: "http://127.0.0.1:\(port)/api/state")!
+    private var _port: Int = (Bundle.main.infoDictionary?["VibePlanPort"] as? Int) ?? 3456
+    private let portLock = NSLock()
+    /// Set from the backend queue, read on the main thread.
+    private var port: Int {
+        get { portLock.lock(); defer { portLock.unlock() }; return _port }
+        set { portLock.lock(); _port = newValue; portLock.unlock() }
+    }
+    private var baseUrl: URL { URL(string: "http://127.0.0.1:\(port)/?desktop=1")! }
+    private var healthUrl: URL { URL(string: "http://127.0.0.1:\(port)/api/state")! }
+
+    /// The port the bundled backend wrote down when it started.
+    private func readPortFile() -> Int? {
+        let url = bundledDataDir.appendingPathComponent("vibeplan.port")
+        guard let text = try? String(contentsOf: url, encoding: .utf8),
+              let p = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)), p > 0 else { return nil }
+        return p
+    }
     /// The backend holds the other end: when this app goes away, crash included, the pipe
     /// closes and the backend exits with it.
     private var backendLifeline: Pipe?
@@ -112,6 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             self.webView.evaluateJavaScript("window.__vibeplanVoice && window.__vibeplanVoice(\(json));", completionHandler: nil)
         }
         NSApp.setActivationPolicy(.regular)
+        clearQuarantineIfInstalled()
         setupMainMenu()
         setupStatusBar()
         setupWebView()
@@ -124,8 +144,111 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 self.webView.load(URLRequest(url: self.baseUrl))
                 self.showFloatingPanel(activate: true)
                 self.startBackendWatchdog()
+                // First run of a downloaded app: offer to hook up the AI tools once.
+                if self.isBundled && !UserDefaults.standard.bool(forKey: self.connectOfferedKey) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self.connectTools() }
+                }
             }
         }
+    }
+
+    // MARK: - Hooking up the AI tools
+
+    /// The user already allowed this app to open. Clearing the download mark on the bundle lets
+    /// Claude Code / Codex start its `vibeplan` without macOS stopping them a second time. Not
+    /// for a copy still inside the disk image or a temporary (translocated) copy.
+    private func clearQuarantineIfInstalled() {
+        let path = Bundle.main.bundleURL.path
+        guard isBundled, !path.hasPrefix("/Volumes/"), !path.contains("/AppTranslocation/") else { return }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+        proc.arguments = ["-dr", "com.apple.quarantine", path]
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        try? proc.run()
+    }
+
+    /// Runs `vibeplan connect --json` (with `--check`, only looks); nil if it could not run.
+    private func runConnect(check: Bool) -> [String: Any]? {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let candidates = [Bundle.main.url(forAuxiliaryExecutable: "vibeplan")?.path, info["VibePlanBackendBin"] as? String]
+            .compactMap { $0 }
+        guard let bin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return nil }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: bin)
+        proc.arguments = check ? ["connect", "--json", "--check"] : ["connect", "--json"]
+        let out = Pipe()
+        proc.standardOutput = out
+        proc.standardError = FileHandle.nullDevice
+        do { try proc.run() } catch { return nil }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    /// Set once the user has answered the offer (or there was nothing to hook up), so a first
+    /// run from the disk image, which cannot connect yet, offers it again later.
+    private let connectOfferedKey = "vibeplanConnectOffered"
+
+    @objc private func connectTools() {
+        NSApp.activate(ignoringOtherApps: true)
+        guard let found = runConnect(check: true) else {
+            showAlert("接入 AI 编程工具", "找不到 VibePlan 的后台程序，请重新安装 App。")
+            return
+        }
+        let tools = (found["tools"] as? [[String: Any]]) ?? []
+        let installed = tools.filter { ($0["installed"] as? Bool) == true }
+        if let warning = found["warning"] as? String {
+            showAlert("接入 AI 编程工具", warning)
+            return
+        }
+        if installed.isEmpty {
+            UserDefaults.standard.set(true, forKey: connectOfferedKey)
+            showAlert("接入 AI 编程工具", "这台 Mac 上没找到 Claude Code、Codex 或 Antigravity。装好其中任意一个后，再从菜单栏的 VibePlan 图标里选「接入 AI 编程工具…」。")
+            return
+        }
+        let list = tools.map { t -> String in
+            let name = (t["name"] as? String) ?? ""
+            return ((t["installed"] as? Bool) == true) ? "✓ \(name)" : "– \(name)（未安装，跳过）"
+        }.joined(separator: "\n")
+        let ask = NSAlert()
+        ask.messageText = "把看板接入你的 AI 编程工具？"
+        ask.informativeText = "\(list)\n\n会让这些工具把进度、提问和额度报到 VibePlan，并同步协作规则。改动前会先备份原来的设置，已有的设置不动。"
+        ask.addButton(withTitle: "一键接入")
+        ask.addButton(withTitle: "以后再说")
+        let answer = ask.runModal()
+        UserDefaults.standard.set(true, forKey: connectOfferedKey)
+        guard answer == .alertFirstButtonReturn else { return }
+
+        guard let done = runConnect(check: false) else {
+            showAlert("接入失败", "后台程序没能运行，请重新安装 App 后再试。")
+            return
+        }
+        if let error = done["error"] as? String {
+            showAlert("还不能接入", error)
+            return
+        }
+        var lines: [String] = []
+        var failed = false
+        for t in (done["tools"] as? [[String: Any]]) ?? [] where (t["installed"] as? Bool) == true {
+            lines.append((t["name"] as? String) ?? "")
+            for s in (t["steps"] as? [[String: Any]]) ?? [] {
+                let ok = (s["ok"] as? Bool) == true
+                if !ok { failed = true }
+                lines.append("  \(ok ? "✓" : "✗") \((s["what"] as? String) ?? "")：\((s["detail"] as? String) ?? "")")
+            }
+        }
+        lines.append("")
+        lines.append("请重新打开这些 AI 工具（或新开一个会话），接入才会生效。")
+        showAlert(failed ? "部分接入没成功" : "已接入", lines.joined(separator: "\n"))
+    }
+
+    private func showAlert(_ title: String, _ text: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        alert.addButton(withTitle: "好")
+        alert.runModal()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -155,6 +278,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         mainMenu.addItem(appMenuItem)
         let appMenu = NSMenu()
         appMenu.addItem(NSMenuItem(title: "关于 VibePlan Studio", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: ""))
+        appMenu.addItem(NSMenuItem(title: "接入 AI 编程工具…", action: #selector(connectTools), keyEquivalent: ""))
         appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(NSMenuItem(title: "退出 VibePlan Studio", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         appMenuItem.submenu = appMenu
@@ -199,6 +323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         // menu.addItem(NSMenuItem(title: "全屏工作台 · 路线图谱", action: #selector(switchToGraph), keyEquivalent: ""))
         // menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "在浏览器中打开", action: #selector(openInBrowser), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "接入 AI 编程工具…", action: #selector(connectTools), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "退出 VibePlan Studio", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
     }
@@ -679,11 +804,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private func probeHealth() -> Bool {
         let sem = DispatchSemaphore(value: 0)
         var ok = false
-        var req = URLRequest(url: healthUrl)
+        // A downloaded app checks it is really its own board (same data folder), not some other
+        // server that took over the port.
+        let bundled = isBundled
+        let wantDir = bundledDataDir.resolvingSymlinksInPath().path
+        var req = URLRequest(url: bundled ? URL(string: "http://127.0.0.1:\(port)/api/whoami")! : healthUrl)
         req.timeoutInterval = 0.8
-        URLSession.shared.dataTask(with: req) { _, resp, _ in
+        URLSession.shared.dataTask(with: req) { data, resp, _ in
             if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
-                ok = true
+                if !bundled {
+                    ok = true
+                } else if let data, let v = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                          (v["app"] as? String) == "vibeplan",
+                          let dir = v["dataDir"] as? String {
+                    ok = URL(fileURLWithPath: dir).resolvingSymlinksInPath().path == wantDir
+                }
             }
             sem.signal()
         }.resume()
@@ -728,7 +863,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     /// Runs on `watchdogQueue` so startup and recovery never launch two servers at once.
     private func launchBackendIfNeeded() {
         do {
-            if self.probeHealth() {
+            if self.isBundled {
+                // Only a board this app started earlier counts; without its note of the port,
+                // whatever answers on the default port belongs to something else.
+                if let p = self.readPortFile() {
+                    self.port = p
+                    if self.probeHealth() { return }
+                }
+            } else if self.probeHealth() {
                 return
             }
             if let old = self.backendProcess, old.isRunning {
@@ -739,7 +881,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
             let info = Bundle.main.infoDictionary ?? [:]
             let projectDir = (info["VibePlanProjectDir"] as? String)
-                ?? Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().path
+                ?? (self.isBundled ? self.bundledDataDir.path
+                    : Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().path)
+            if self.isBundled {
+                try? FileManager.default.createDirectory(at: self.bundledDataDir, withIntermediateDirectories: true)
+                try? FileManager.default.removeItem(at: self.bundledDataDir.appendingPathComponent("vibeplan.port"))
+            }
             let candidates = [
                 Bundle.main.url(forAuxiliaryExecutable: "vibeplan")?.path,
                 info["VibePlanBackendBin"] as? String,
@@ -753,9 +900,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 proc.currentDirectoryURL = URL(fileURLWithPath: projectDir)
                 var env = ProcessInfo.processInfo.environment
                 env["VIBEPLAN_ROOT"] = projectDir
-                env["PORT"] = String(self.port)
                 env["VIBEPLAN_PARENT_PIPE"] = "1"
                 var dataDir = URL(fileURLWithPath: projectDir).appendingPathComponent("data")
+                if self.isBundled {
+                    // The backend picks the port (the default one when it is free).
+                    env["VIBEPLAN_DATA_DIR"] = self.bundledDataDir.path
+                    env.removeValue(forKey: "PORT")
+                    dataDir = self.bundledDataDir
+                } else {
+                    env["PORT"] = String(self.port)
+                }
                 if let dataFile = info["VibePlanDataFile"] as? String {
                     env["VIBEPLAN_DATA_FILE"] = dataFile
                     env["VIBEPLAN_TELEMETRY_ENABLED"] = "1"
@@ -789,6 +943,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
                 for _ in 0..<25 {
                     Thread.sleep(forTimeInterval: 0.2)
+                    if self.isBundled {
+                        guard let p = self.readPortFile() else { continue }
+                        self.port = p
+                    }
                     if self.probeHealth() { break }
                 }
             }

@@ -41,18 +41,58 @@ fn is_local_telemetry_enabled() -> bool {
 
 /// Serves until the process is killed; returns the exit code on a fatal startup error.
 pub fn serve() -> i32 {
-    let port: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(3456);
-    let listener = match TcpListener::bind(("127.0.0.1", port)) {
+    // `PORT` is exact (development, tests). Otherwise the default port, or any free one when
+    // something else already has it; the port in use is written down for the MCP clients.
+    let auto = crate::util::auto_port();
+    let fixed: Option<u16> = std::env::var("PORT").ok().and_then(|p| p.parse().ok());
+    // One board per data folder: a second one would load the same file and save over it.
+    let _server_lock = if auto {
+        let path = crate::util::server_lock_file();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        match std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&path) {
+            Ok(file) => match file.try_lock() {
+                Ok(()) => Some(file),
+                Err(_) => {
+                    eprintln!("[server] a board for {} is already running", crate::util::data_dir().display());
+                    return 0;
+                }
+            },
+            Err(err) => {
+                eprintln!("[server] cannot open {}: {err}", path.display());
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
+    let bound = match fixed {
+        Some(port) => TcpListener::bind(("127.0.0.1", port)),
+        None if auto => TcpListener::bind(("127.0.0.1", crate::util::DEFAULT_PORT))
+            .or_else(|_| TcpListener::bind(("127.0.0.1", 0))),
+        None => TcpListener::bind(("127.0.0.1", crate::util::DEFAULT_PORT)),
+    };
+    let listener = match bound {
         Ok(l) => l,
         Err(err) => {
-            eprintln!("[server] cannot listen on 127.0.0.1:{port}: {err}");
+            eprintln!("[server] cannot listen on 127.0.0.1:{}: {err}", fixed.unwrap_or(crate::util::DEFAULT_PORT));
             return 1;
         }
     };
+    let port = listener.local_addr().map(|a| a.port()).unwrap_or(crate::util::DEFAULT_PORT);
+    if auto {
+        let port_file = crate::util::port_file();
+        if let Err(err) = std::fs::write(&port_file, format!("{port}\n")) {
+            eprintln!("[server] cannot write {}: {err}", port_file.display());
+        }
+    }
+    eprintln!("[server] listening on http://127.0.0.1:{port}/");
     let shared: Shared = Store::open().into_shared();
     let dist_dir = std::env::var_os("VIBEPLAN_DIST_DIR")
         .filter(|d| !d.is_empty())
         .map(std::path::PathBuf::from)
+        .or_else(crate::util::bundled_dist_dir)
         .unwrap_or_else(|| project_root().join("dist"));
     // Started by the desktop app: stdin is a pipe the app holds open for as long as it runs.
     // End of input means the app is gone (quit or crash), so the server goes too.
@@ -60,6 +100,9 @@ pub fn serve() -> i32 {
         std::thread::spawn(|| {
             let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
             eprintln!("[server] desktop app closed; exiting");
+            if crate::util::auto_port() {
+                let _ = std::fs::remove_file(crate::util::port_file());
+            }
             std::process::exit(0);
         });
     }
@@ -514,6 +557,13 @@ fn route(req: &Request, shared: &Shared, dist_dir: &Path, writer: &mut TcpStream
 
     if get && path == "/api/state" {
         return ok(lock(shared).state.clone());
+    }
+    // Lets a client tell this board from some other server that took over a port.
+    if get && path == "/api/whoami" {
+        return ok(serde_json::json!({
+            "app": "vibeplan",
+            "dataDir": crate::util::data_dir().canonicalize().unwrap_or_else(|_| crate::util::data_dir()).to_string_lossy(),
+        }));
     }
 
     if get && path == "/api/bus/capabilities" {

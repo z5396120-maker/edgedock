@@ -1,7 +1,7 @@
 //! Workspace state store: load/save `workspace.json`, SSE fan-out, and the small state helpers
 //! every module shares (notifications, master messages, derived agent statuses).
 
-use crate::util::{now_iso, project_root, uid, V};
+use crate::util::{now_iso, uid, V};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -59,7 +59,7 @@ pub fn create_seed_state() -> Value {
     })
 }
 
-/// `VIBEPLAN_DATA_FILE`, else `<project>/data/workspace.json`.
+/// `VIBEPLAN_DATA_FILE`, else `workspace.json` in the board's data folder.
 pub fn default_data_file() -> PathBuf {
     match std::env::var_os("VIBEPLAN_DATA_FILE") {
         Some(p) if !p.is_empty() => {
@@ -70,7 +70,7 @@ pub fn default_data_file() -> PathBuf {
                 std::env::current_dir().unwrap_or_default().join(p)
             }
         }
-        _ => project_root().join("data").join("workspace.json"),
+        _ => crate::util::data_dir().join("workspace.json"),
     }
 }
 

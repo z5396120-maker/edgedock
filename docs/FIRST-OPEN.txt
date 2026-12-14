@@ -1,0 +1,22 @@
+VibePlan Studio · 安装与第一次打开
+
+1. 把「VibePlan Studio」拖进旁边的「Applications（应用程序）」文件夹。
+   一定要从「应用程序」里打开，直接在这个窗口里双击的话，接入 AI 工具会失败。
+
+2. 第一次打开时，macOS 会提示「无法验证开发者」或「Apple 无法检查其是否包含恶意软件」。
+   这是因为本 App 没有付费的苹果开发者签名，不是病毒。处理方法：
+   · 先点「完成」或「取消」关掉提示；
+   · 打开「系统设置」→「隐私与安全性」，往下翻到「安全性」；
+   · 看到「已阻止使用 VibePlan Studio」，点旁边的「仍要打开」，输入开机密码确认；
+   · 再打开一次 App，点「打开」。之后就和普通 App 一样，不会再问。
+
+3. 第一次打开后会弹出「接入 AI 编程工具」，点「一键接入」。
+   它会自动找到这台 Mac 上的 Claude Code、Codex、Antigravity，把看板接进去（改动前会先备份原设置）。
+   接入后，重新打开这些 AI 工具（或新开一个会话）就能在看板上看到进度。
+   以后想重新接入：点屏幕右上角菜单栏的 VibePlan 图标 →「接入 AI 编程工具…」。
+
+需要：Apple 芯片（M 系列）的 Mac，macOS 13 或更新；
+     至少装了 Claude Code、Codex、Antigravity 其中一个。
+
+协议：PolyForm Noncommercial 1.0.0，可免费个人、学习、研究使用，不可商用。
+项目主页：https://github.com/z5396120-maker/vibeplan-studio

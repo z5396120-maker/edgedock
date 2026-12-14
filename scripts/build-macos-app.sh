@@ -7,6 +7,7 @@ BUNDLE_ID="com.vibeplan.studio"
 PORT=3456
 OUT_DIR="$ROOT_DIR/dist-app"
 STAGED=0
+RELEASE=0
 # --staged: a trial build beside the everyday one. Own folder, name, bundle id, port and data
 # file, with its own copy of the page and backend, so it never replaces the running app.
 if [[ "${1:-}" == "--staged" ]]; then
@@ -15,6 +16,13 @@ if [[ "${1:-}" == "--staged" ]]; then
   BUNDLE_ID="com.vibeplan.studio.staged"
   PORT=3457
   OUT_DIR="$ROOT_DIR/dist-app/staged"
+fi
+# --release: the download for other people. Apple-silicon only, page and backend inside the
+# app, no tie to this checkout (data in Application Support, port picked by the backend),
+# wrapped in a disk image.
+if [[ "${1:-}" == "--release" ]]; then
+  RELEASE=1
+  OUT_DIR="$ROOT_DIR/dist-app/release"
 fi
 APP_BUNDLE="$OUT_DIR/${APP_NAME}.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
@@ -39,7 +47,7 @@ iconutil -c icns "$ICONSET_DIR" -o "$RES_DIR/AppIcon.icns"
 rm -rf "$ICONSET_DIR"
 
 echo "4. Compiling native Swift macOS binary..."
-swiftc -O -parse-as-library \
+swiftc -O -parse-as-library -target arm64-apple-macos13.0 \
   -framework Cocoa \
   -framework WebKit \
   -framework AVFoundation \
@@ -49,6 +57,18 @@ swiftc -O -parse-as-library \
   -o "$MACOS_DIR/VibePlanStudio"
 
 EXTRA_PLIST=""
+DEV_PLIST="  <key>VibePlanProjectDir</key>
+  <string>$ROOT_DIR</string>
+  <key>VibePlanBackendBin</key>
+  <string>$BACKEND_BIN</string>
+  <key>VibePlanPort</key>
+  <integer>$PORT</integer>"
+if [[ "$RELEASE" == 1 ]]; then
+  echo "4b. Copying page and backend into the app..."
+  cp "$BACKEND_BIN" "$MACOS_DIR/vibeplan"
+  cp -R "$ROOT_DIR/dist" "$RES_DIR/dist"
+  DEV_PLIST=""
+fi
 if [[ "$STAGED" == 1 ]]; then
   echo "4b. Copying page, backend and a snapshot of the data into the trial build..."
   cp "$BACKEND_BIN" "$MACOS_DIR/vibeplan"
@@ -99,12 +119,7 @@ cat >"$CONTENTS_DIR/Info.plist" <<EOF
     <key>NSAllowsLocalNetworking</key>
     <true/>
   </dict>
-  <key>VibePlanProjectDir</key>
-  <string>$ROOT_DIR</string>
-  <key>VibePlanBackendBin</key>
-  <string>$BACKEND_BIN</string>
-  <key>VibePlanPort</key>
-  <integer>$PORT</integer>
+$DEV_PLIST
 $EXTRA_PLIST
 </dict>
 </plist>
@@ -114,3 +129,18 @@ echo "6. Ad-hoc signing $APP_BUNDLE..."
 codesign --force --deep --sign - "$APP_BUNDLE"
 
 echo "[OK] Built native macOS app: $APP_BUNDLE"
+
+if [[ "$RELEASE" == 1 ]]; then
+  VERSION="$(node -p "require('$ROOT_DIR/package.json').version")"
+  DMG="$OUT_DIR/VibePlan-Studio-${VERSION}-mac-apple-silicon.dmg"
+  STAGE="$OUT_DIR/dmg"
+  echo "7. Building disk image $DMG..."
+  rm -rf "$STAGE" "$DMG"
+  mkdir -p "$STAGE"
+  cp -R "$APP_BUNDLE" "$STAGE/"
+  ln -s /Applications "$STAGE/Applications"
+  cp "$ROOT_DIR/docs/FIRST-OPEN.txt" "$STAGE/第一次打开请看.txt"
+  hdiutil create -quiet -volname "VibePlan Studio" -srcfolder "$STAGE" -format UDZO -ov "$DMG"
+  rm -rf "$STAGE"
+  echo "[OK] Disk image: $DMG"
+fi
