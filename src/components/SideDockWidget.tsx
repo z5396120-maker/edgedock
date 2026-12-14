@@ -1987,18 +1987,38 @@ export function SideDockWidget({
           const client = clientOf(m);
           const primaryTrack =
             scope.mActiveTracks.find((tr) => tr.status === 'needs_input' || tr.status === 'running') ||
-            scope.mActiveTracks[0];
+            [...scope.mActiveTracks].sort(
+              (a, b) => Date.parse(b.updatedAt || b.createdAt || '') - Date.parse(a.updatedAt || a.createdAt || '')
+            )[0];
           const current = scope.mTasks.filter((task) => scope.mCurrentStageIds?.has(task.trackId));
           const doneTasks = current.filter((t) => t.status === 'done').length;
           const totalTasks = current.length;
           const hasError = scope.mTasks.some((t) => t.status === 'blocked');
-          const needsReview = scope.mActiveTracks.some((tr) => tr.status === 'review_ready');
+          // A review card counts only while it is the latest thing its session touched: once the
+          // same session has worked on another task since, the old card is not waiting on you.
+          const sessionOf = (tr: (typeof scope.mActiveTracks)[number]) =>
+            (tr as { sessionId?: string; harnessSession?: { sessionId?: string } }).sessionId ||
+            (tr as { harnessSession?: { sessionId?: string } }).harnessSession?.sessionId ||
+            '';
+          const outdated = (tr: (typeof scope.mActiveTracks)[number]) =>
+            sessionOf(tr) !== '' &&
+            tracks.some(
+              (other) =>
+                other.id !== tr.id &&
+                sessionOf(other as typeof tr) === sessionOf(tr) &&
+                Date.parse(other.updatedAt || other.createdAt || '') > Date.parse(tr.updatedAt || tr.createdAt || '')
+            );
+          const needsReview = scope.mActiveTracks.some((tr) => tr.status === 'review_ready' && !outdated(tr));
           // A master bound to a live session is running only while that session is busy;
           // a step left "running" by a session that went quiet does not count.
-          const isRunning = m.sessionId ? m.status === 'working' : scope.mIsWorking;
+          // Only the newest task of a session carries its live state; older ones keep a snapshot.
+          const sessionBusy = scope.mActiveTracks.some(
+            (tr) => !outdated(tr) && (tr as { harnessSession?: { status?: string } }).harnessSession?.status === 'busy'
+          );
+          const isRunning = m.sessionId ? m.status === 'working' || sessionBusy : scope.mIsWorking;
           const asking = Boolean(m.pendingQuestion);
           const approving = Boolean(m.pendingApproval);
-          const tone = hasError ? 'error' : asking || approving || scope.mHasAlert || needsReview ? 'alert' : isRunning ? 'running' : 'done';
+          const tone = hasError ? 'error' : asking || approving || scope.mHasAlert ? 'alert' : isRunning ? 'running' : needsReview ? 'alert' : 'done';
           const statusText = hasError
             ? '出错 / 卡住'
             : asking
@@ -2007,6 +2027,8 @@ export function SideDockWidget({
             ? '等你在原 app 批准'
             : scope.mHasAlert
             ? '等你回复'
+            : isRunning
+            ? '进行中'
             : needsReview
             ? '等你验收'
             : isRunning

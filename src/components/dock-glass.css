@@ -615,3 +615,16 @@ html .bookmark-dock-root .composer-input-row button.dock-voice-btn.is-on {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Send button inside the "其他" box of a choice question. */
+.bookmark-dock-root .ask-other-send {
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 12px;
+  background: var(--accent, #3b82f6);
+  color: #fff;
+  cursor: pointer;
+}
+.bookmark-dock-root .ask-other-send:disabled { opacity: 0.5; cursor: default; }

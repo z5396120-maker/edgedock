@@ -38,6 +38,14 @@ export function QuestionCard({
       })
     );
 
+  const allAnswered = qs.every((_, i) => answerOf(i).length > 0);
+  /** Enter / the arrow beside "其他": next question, or send on the last one. */
+  const advance = () => {
+    if (!ready) return;
+    if (!last) setAt(at + 1);
+    else if (allAnswered && !disabled) submit();
+  };
+
   const submit = () => {
     const lines = qs.map((item, i) => `「${item.header || `问题 ${i + 1}`}」${item.question}\n→ ${answerOf(i).join('、') || '（未选）'}`);
     onSubmit(
@@ -100,7 +108,28 @@ export function QuestionCard({
               setOther((all) => all.map((t, i) => (i === at ? v : t)));
               if (!q.multiSelect && v.trim()) setPicked((all) => all.map((sel, i) => (i === at ? [] : sel)));
             }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                advance();
+              }
+            }}
           />
+          {other[at].trim() && (
+            <button
+              type="button"
+              className="ask-other-send"
+              aria-label={last ? '发送回答' : '下一题'}
+              title={last ? '发送回答（回车）' : '下一题（回车）'}
+              disabled={disabled || (last && !allAnswered)}
+              onClick={(e) => {
+                e.preventDefault();
+                advance();
+              }}
+            >
+              {last ? '发送' : '下一题'}
+            </button>
+          )}
         </label>
       </div>
       <div className="ask-foot">
@@ -114,7 +143,7 @@ export function QuestionCard({
           <button
             type="button"
             className="ask-btn is-primary"
-            disabled={disabled || !qs.every((_, i) => answerOf(i).length > 0)}
+            disabled={disabled || !allAnswered}
             onClick={submit}
           >
             提交
