@@ -762,3 +762,13 @@
   .bookmark-dock-root .dock-tab-slot > .dock-tab.is-running::after { opacity: 0.18; }
   .bookmark-dock-root .dock-tab-slot > .dock-tab.is-alert::after { opacity: 0.35; }
 }
+
+/* The master's avatar in the chat is its app's own icon, matching the bookmark. */
+.bookmark-dock-root .chat-avatar.has-icon {
+  background: none !important;
+  box-shadow: none;
+  border-radius: 0;
+}
+.bookmark-dock-root .chat-avatar.has-icon img { width: 26px; height: 26px; display: block; }
+/* Sessions list rows lead with the same icon-in-ring as the bookmarks. */
+.bookmark-dock-root .dock-sessions-name .dock-tab-ring { margin-right: 2px; }

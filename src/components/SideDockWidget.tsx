@@ -1683,7 +1683,9 @@ export function SideDockWidget({
                 {visibleMessages.map((msg) => (
                   <div key={msg.id} className={`chat-bubble ${msg.role}`}>
                     {msg.role === 'master' && (
-                      <span className={`chat-avatar is-${chatClient.cls}`} aria-hidden="true">{chatClient.glyph}</span>
+                      <span className={`chat-avatar is-${chatClient.cls} has-icon`} aria-hidden="true">
+                        <img src={`/app-icons/${chatClient.cls}.png`} alt="" draggable={false} />
+                      </span>
                     )}
                     <div className="chat-meta">
                       {msg.role === 'master' ? (
@@ -2251,11 +2253,19 @@ export function SideDockWidget({
                 {offRailMasters.slice(0, 40).map((m) => {
                   const info = sessionInfo(m);
                   const client = clientOf(m);
+                  const rowScope = getMasterScope(m);
+                  const rowTone = m.pendingQuestion || m.pendingApproval ? 'alert' : m.status === 'working' ? 'running' : 'done';
                   return (
                   <div key={m.id} className="dock-sessions-row">
                     <button type="button" className="dock-sessions-open" onClick={() => toggleBookmark(m.id)} title={info.title}>
                       <span className="dock-sessions-name">
-                        <span className={`dock-thread-client-tag is-${client.cls}`}>{client.text}</span>
+                        <span
+                          className={`dock-tab-ring chat-head-ring is-${rowTone}`}
+                          aria-hidden="true"
+                          style={{ '--p': rowScope.mProgress } as CSSProperties}
+                        >
+                          <img src={`/app-icons/${client.cls}.png`} alt="" draggable={false} />
+                        </span>
                         <span className="dock-sessions-title">{info.title}</span>
                       </span>
                       <span className="dock-sessions-meta">
