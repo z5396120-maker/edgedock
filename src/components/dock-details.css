@@ -885,3 +885,63 @@ html .bookmark-dock-root .dock-tab-quota:not(.is-out) { padding: 7px 6px 6px; }
 /* A question to read here and answer in the original app: options are not buttons. */
 .bookmark-dock-root .ask-option:disabled { cursor: default; opacity: 1; }
 .bookmark-dock-root .ask-option:disabled:hover { background: inherit; }
+
+/* Rail rhythm: bookmarks 36 high, 6 apart; the tool tabs sit below a thin line. */
+.bookmark-dock-root .dock-tabs { gap: 6px; }
+.bookmark-dock-root .dock-tab-slot > .dock-tab,
+.bookmark-dock-root .dock-tab-slot > .dock-tab.is-out { height: 36px; }
+.bookmark-dock-root .dock-rail-sep {
+  flex: none;
+  width: 40px;
+  height: 1px;
+  margin: 8px 16px;
+  background: color-mix(in srgb, var(--text-muted, #8e8e93) 35%, transparent);
+}
+.bookmark-dock-root .dock-tab-quota,
+.bookmark-dock-root .dock-tab-quota:not(.is-out) { margin-top: 0; }
+
+/* Sessions list and tools in one tab, split down the middle. */
+.bookmark-dock-root .dock-tab.dock-tab-dual {
+  width: 72px;
+  min-width: 72px;
+  max-width: 72px;
+  height: 36px;
+  padding: 0;
+  gap: 0;
+  overflow: visible;
+  position: relative;
+  justify-content: stretch;
+}
+.bookmark-dock-root .dock-tab-dual:has(.dock-tab-flyout) { z-index: 6; }
+.bookmark-dock-root .dock-dual-half {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: var(--text-muted);
+  cursor: default;
+  transition: color 0.2s ease, background-color 0.2s ease;
+}
+.bookmark-dock-root .dock-dual-half:first-child { border-radius: 9px 0 0 9px; }
+.bookmark-dock-root .dock-dual-half + .dock-dual-half {
+  box-shadow: inset 1px 0 0 color-mix(in srgb, var(--text-muted, #8e8e93) 25%, transparent);
+}
+.bookmark-dock-root .dock-dual-half.is-on {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text-muted, #8e8e93) 14%, transparent);
+}
+.bookmark-dock-root .dock-dual-half .dock-tab-sessions-count { font-size: 11.5px; font-weight: 600; }
+.bookmark-dock-root .dock-tools-flyout {
+  width: auto;
+  padding: 6px 8px;
+  display: flex;
+}
+.bookmark-dock-root .dock-tools-flyout .dock-top-actions { display: flex; gap: 4px; }
+/* The quota tab keeps the rail's 36 height: shorter meters, same idea. */
+html .bookmark-dock-root .dock-tab-quota:not(.is-out) { height: 36px; padding: 4px 6px; align-items: center; }
+.bookmark-dock-root .dock-quota-meter .dock-qm-col { gap: 3px; }
+.bookmark-dock-root .dock-quota-meter .dock-qm-cap { height: 16px; }
+.bookmark-dock-root .dock-quota-meter .dock-qm-icon { width: 9px; height: 9px; }
+.bookmark-dock-root .dock-quota-meter.n-5 .dock-qm-icon { width: 8px; height: 8px; }

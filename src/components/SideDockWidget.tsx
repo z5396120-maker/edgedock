@@ -2249,57 +2249,8 @@ export function SideDockWidget({
           );
         })}
 
-        {/* Every session not on the rail: taken off, or quiet for more than a day */}
-        {offRailMasters.length > 0 && (
-          <div
-            data-tab="sessions"
-            className={`dock-tab dock-tab-tools dock-tab-sessions ${hoveredTab === 'sessions' ? 'is-out' : ''}`}
-            onMouseEnter={() => setHoveredTab('sessions')}
-            aria-label={`会话 · 另有 ${offRailMasters.length} 个`}
-          >
-            <List size={13} />
-            <span className="dock-tab-sessions-count">{offRailMasters.length}</span>
-            {hoveredTab === 'sessions' && (
-              <div className="dock-tab-flyout dock-sessions-list">
-                <div className="dock-quota-head"><span>会话 · 不在侧栏的 {offRailMasters.length} 个</span></div>
-                {offRailMasters.slice(0, 40).map((m) => {
-                  const info = sessionInfo(m);
-                  const client = clientOf(m);
-                  const rowScope = getMasterScope(m);
-                  const rowTone = m.pendingQuestion || m.pendingApproval ? 'alert' : m.status === 'working' ? 'running' : 'done';
-                  return (
-                  <div key={m.id} className="dock-sessions-row">
-                    <button type="button" className="dock-sessions-open" onClick={() => toggleBookmark(m.id)} title={info.title}>
-                      <span className="dock-sessions-name">
-                        <span
-                          className={`dock-tab-ring chat-head-ring is-${rowTone}`}
-                          aria-hidden="true"
-                          style={{ '--p': rowScope.mProgress } as CSSProperties}
-                        >
-                          <img src={`/app-icons/${client.cls}.png`} alt="" draggable={false} />
-                        </span>
-                        <span className="dock-sessions-title">{info.title}</span>
-                      </span>
-                      <span className="dock-sessions-meta">
-                        {[
-                          info.folder,
-                          m.status === 'working' ? '进行中' : info.at ? `${formatAgo(new Date(info.at).toISOString(), nowMs)}活动` : '',
-                          railPrefs.hidden.includes(m.id) ? '已从侧栏去掉' : '',
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </span>
-                    </button>
-                    <button type="button" className="dock-sessions-restore" onClick={() => restoreToRail(m.id)}>
-                      放回侧栏
-                    </button>
-                  </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
+        {/* Tools group below a thin line: quotas, then sessions list + tools in one tab. */}
+        <div className="dock-rail-sep" aria-hidden="true" />
 
         {/* Quotas: three bars always in view, the full rows on touch */}
         {modelQuotas.length > 0 && (
@@ -2429,14 +2380,70 @@ export function SideDockWidget({
           </div>
         )}
 
-        {/* Tools: skin, full workspace, dock side */}
+        {/* Sessions list and tools share one tab: the left half opens the sessions list,
+            the right half the tools. */}
         <div
-          data-tab="tools"
-          className={`dock-tab dock-tab-tools ${hoveredTab === 'tools' ? 'is-out' : ''}`}
-          onMouseEnter={() => setHoveredTab('tools')}
+          className={`dock-tab dock-tab-dual ${hoveredTab === 'sessions' || hoveredTab === 'tools' ? 'is-hot' : ''}`}
         >
-          {hoveredTab === 'tools' ? (
-            <span className="dock-top-actions">
+          {offRailMasters.length > 0 && (
+            <div
+              data-tab="sessions"
+              className={`dock-dual-half dock-tab-sessions-half ${hoveredTab === 'sessions' ? 'is-on' : ''}`}
+              onMouseEnter={() => setHoveredTab('sessions')}
+              aria-label={`会话 · 另有 ${offRailMasters.length} 个`}
+            >
+              <List size={13} />
+              <span className="dock-tab-sessions-count">{offRailMasters.length}</span>
+              {hoveredTab === 'sessions' && (
+                <div className="dock-tab-flyout dock-sessions-list">
+                  <div className="dock-quota-head"><span>会话 · 不在侧栏的 {offRailMasters.length} 个</span></div>
+                  {offRailMasters.slice(0, 40).map((m) => {
+                    const info = sessionInfo(m);
+                    const client = clientOf(m);
+                    const rowScope = getMasterScope(m);
+                    const rowTone = m.pendingQuestion || m.pendingApproval ? 'alert' : m.status === 'working' ? 'running' : 'done';
+                    return (
+                    <div key={m.id} className="dock-sessions-row">
+                      <button type="button" className="dock-sessions-open" onClick={() => toggleBookmark(m.id)} title={info.title}>
+                        <span className="dock-sessions-name">
+                          <span
+                            className={`dock-tab-ring chat-head-ring is-${rowTone}`}
+                            aria-hidden="true"
+                            style={{ '--p': rowScope.mProgress } as CSSProperties}
+                          >
+                            <img src={`/app-icons/${client.cls}.png`} alt="" draggable={false} />
+                          </span>
+                          <span className="dock-sessions-title">{info.title}</span>
+                        </span>
+                        <span className="dock-sessions-meta">
+                          {[
+                            info.folder,
+                            m.status === 'working' ? '进行中' : info.at ? `${formatAgo(new Date(info.at).toISOString(), nowMs)}活动` : '',
+                            railPrefs.hidden.includes(m.id) ? '已从侧栏去掉' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
+                      </button>
+                      <button type="button" className="dock-sessions-restore" onClick={() => restoreToRail(m.id)}>
+                        放回侧栏
+                      </button>
+                    </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+          <div
+            data-tab="tools"
+            className={`dock-dual-half dock-tools-half ${hoveredTab === 'tools' ? 'is-on' : ''}`}
+            onMouseEnter={() => setHoveredTab('tools')}
+          >
+            <Settings2 size={13} aria-label="工具" />
+            {hoveredTab === 'tools' && (
+              <div className="dock-tab-flyout dock-tools-flyout">
+                <span className="dock-top-actions">
               <button
                 className="dock-top-icon-btn"
                 onClick={cycleTone}
@@ -2458,9 +2465,9 @@ export function SideDockWidget({
                 <Pin size={13} />
               </button>
             </span>
-          ) : (
-            <Settings2 size={13} aria-label="工具" />
-          )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>
