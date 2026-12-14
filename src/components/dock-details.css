@@ -1,0 +1,233 @@
+/* Compact bookmarks and task detail. The Swift shell hit-tests the .dock-tab
+   bounds, so the 44px target remains stable in both docking directions. */
+.org-sync-note {
+  align-self: center;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.bookmark-dock-root {
+  --step-ink: #86c9ff;
+  --step-ok: #65dfac;
+  --step-wait: #ffbf73;
+  --step-danger: #ff949d;
+}
+
+.bookmark-dock-root.is-light {
+  --step-ink: #145baf;
+  --step-ok: #066849;
+  --step-wait: #965215;
+  --step-danger: #b32e45;
+}
+
+.bookmark-dock-root .dock-tabs > button.dock-tab:not(.is-out) {
+  gap: 4px;
+  padding-inline: 5px;
+}
+
+.bookmark-dock-root .dock-tab:not(.is-out) .dock-thread-client-tag {
+  width: 23px;
+  padding: 2px 0;
+  text-align: center;
+}
+
+.bookmark-dock-root .dock-tab.is-open {
+  background: color-mix(in srgb, var(--bm) 12%, var(--tab-glass-out));
+}
+
+.dock-tab-pct {
+  flex: none;
+  font: 600 12px/1.2 ui-monospace, monospace;
+  color: var(--text);
+}
+
+.bookmark-dock-root .chat-fold-area .dock-fold-line {
+  gap: 9px;
+  justify-content: flex-start;
+  font-variant-numeric: tabular-nums;
+}
+
+.dock-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.dock-step-count { color: var(--text-muted); }
+.dock-fold-line .dock-quota-chevron { margin-left: auto; }
+.dock-current-pct { color: var(--step-ink); }
+.dock-current-meter {
+  flex: 1;
+  height: 4px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--border);
+}
+
+.dock-current-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--step-ink);
+}
+
+.bookmark-dock-root .chat-fold-area .dock-task-subtree {
+  border-color: var(--border);
+  padding-left: 7px;
+  margin-left: 12px;
+  gap: 2px;
+}
+
+.bookmark-dock-root .chat-fold-area .dock-task-leaf {
+  padding: 6px 8px;
+  gap: 8px;
+  animation: none;
+  border: 0;
+  min-width: 0;
+}
+
+.bookmark-dock-root .chat-fold-area .dock-task-leaf::before { display: none; }
+.bookmark-dock-root .chat-fold-area .dock-task-leaf.is-running {
+  box-shadow: none;
+  background: color-mix(in srgb, var(--step-ink) 10%, transparent);
+}
+
+.bookmark-dock-root .chat-fold-area .dock-task-leaf.is-blocked {
+  background: color-mix(in srgb, var(--step-wait) 10%, transparent);
+}
+
+.bookmark-dock-root .chat-fold-area button.dock-task-leaf:hover,
+.bookmark-dock-root .chat-fold-area .dock-plan-drop-head:hover {
+  background: var(--bg-hover);
+}
+
+.bookmark-dock-root .chat-fold-area .dock-task-left {
+  align-items: flex-start;
+  gap: 5px;
+  flex: 1;
+}
+
+.bookmark-dock-root .dock-task-left .dock-task-glyph {
+  margin-top: 2px;
+  width: 12px;
+  height: 12px;
+  box-shadow: none;
+  animation: none;
+}
+
+.bookmark-dock-root .dock-task-left .dock-task-glyph.is-todo { border: 1px solid var(--border-strong); }
+.bookmark-dock-root .dock-task-left .dock-task-glyph.is-running { border-color: var(--step-ink); }
+.bookmark-dock-root .dock-task-step-num { line-height: 16px; color: var(--text-dim); }
+.dock-task-copy { display: grid; min-width: 0; gap: 2px; }
+.bookmark-dock-root .chat-fold-area .dock-task-title,
+.bookmark-dock-root .dock-task-summary {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  line-height: 16px;
+  color: var(--text);
+}
+
+.bookmark-dock-root .dock-task-summary {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.dock-task-side {
+  display: grid;
+  justify-items: end;
+  max-width: 42%;
+  flex: none;
+  gap: 2px;
+}
+
+.dock-assignee {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.bookmark-dock-root .chat-fold-area .dock-task-side .dock-task-pill {
+  padding: 0;
+  background: none;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  white-space: normal;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.bookmark-dock-root .chat-fold-area .dock-task-side .dock-task-pill.is-done { color: var(--step-ok); }
+.bookmark-dock-root .chat-fold-area .dock-task-side .dock-task-pill.is-running { color: var(--step-ink); }
+.bookmark-dock-root .chat-fold-area .dock-task-side .dock-task-pill.is-blocked { color: var(--step-wait); }
+.bookmark-dock-root .chat-fold-area .dock-stage-badge {
+  flex: none;
+  color: var(--text-muted);
+  background: var(--bg-muted);
+}
+.bookmark-dock-root .chat-fold-area .dock-stage-badge.is-running { color: var(--step-ink); }
+.bookmark-dock-root .chat-fold-area .dock-stage-badge.is-done { color: var(--step-ok); }
+.bookmark-dock-root .chat-fold-area .dock-stage-badge.is-paused { color: var(--text-muted); }
+.bookmark-dock-root .chat-fold-area .dock-stage-badge:is(.is-review_ready, .is-needs_input) { color: var(--step-wait); }
+
+.dock-stage-action {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 5px 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--step-ink);
+  font-size: 12px;
+  gap: 3px;
+}
+.dock-stage-action:hover { background: var(--bg-muted); }
+.bookmark-dock-root .master-chat-subcard .composer-input-row {
+  padding: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-muted);
+  border-radius: 14px;
+}
+.bookmark-dock-root .master-chat-subcard .composer-input-row:focus-within {
+  border-color: var(--step-ink);
+}
+.bookmark-dock-root .master-chat-subcard .composer-input-row input.input {
+  background: transparent;
+  color: var(--text);
+  border: none;
+  padding: 6px 8px;
+  min-width: 0;
+  flex: 1;
+  box-shadow: none;
+  outline: none;
+}
+.bookmark-dock-root .composer-input-row .input::placeholder { color: var(--text-muted); }
+.bookmark-dock-root .composer-input-row button.btn {
+  width: 29px;
+  height: 29px;
+  border: 0;
+  border-radius: 10px;
+  padding: 0;
+  color: white;
+  background: #2f6df6;
+}
+.bookmark-dock-root .composer-input-row button.btn:disabled {
+  color: var(--text-muted);
+  background: var(--border);
+  opacity: 1;
+}
+.dock-send-error { color: var(--step-danger); font-size: 12px; }
+.bookmark-dock-root .master-chat-subcard button:focus-visible {
+  outline: 2px solid var(--step-ink);
+  outline-offset: -2px;
+}

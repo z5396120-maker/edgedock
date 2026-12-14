@@ -165,23 +165,32 @@ export default function App() {
 
   useEffect(() => {
     let mounted = true;
+    let receivedState = false;
+    const acceptState = (next: WorkspaceState) => {
+      if (!mounted) return;
+      if (!receivedState) {
+        const first = next.notifications.find((n) => !n.resolved);
+        if (first) setToasts((prev) => prev.length ? prev : [first]);
+      }
+      receivedState = true;
+      setError(null);
+      setState(next);
+    };
     api
       .getState()
       .then((initial) => {
-        if (!mounted) return;
-        setState(initial);
-        const activeNotifs = initial.notifications.filter((n) => !n.resolved).slice(0, 1);
-        setToasts(activeNotifs);
+        // A live snapshot can arrive before the initial request finishes.
+        if (!receivedState) acceptState(initial);
       })
       .catch((err) => {
-        if (mounted) setError(err.message);
+        if (mounted && !receivedState) setError(err.message);
       });
 
     const es = new EventSource('/api/events');
     es.addEventListener('state', (ev) => {
       try {
         const next = JSON.parse((ev as MessageEvent).data) as WorkspaceState;
-        setState(next);
+        acceptState(next);
       } catch {
         // ignore parse error
       }
@@ -385,7 +394,6 @@ export default function App() {
                 onDeleteChannel={async (channelId) => {
                   await api.deleteCommChannel(channelId);
                 }}
-                onOpenSpawnAgent={() => {}}
               />
             )}
 
@@ -473,8 +481,12 @@ export default function App() {
           toasts={toasts}
           placement="bottom-left"
           onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
-          onOpenTrack={() => {
-            setDockSelectedTrackId(null);
+          onOpenTrack={(trackId) => {
+            if (!state.tracks.some((track) => track.id === trackId)) {
+              setInboxOpen(true);
+              return;
+            }
+            setDockSelectedTrackId(trackId);
             setMasterChatOpen(true);
             setOpenMasterNonce((n) => n + 1);
             setDockState('expanded');

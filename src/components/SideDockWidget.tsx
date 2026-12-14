@@ -107,6 +107,18 @@ function calcTrackProgress(trackTasks: Task[]): number {
   return Math.round(active.reduce((s, t) => s + t.progress, 0) / active.length);
 }
 
+// Matches the "x/y 步" count beside it: finished steps count in full, and a step only
+// counts partly while its session is actually working on it.
+function calcStepProgress(stepTasks: Task[], live: boolean): number {
+  const active = stepTasks.filter((t) => t.status !== 'cancelled');
+  if (active.length === 0) return 0;
+  const sum = active.reduce(
+    (s, t) => s + (t.status === 'done' ? 100 : t.status === 'running' && live ? t.progress : 0),
+    0
+  );
+  return Math.round(sum / active.length);
+}
+
 function formatShortSec(sec: number): string {
   const s = Math.max(0, Math.round(sec));
   if (s < 60) return `${s}s`;
@@ -171,7 +183,8 @@ export function SideDockWidget({
   const [detailTab, setDetailTab] = useState<'plan' | 'lineage' | 'logs'>('plan');
   const [selectedOption, setSelectedOption] = useState('');
   const [replyText, setReplyText] = useState('');
-  const [chatInput, setChatInput] = useState('');
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [sendError, setSendError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [selectedMasterId, setSelectedMasterId] = useState<string | null>(null);
   const [expandedTracks, setExpandedTracks] = useState<Record<string, boolean>>({});
@@ -227,11 +240,21 @@ export function SideDockWidget({
     return () => clearInterval(id);
   }, [hasRunningTasks]);
 
+  const targetTrack = selectedTrackId ? tracks.find((track) => track.id === selectedTrackId) : null;
+  const targetMaster = targetTrack && (
+    agents.find((agent) => agent.role === 'master' && agent.id === targetTrack.ownerAgentId) ||
+    agents.find((agent) => agent.role === 'master' && targetTrack.sessionId && agent.sessionId === targetTrack.sessionId)
+  );
+  const handledOpen = useRef(0);
   useEffect(() => {
-    if (openMasterNonce > 0) {
-      setActiveBookmark({ kind: 'master' });
-    }
-  }, [openMasterNonce]);
+    if (openMasterNonce === handledOpen.current) return;
+    handledOpen.current = openMasterNonce;
+    if (targetMaster) setSelectedMasterId(targetMaster.id);
+    setActiveBookmark({ kind: 'master' });
+    setDetailTab('plan');
+    setShowSteps(true);
+    setShowSubs(false);
+  }, [openMasterNonce, targetMaster]);
 
   useEffect(() => {
     if (dockState === 'expanded' && masterChatOpen) {
@@ -251,7 +274,7 @@ export function SideDockWidget({
   const masterAgents = agents.filter((a) => a.role === 'master');
   const effectiveMasters = masterAgents.length > 0 ? masterAgents : agents.slice(0, 1);
   const selectedMaster =
-    effectiveMasters.find((m) => m.id === selectedMasterId) || effectiveMasters[0] || null;
+    targetMaster || effectiveMasters.find((m) => m.id === selectedMasterId) || effectiveMasters[0] || null;
   const master = selectedMaster;
   const subAgents = agents.filter((a) => a.role === 'sub');
 
@@ -322,21 +345,12 @@ export function SideDockWidget({
         return a.name.localeCompare(b.name);
       });
 
-    const liveStages = mActiveTracks.filter(
-      (tr) => tr.status === 'running' || tr.status === 'needs_input'
-    );
+    const liveStages = mActiveTracks.filter((tr) => tr.status !== 'done');
     const progressTracks = liveStages.length > 0 ? liveStages : mActiveTracks.slice(0, 1);
     const mCurrentStageIds = new Set(progressTracks.map((tr) => tr.id));
 
-    const mProgress =
-      progressTracks.length === 0
-        ? 0
-        : Math.round(
-            progressTracks.reduce(
-              (sum, tr) => sum + calcTrackProgress(tasks.filter((t) => t.trackId === tr.id)),
-              0
-            ) / progressTracks.length
-          );
+    const mLive = !m.sessionId || m.status === 'working';
+    const mProgress = calcStepProgress(mTasks.filter((task) => mCurrentStageIds.has(task.trackId)), mLive);
     const mIsWorking =
       mTasks.some((t) => t.status === 'running') || m.status === 'working';
     // Only a question that is still open counts. Review notices are covered by the track's
@@ -364,6 +378,11 @@ export function SideDockWidget({
   const selectedScope = getMasterScope(selectedMaster);
   const activeTracks = selectedScope.mActiveTracks;
   const overallProgress = selectedScope.mProgress;
+  // Use the same stages for both counters; older stages belong in history.
+  const currentTasks = selectedScope.mTasks.filter((task) => selectedScope.mCurrentStageIds?.has(task.trackId));
+  const runningSubsCount = selectedScope.mSubs.filter(
+    (sub) => sub.lifecycle !== 'closed' && sub.status === 'working'
+  ).length;
 
   // Sort parallel Master threads cleanly: Needs You (alert) > Working > Idle
   const orderedMasters = [...effectiveMasters].sort((a, b) => {
@@ -482,17 +501,22 @@ export function SideDockWidget({
     };
   };
 
+  const draftKey = currentPrimaryTrack?.id ?? master?.id ?? 'default';
+  const chatInput = drafts[draftKey] ?? '';
   const handleSendChat = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const text = chatInput.trim();
     if (!text || submitting) return;
-    setChatInput('');
+    setSendError(null);
     setSubmitting(true);
     try {
       await onMasterChat({
         message: text,
         ...(currentPrimaryTrack ? { trackId: currentPrimaryTrack.id } : {}),
       });
+      setDrafts((prev) => prev[draftKey] === chatInput ? { ...prev, [draftKey]: '' } : prev);
+    } catch {
+      setSendError(draftKey);
     } finally {
       setSubmitting(false);
     }
@@ -516,9 +540,75 @@ export function SideDockWidget({
     }
   };
 
-  const selectedTrack = selectedTrackId
-    ? tracks.find((t) => t.id === selectedTrackId) || null
-    : null;
+  const selectedTrack = targetTrack ?? null;
+
+  const renderTaskLeaf = (rawTask: Task, stepIdx?: number) => {
+    const inMember = stepIdx === undefined;
+    const paused = !inMember && Boolean(selectedMaster?.sessionId) &&
+      selectedMaster?.status !== 'working' && rawTask.status === 'running';
+    const task: Task = paused ? { ...rawTask, status: 'todo' } : rawTask;
+    const assignee = agentsById.get(task.assignedAgentId);
+    const showOwner = !inMember && assignee?.role === 'sub';
+    const summary = (task.outputSummary || task.detail || '').trim();
+    const showSummary = summary && summary !== task.title && (
+      task.status === 'blocked' || task.status === 'running' || Boolean(task.outputSummary)
+    );
+    const elapsed =
+      task.status === 'running'
+        ? formatElapsedShort(task.startedAt || task.updatedAt || task.createdAt, nowMs)
+        : '';
+    const runningPill =
+      task.watchState === 'exited'
+        ? '已结束'
+        : task.liveUnits
+        ? `${task.liveUnits.done}/${task.liveUnits.total}${
+            task.liveEtaSeconds ? ` · 余${formatShortSec(task.liveEtaSeconds)}` : ''
+          }`
+        : `${task.progress}%${elapsed ? ` · ${elapsed}` : ''}${
+            task.liveEtaSeconds ? ` · 余${formatShortSec(task.liveEtaSeconds)}` : ''
+          }`;
+    const statusLabel =
+      task.status === 'done'
+        ? '已完成'
+        : task.status === 'running'
+        ? runningPill
+        : task.status === 'blocked'
+        ? '需拍板'
+        : paused
+        ? '已停下'
+        : '待执行';
+
+    return (
+      <button
+        key={task.id}
+        className={`dock-task-leaf is-${task.status} ${
+          task.status === 'running' ? 'is-working-breathe' : ''
+        }`}
+        onClick={() => {
+          setActiveBookmark({ kind: 'master' });
+          setDetailTab('plan');
+          onSelectTrack(task.trackId);
+          onChangeDockState('expanded');
+        }}
+        title={`${task.title}${assignee ? ` · ${assignee.name}` : ''} (${task.progress}%)${summary ? ` · ${summary}` : ''}`}
+      >
+        <span className="dock-task-left">
+          <span className={`dock-task-glyph is-${task.status}`}>
+            {task.status === 'done' ? <Check size={9} strokeWidth={3} /> : null}
+          </span>
+          {stepIdx !== undefined && <span className="dock-task-step-num">{stepIdx + 1}.</span>}
+          <span className="dock-task-copy">
+            <span className="dock-task-title">{task.title}</span>
+            {showSummary && <span className="dock-task-summary">{summary}</span>}
+          </span>
+        </span>
+        <span className="dock-task-side">
+          <span className={`dock-task-pill is-${task.status}`}>{statusLabel}</span>
+          {showOwner && <span className="dock-assignee">{assignee.name}</span>}
+        </span>
+      </button>
+    );
+  };
 
   const compactModelLabel = (m: string) => {
     const lower = m.toLowerCase();
@@ -565,7 +655,10 @@ export function SideDockWidget({
                   <button
                     className="btn btn-ghost"
                     style={{ padding: '3px 6px' }}
-                    onClick={() => onSelectTrack(null)}
+                    onClick={() => {
+                      onSelectTrack(null);
+                      if (!masterChatOpen) onToggleMasterChat();
+                    }}
                   >
                     <ArrowLeft size={13} />
                     返回计划列表
@@ -890,7 +983,7 @@ export function SideDockWidget({
             <section className="bookmark-popover master-chat-subcard">
               <div className="chat-head">
                 <div className="chat-head-main">
-                  <strong className="chat-head-title">
+                  <strong className="chat-head-title" title={currentPrimaryTrack?.title || master?.name}>
                     {currentPrimaryTrack?.title || master?.name || '主控'}
                   </strong>
                   <span
@@ -928,9 +1021,18 @@ export function SideDockWidget({
 
               <div className="chat-fold-area">
             <button type="button" className="dock-fold-line" aria-expanded={showSteps} onClick={() => setShowSteps((v) => !v)}>
-              <span>
-                进度 {selectedScope.mTasks.filter((t) => t.status === 'done').length}/{selectedScope.mTasks.length} · {overallProgress}%
-              </span>
+              <span className="dock-section-title">当前进度</span>
+              {currentTasks.length > 0 && (
+                <>
+                  <span className="dock-step-count">
+                    {currentTasks.filter((t) => t.status === 'done').length}/{currentTasks.length} 步
+                  </span>
+                  <span className="dock-current-meter" aria-hidden="true">
+                    <span style={{ width: `${overallProgress}%` }} />
+                  </span>
+                  <strong className="dock-current-pct">{overallProgress}%</strong>
+                </>
+              )}
               <ChevronRight size={12} className={`dock-quota-chevron ${showSteps ? 'is-open' : ''}`} />
             </button>
             {showSteps && (selectedScope.mActiveTracks.length === 0 ? (
@@ -938,94 +1040,26 @@ export function SideDockWidget({
                 {master?.name || '主控'} 暂无进行中计划，等待通过 MCP 同步。
               </div>
             ) : (() => {
-              const liveOrPending = selectedScope.mActiveTracks.filter(
-                (tr) =>
-                  tr.status === 'running' ||
-                  tr.status === 'needs_input' ||
-                  tr.status === 'pending'
-              );
-              const primaryStages =
-                liveOrPending.length > 0
-                  ? liveOrPending
-                  : selectedScope.mActiveTracks.slice(0, 1);
+              const unfinished = selectedScope.mActiveTracks.filter((tr) => tr.status !== 'done');
+              const primaryStages = unfinished.length ? unfinished : selectedScope.mActiveTracks.slice(0, 1);
               const primaryIds = new Set(primaryStages.map((tr) => tr.id));
-              const historyStages = selectedScope.mActiveTracks.filter(
-                (tr) => !primaryIds.has(tr.id)
-              );
-
-              const sessionStopped = Boolean(selectedMaster?.sessionId) && selectedMaster?.status !== 'working';
-              const renderTaskLeaf = (rawTask: Task, stepIdx: number) => {
-                const paused = sessionStopped && rawTask.status === 'running';
-                const task: Task = paused ? { ...rawTask, status: 'todo' } : rawTask;
-                const assignee = agentsById.get(task.assignedAgentId);
-                const isSubTask = assignee && assignee.role === 'sub';
-                const elapsed =
-                  task.status === 'running'
-                    ? formatElapsedShort(task.startedAt || task.updatedAt || task.createdAt, nowMs)
-                    : '';
-                const runningPill =
-                  task.watchState === 'exited'
-                    ? '已结束'
-                    : task.liveUnits
-                    ? `${task.liveUnits.done}/${task.liveUnits.total}${
-                        task.liveEtaSeconds ? ` · 余${formatShortSec(task.liveEtaSeconds)}` : ''
-                      }`
-                    : `${task.progress}%${elapsed ? ` · ${elapsed}` : ''}${
-                        task.liveEtaSeconds ? ` · 余${formatShortSec(task.liveEtaSeconds)}` : ''
-                      }`;
-                const statusLabel =
-                  task.status === 'done'
-                    ? '已完成'
-                    : task.status === 'running'
-                    ? runningPill
-                    : task.status === 'blocked'
-                    ? '需拍板'
-                    : paused
-                    ? '已停下'
-                    : '待执行';
-
-                return (
-                  <button
-                    key={task.id}
-                    className={`dock-task-leaf is-${task.status} ${
-                      task.status === 'running' ? 'is-working-breathe' : ''
-                    }`}
-                    onClick={() => {
-                      setActiveBookmark({ kind: 'master' });
-                      setDetailTab('plan');
-                      onSelectTrack(task.trackId);
-                      onChangeDockState('expanded');
-                    }}
-                    title={`${stepIdx + 1}. ${task.title}${assignee ? ` · ${assignee.name}` : ''} (${task.progress}%)${task.outputSummary ? ` · ${task.outputSummary}` : ''}`}
-                  >
-                    <span className="dock-task-left">
-                      <span className={`dock-task-glyph is-${task.status}`}>
-                        {task.status === 'done' ? <Check size={9} strokeWidth={3} /> : null}
-                      </span>
-                      <span className="dock-task-step-num">{stepIdx + 1}.</span>
-                      <span className="dock-task-title">{task.title}</span>
-                    </span>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
-                      {isSubTask && (
-                        <span className="dock-task-assignee-tag">{assignee.name}</span>
-                      )}
-                      <span className={`dock-task-pill is-${task.status}`}>
-                        {statusLabel}
-                      </span>
-                    </span>
-                  </button>
-                );
-              };
+              const historyStages = selectedScope.mActiveTracks.filter((tr) => !primaryIds.has(tr.id));
 
               const renderStageCard = (tr: Track, isHistory: boolean) => {
                 const stageTasks = tasks
                   .filter((t) => t.trackId === tr.id && t.status !== 'cancelled')
                   .sort((a, b) => (a.order || 0) - (b.order || 0));
                 const stageDone = stageTasks.filter((t) => t.status === 'done').length;
-                const isRework =
-                  !isHistory &&
-                  historyStages.length > 0 &&
-                  (tr.status === 'running' || tr.status === 'needs_input');
+                const isRework = Boolean(tr.supersedesTrackId) && tr.status === 'running';
+                // A stage marked done with steps still open is not done: say what is happening.
+                const stageStopped = Boolean(selectedMaster?.sessionId) && selectedMaster?.status !== 'working';
+                const openDone = tr.status === 'done' && stageDone < stageTasks.length;
+                const badgeKind = isRework ? 'rework' : openDone ? (stageStopped ? 'paused' : 'running') : tr.status;
+                const badgeLabel = isRework
+                  ? '修订中'
+                  : openDone
+                  ? stageStopped ? '已停下' : '进行中'
+                  : TRACK_STATUS_LABEL[tr.status];
                 const isOpen = expandedTracks[tr.id] ?? !isHistory;
 
                 return (
@@ -1037,6 +1071,7 @@ export function SideDockWidget({
                   >
                     <button
                       className="dock-plan-drop-head"
+                      aria-expanded={isOpen}
                       onClick={() =>
                         setExpandedTracks((prev) => ({ ...prev, [tr.id]: !isOpen }))
                       }
@@ -1048,15 +1083,7 @@ export function SideDockWidget({
                         ) : (
                           <ChevronRight size={13} className="dock-chevron-muted" />
                         )}
-                        {isRework && (
-                          <span className="dock-stage-badge is-rework">返修</span>
-                        )}
-                        {!isRework && !isHistory && tr.status === 'running' && (
-                          <span className="dock-stage-badge is-running">进行中</span>
-                        )}
-                        {isHistory && (
-                          <span className="dock-stage-badge is-done">已完成</span>
-                        )}
+                        <span className={`dock-stage-badge is-${badgeKind}`}>{badgeLabel}</span>
                         <span className="dock-plan-drop-title">
                           {tr.code} · {tr.title}
                         </span>
@@ -1069,6 +1096,15 @@ export function SideDockWidget({
                     {isOpen && (
                       <div className="dock-task-subtree">
                         {stageTasks.map((task, idx) => renderTaskLeaf(task, idx))}
+                        {(stageTasks.length === 0 || tr.status === 'review_ready' || tr.status === 'needs_input') && (
+                          <button type="button" className="dock-stage-action" onClick={() => {
+                            setDetailTab('plan');
+                            onSelectTrack(tr.id);
+                          }}>
+                            {tr.status === 'review_ready' ? '查看验收内容' : tr.status === 'needs_input' ? '查看待回复问题' : '查看计划详情'}
+                            <ChevronRight size={13} />
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1104,9 +1140,8 @@ export function SideDockWidget({
             })())}
 
             <button type="button" className="dock-fold-line" aria-expanded={showSubs} onClick={() => setShowSubs((v) => !v)}>
-              <span>
-                子 Agent · {selectedScope.mSubs.filter((sub) => sub.lifecycle !== 'closed' && sub.status === 'working').length} 个在跑
-              </span>
+              <span className="dock-section-title">子 Agent</span>
+              <span className="dock-step-count">{runningSubsCount ? `${runningSubsCount} 个运行中` : '暂无运行中任务'}</span>
               <ChevronRight size={12} className={`dock-quota-chevron ${showSubs ? 'is-open' : ''}`} />
             </button>
             {/* Dynamic Sub-Agents: ONLY show active/invoked/re-opened sub-agents for this Master/task */}
@@ -1136,6 +1171,9 @@ export function SideDockWidget({
 
               return (
                 <>
+                  {!activeDynamicSubs.length && !closedSubs.length && (
+                    <div className="dock-task-empty">当前主线还没有子 Agent。</div>
+                  )}
                   {activeDynamicSubs.length > 0 && (
                     <div className="dock-subagents-section">
                       <div className="dock-subagents-head">
@@ -1166,6 +1204,7 @@ export function SideDockWidget({
                               >
                                 <button
                                   className="dock-member-row"
+                                  aria-expanded={isExpanded}
                                   onClick={() =>
                                     setExpandedAgents((prev) => ({
                                       ...prev,
@@ -1213,65 +1252,7 @@ export function SideDockWidget({
                                     {memberTasks.length === 0 ? (
                                       <div className="dock-task-empty">待命中</div>
                                     ) : (
-                                      memberTasks.map((task) => {
-                                        const elapsed =
-                                          task.status === 'running'
-                                            ? formatElapsedShort(
-                                                task.startedAt || task.updatedAt || task.createdAt,
-                                                nowMs
-                                              )
-                                            : '';
-                                        const runningPill =
-                                          task.watchState === 'exited'
-                                            ? '已结束'
-                                            : task.liveUnits
-                                            ? `${task.liveUnits.done}/${task.liveUnits.total}${
-                                                task.liveEtaSeconds
-                                                  ? ` · 余${formatShortSec(task.liveEtaSeconds)}`
-                                                  : ''
-                                              }`
-                                            : `${task.progress}%${elapsed ? ` · ${elapsed}` : ''}${
-                                                task.liveEtaSeconds
-                                                  ? ` · 余${formatShortSec(task.liveEtaSeconds)}`
-                                                  : ''
-                                              }`;
-                                        const statusLabel =
-                                          task.status === 'done'
-                                            ? '已完成'
-                                            : task.status === 'running'
-                                            ? runningPill
-                                            : task.status === 'blocked'
-                                            ? '需拍板'
-                                            : '待执行';
-
-                                        return (
-                                          <button
-                                            key={task.id}
-                                            className={`dock-task-leaf is-${task.status} ${
-                                              task.status === 'running' ? 'is-working-breathe' : ''
-                                            }`}
-                                            onClick={() => {
-                                              setActiveBookmark({ kind: 'master' });
-                                              setDetailTab('plan');
-                                              onSelectTrack(task.trackId);
-                                              onChangeDockState('expanded');
-                                            }}
-                                            title={`${task.title} (${task.progress}%)`}
-                                          >
-                                            <span className="dock-task-left">
-                                              <span className={`dock-task-glyph is-${task.status}`}>
-                                                {task.status === 'done' ? (
-                                                  <Check size={9} strokeWidth={3} />
-                                                ) : null}
-                                              </span>
-                                              <span className="dock-task-title">{task.title}</span>
-                                            </span>
-                                            <span className={`dock-task-pill is-${task.status}`}>
-                                              {statusLabel}
-                                            </span>
-                                          </button>
-                                        );
-                                      })
+                                      memberTasks.map((task) => renderTaskLeaf(task))
                                     )}
                                   </div>
                                 )}
@@ -1395,15 +1376,22 @@ export function SideDockWidget({
               </div>
 
               <form className="dock-chat-composer" onSubmit={handleSendChat}>
+                {sendError === draftKey && <span role="alert" className="dock-send-error">发送失败，草稿已保留。请重试。</span>}
                 <div className="composer-input-row">
                   <input
                     className="input"
-                    placeholder={`跟 ${master?.name || 'Atlas'} 交流：下发功能、改计划或回复...`}
+                    aria-label="给主控发消息"
+                    placeholder="给主控发消息…"
                     value={chatInput}
-                    onChange={(e) => setChatInput(e.target.value)}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setDrafts((prev) => ({ ...prev, [draftKey]: value }));
+                      setSendError(null);
+                    }}
                   />
                   <button
                     type="submit"
+                    aria-label="发送消息"
                     className="btn btn-primary"
                     disabled={submitting || !chatInput.trim()}
                   >
@@ -1525,8 +1513,9 @@ export function SideDockWidget({
           const primaryTrack =
             scope.mActiveTracks.find((tr) => tr.status === 'needs_input' || tr.status === 'running') ||
             scope.mActiveTracks[0];
-          const doneTasks = scope.mTasks.filter((t) => t.status === 'done').length;
-          const totalTasks = scope.mTasks.length;
+          const current = scope.mTasks.filter((task) => scope.mCurrentStageIds?.has(task.trackId));
+          const doneTasks = current.filter((t) => t.status === 'done').length;
+          const totalTasks = current.length;
           const hasError = scope.mTasks.some((t) => t.status === 'blocked');
           const needsReview = scope.mActiveTracks.some((tr) => tr.status === 'review_ready');
           // A master bound to a live session is running only while that session is busy;
@@ -1576,18 +1565,17 @@ export function SideDockWidget({
                 <span style={{ width: `${scope.mProgress}%` }} />
               </span>
               <span className={`dock-thread-client-tag is-${client.cls}`}>{client.text}</span>
-              {(
-                <span className="dock-tab-body" aria-hidden={!isOut}>
-                  <span className="dock-tab-title">{rowTitle}</span>
-                  <span className="dock-tab-detail">
-                    <span className="dock-tab-status">{statusText}</span>
-                    {' · '}
-                    {compactModelLabel(m.model)}
-                    {totalTasks > 0 ? ` · ${doneTasks}/${totalTasks}` : ''} · {scope.mProgress}%
-                    {runningSubs > 0 ? ` · 子 Agent ${runningSubs}` : ''}
-                  </span>
+              <span className="dock-tab-body" aria-hidden={!isOut}>
+                <span className="dock-tab-title">{rowTitle}</span>
+                <span className="dock-tab-detail">
+                  <span className="dock-tab-status">{statusText}</span>
+                  {' · '}
+                  {compactModelLabel(m.model)}
+                  {totalTasks > 0 ? ` · ${doneTasks}/${totalTasks}` : ''}
+                  {runningSubs > 0 ? ` · 子 Agent ${runningSubs}` : ''}
                 </span>
-              )}
+              </span>
+              {isOut && totalTasks > 0 && <span className="dock-tab-pct">{scope.mProgress}%</span>}
             </button>
           );
         })}

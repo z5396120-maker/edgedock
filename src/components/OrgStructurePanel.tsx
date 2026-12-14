@@ -53,7 +53,6 @@ interface OrgStructurePanelProps {
   }) => Promise<void>;
   onToggleChannel: (channelId: string) => Promise<void>;
   onDeleteChannel: (channelId: string) => Promise<void>;
-  onOpenSpawnAgent: () => void;
 }
 
 const DEPT_COLORS = ['#10b981', '#f59e0b', '#3b82f6', '#8b5cf6', '#ec4899'];
@@ -77,7 +76,6 @@ export function OrgStructurePanel({
   onCreateChannel,
   onToggleChannel,
   onDeleteChannel,
-  onOpenSpawnAgent,
 }: OrgStructurePanelProps) {
   const [editingAgentId, setEditingAgentId] = useState<string | null>(null);
   const [showNewDept, setShowNewDept] = useState(false);
@@ -244,10 +242,7 @@ export function OrgStructurePanel({
               <Plus size={13} />
               新建部门
             </button>
-            <button className="btn" onClick={onOpenSpawnAgent}>
-              <Plus size={13} />
-              派生 Sub-Agent
-            </button>
+            <span className="org-sync-note">子 Agent 由主控会话自动同步</span>
           </div>
         </div>
 
