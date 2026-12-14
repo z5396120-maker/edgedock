@@ -57,6 +57,8 @@ export interface ModelQuota {
   source?: string;
   /** When the vendor's own figure was read (ms); absent for usage-only rows. */
   observedAtMs?: number;
+  /** The vendor's limit windows ("5h", "7d"), same shape for every vendor. */
+  windows?: { label: string; remainingPct: number; resetsAtMs?: number | null }[];
   /** Set on the single Claude row: every Claude model folded into it, largest 5h usage first. */
   mergedModels?: { model: string; tokens5h: number }[];
 }

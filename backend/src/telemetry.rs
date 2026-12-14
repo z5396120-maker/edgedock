@@ -537,6 +537,16 @@ fn buckets_value(buckets: &[f64; 6]) -> Value {
 
 /// One quota row with the key order the Node version produced.
 #[allow(clippy::too_many_arguments)]
+/// One limit window ("5h" or "7d") in the same shape for every vendor, so the board can show
+/// them side by side. `resetsAtMs` is null when the vendor did not say.
+fn quota_window(label: &str, remaining_pct: f64, resets_at_ms: Option<f64>) -> Value {
+    json!({
+        "label": label,
+        "remainingPct": remaining_pct,
+        "resetsAtMs": resets_at_ms.filter(|ms| ms.is_finite() && *ms > 0.0),
+    })
+}
+
 fn quota_row(
     model: &str,
     provider: &str,
@@ -764,6 +774,20 @@ fn parse_codex_telemetry(codex_dir: Option<&Path>, now_ms: f64) -> CodexTelemetr
                 );
                 // Codex writes its limits after every reply: that moment is the reading's age.
                 row.set("observedAtMs", num(latest_rate_ts));
+                let reset_ms = |v: &Value, gone: bool| (!gone).then(|| num_or0(v) * 1000.0);
+                let mut windows = vec![quota_window(
+                    "5h",
+                    primary_rem,
+                    reset_ms(&limits.primary_resets_at, primary_expired),
+                )];
+                if let Some(secondary_rem) = secondary_rem {
+                    windows.push(quota_window(
+                        "7d",
+                        secondary_rem,
+                        reset_ms(&limits.secondary_resets_at, expired(&limits.secondary_resets_at)),
+                    ));
+                }
+                row.set("windows", Value::Array(windows));
                 row
             }
             _ => quota_row(
@@ -1152,6 +1176,11 @@ fn agy_usage_rows(usage: &AgyUsage, now_ms: f64) -> Vec<Value> {
             "antigravity-live",
         );
         row.set("observedAtMs", num(usage.at_ms));
+        let windows: Vec<Value> = [("5h", five), ("7d", week)]
+            .into_iter()
+            .filter_map(|(label, w)| w.map(|w| quota_window(label, w.remaining_pct, Some(w.resets_at_ms))))
+            .collect();
+        row.set("windows", Value::Array(windows));
         rows.push(row);
     }
     rows
@@ -1278,6 +1307,7 @@ struct ClaudeRateLimits {
     five_hour_rem: f64,
     five_hour_resets_at: f64,
     seven_day_rem: Option<f64>,
+    seven_day_resets_at: Option<f64>,
 }
 
 /// Remaining percentage of one window, or `None` once the window has reset (the stored
@@ -1298,6 +1328,7 @@ fn read_claude_rate_limits(path: &Path, now_ms: f64) -> Option<ClaudeRateLimits>
         five_hour_rem,
         five_hour_resets_at,
         seven_day_rem: live_window(limits.at("seven_day"), now_ms).map(|(rem, _)| rem),
+        seven_day_resets_at: live_window(limits.at("seven_day"), now_ms).map(|(_, at)| at),
     })
 }
 
@@ -1471,6 +1502,11 @@ fn parse_claude_telemetry(claude_dir: Option<&Path>, limits_file: Option<&Path>,
             }),
         );
         row.set("resetLabel", Value::from(reset_label));
+        let mut windows = vec![quota_window("5h", limits.five_hour_rem, Some(limits.five_hour_resets_at * 1000.0))];
+        if let Some(week) = limits.seven_day_rem {
+            windows.push(quota_window("7d", week, limits.seven_day_resets_at.map(|s| s * 1000.0)));
+        }
+        row.set("windows", Value::Array(windows));
     }
 
     ClaudeTelemetry { quotas: vec![row], models: models.iter().map(|m| m.model.clone()).collect() }

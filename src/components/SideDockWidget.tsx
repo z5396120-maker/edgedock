@@ -8,12 +8,10 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  Cpu,
   Settings2,
   List,
   ExternalLink,
   GitBranch,
-  Info,
   Maximize2,
   MessageSquare,
   Moon,
@@ -24,7 +22,6 @@ import {
   Scale,
   Send,
   Shield,
-  Sparkles,
   User,
   X,
 } from 'lucide-react';
@@ -45,7 +42,6 @@ import {
   type Track,
   type UiSkin,
   indexQuotasByModel,
-  groupQuotasByVendor,
 } from '../types';
 import { ProgressRing } from './ProgressRing';
 
@@ -200,6 +196,72 @@ function formatReadingTime(ms?: number): string {
   return d.toDateString() === new Date().toDateString() ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
 }
 
+/** "1 小时 3 分" / "2 天" — time left until a limit resets. */
+function formatUntil(atMs: number, nowMs = Date.now()): string {
+  const min = Math.max(0, Math.round((atMs - nowMs) / 60000));
+  if (min < 60) return `${min} 分钟`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return min % 60 ? `${h} 小时 ${min % 60} 分` : `${h} 小时`;
+  const d = Math.floor(h / 24);
+  return h % 24 ? `${d} 天 ${h % 24} 小时` : `${d} 天`;
+}
+
+function quotaFillClass(pct: number): string {
+  return `dock-qfill ${pct <= 15 ? 'is-low' : pct <= 35 ? 'is-warn' : ''}`;
+}
+
+/** One line of the quota card: a product the user works in and its limit windows. */
+interface QuotaLine {
+  key: string;
+  name: string;
+  /** Which models the line covers, when one product has several pools. */
+  scope?: string;
+  windows: { label: '5h' | '7d'; remainingPct: number; resetsAtMs?: number | null }[];
+  observedAtMs?: number;
+  /** Shown instead of the windows when the vendor gave no figure. */
+  note: string;
+}
+
+function buildQuotaLines(quotas: ModelQuota[]): QuotaLine[] {
+  const lines: QuotaLine[] = [];
+  const fromRow = (key: string, name: string, q: ModelQuota | undefined, missing: string): QuotaLine => ({
+    key,
+    name,
+    windows: (q?.windows || []).filter((w): w is QuotaLine['windows'][number] => w.label === '5h' || w.label === '7d'),
+    observedAtMs: q?.observedAtMs,
+    note: q?.windows?.length ? '' : missing,
+  });
+  const codex = quotas.filter((q) => q.source === 'codex-live');
+  if (codex.length) {
+    const q = codex.find((x) => x.windows?.length) || codex[0];
+    lines.push(fromRow('codex', 'Codex', q, `未读到官方额度 · ${q.remainingLabel}`));
+  }
+  const agy = quotas.filter((q) => q.source === 'antigravity-live');
+  const agyOfficial = agy.filter((q) => q.windows?.length);
+  if (agyOfficial.length) {
+    for (const q of agyOfficial) {
+      lines.push({
+        ...fromRow(`agy-${q.model}`, 'Antigravity', q, ''),
+        scope: q.model.startsWith('Gemini') ? 'Gemini 模型' : 'Claude / GPT 模型',
+      });
+    }
+  } else if (agy.length) {
+    lines.push(fromRow('agy', 'Antigravity', undefined, '正在向 Antigravity 查询，或它没有登录'));
+  }
+  const claude = quotas.find((q) => q.source === 'claude-live');
+  if (claude) {
+    lines.push(
+      fromRow(
+        'claude',
+        'Claude Code',
+        claude,
+        `未连接官方额度（在终端用一次 Claude Code 即可）· ${claude.remainingLabel.replace(/^5h 已用/, '5 小时已用')}`
+      )
+    );
+  }
+  return lines;
+}
+
 function ringColor(status: Track['status']): string {
   if (status === 'needs_input') return 'var(--amber-accent)';
   if (status === 'review_ready' || status === 'done') return 'var(--emerald-accent)';
@@ -255,8 +317,6 @@ export function SideDockWidget({
   const [showHistoryStages, setShowHistoryStages] = useState(false);
   const [showClosedSubs, setShowClosedSubs] = useState(false);
   const [expandedAgents, setExpandedAgents] = useState<Record<string, boolean>>({});
-  const [showAllQuotas, setShowAllQuotas] = useState(false);
-  const [openVendors, setOpenVendors] = useState<Set<string>>(new Set());
   const [hoveredTab, setHoveredTab] = useState<string | null>(null);
   // Dark, white, or whatever the system is using right now.
   const [toneChoice, setToneChoice] = useState<'auto' | 'dark' | 'light'>(() => {
@@ -454,6 +514,7 @@ export function SideDockWidget({
     };
   };
 
+  const quotaLines = buildQuotaLines(modelQuotas);
   const selectedScope = getMasterScope(selectedMaster);
   const activeTracks = selectedScope.mActiveTracks;
   const overallProgress = selectedScope.mProgress;
@@ -1830,15 +1891,10 @@ export function SideDockWidget({
             onMouseEnter={() => setHoveredTab('quota')}
           >
             {hoveredTab === 'quota' && (
-              <div className="dock-tab-flyout">{(() => {
-            const vendorQuotas = groupQuotasByVendor(modelQuotas);
-            const hasLiveTelemetry = modelQuotas.some((q) => q.source?.endsWith('-live'));
-
-            return (
-              <div className="dock-quota-footer">
-                <div className="dock-quota-head">
-                  <span>{hasLiveTelemetry ? '厂商额度 · 实测' : '厂商额度'}</span>
-                  <div className="dock-quota-head-actions">
+              <div className="dock-tab-flyout">
+                <div className="dock-quota-footer">
+                  <div className="dock-quota-head">
+                    <span>额度 · 剩余</span>
                     {onToggleQuotaBalance && (
                       <button
                         className={`dock-balance-btn ${quotaBalanceEnabled ? 'is-on' : ''}`}
@@ -1849,148 +1905,66 @@ export function SideDockWidget({
                         <span>{quotaBalanceEnabled ? '平衡额度 · 开' : '平衡额度'}</span>
                       </button>
                     )}
-                    <button
-                      className="dock-quota-info-btn"
-                      onClick={() => setShowAllQuotas((v) => !v)}
-                      title={showAllQuotas ? '收起全部厂商' : '展开全部厂商，查看各模型及过去 1 小时用量'}
-                    >
-                      <Info size={13} />
-                    </button>
                   </div>
-                </div>
-
-                {quotaBalanceEnabled && (() => {
-                  const best = [...modelQuotas].sort((a, b) => {
-                    const ha = typeof a.remainingPct === 'number' ? a.remainingPct : 60;
-                    const hb = typeof b.remainingPct === 'number' ? b.remainingPct : 60;
-                    return hb - ha;
-                  })[0];
-                  return best ? (
-                    <div className="dock-balance-hint">
-                      自动平衡已开启 · 优先 Sub-Agent：{compactModelLabel(best.model)} · 省 Token 分级
-                    </div>
-                  ) : null;
-                })()}
-
-                <div className="dock-quota-rows">
-                  {vendorQuotas.map((g) => {
-                    const q = g.head;
-                    const hasProviderPct =
-                      typeof q.remainingPct === 'number' && Number.isFinite(q.remainingPct);
-                    const isLowQuota = hasProviderPct && (q.remainingPct as number) <= 15;
-                    const isWarnQuota = hasProviderPct && !isLowQuota && (q.remainingPct as number) <= 35;
-                    const vendorTone =
-                      g.vendor === 'OpenAI' ? 'blue' : g.vendor === 'Google' ? 'green' : g.vendor === 'Anthropic' ? 'purple' : 'amber';
-                    const tone = isLowQuota ? 'rose' : isWarnQuota ? 'amber' : vendorTone;
-                    const hourK = Math.round(g.usageLastHourTokens / 1000);
-                    const shortReset = (q.resetLabel || '')
-                      .replace(/后重置$/, '')
-                      .replace(/^5h 已重置$/, '已重置');
-                    const isOpen = showAllQuotas || openVendors.has(g.vendor);
-                    const formatTokens = (n: number) =>
-                      n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : `${Math.round(n / 1000)}K`;
-
+                  <div className="dock-qline-cols" aria-hidden="true">
+                    <span />
+                    <span>5 小时</span>
+                    <span>7 天</span>
+                  </div>
+                  {quotaLines.map((line) => {
+                    const old = line.observedAtMs ? nowMs - line.observedAtMs > 30 * 60_000 : false;
+                    const resets = line.windows
+                      .filter((w) => w.resetsAtMs)
+                      .map((w) => `${w.label === '5h' ? '5 小时' : '7 天'}：${formatUntil(w.resetsAtMs!, nowMs)}后重置`);
                     return (
-                      <div
-                        key={g.vendor}
-                        className="dock-quota-item-wrap"
-                        title={`${g.vendor} (${q.provider}): ${q.remainingLabel} · 过去1h ${hourK}K tok / ${g.usageLastHourCalls}次 · ${q.resetLabel}`}
-                      >
-                        <button
-                          type="button"
-                          className={`dock-quota-row dock-quota-vendor-btn ${hasProviderPct ? 'has-reset' : 'is-usage-only'}`}
-                          aria-expanded={isOpen}
-                          onClick={() =>
-                            setOpenVendors((prev) => {
-                              const next = new Set(prev);
-                              if (next.has(g.vendor)) next.delete(g.vendor);
-                              else next.add(g.vendor);
-                              return next;
-                            })
-                          }
-                        >
-                          <span className="dock-quota-name">
-                            {g.vendor === 'OpenAI' ? (
-                              <Cpu size={12} className="q-ico blue" />
-                            ) : (
-                              <Sparkles size={12} className={`q-ico ${vendorTone}`} />
-                            )}
-                            <span>{g.vendor}</span>
-                            {q.observedAtMs ? (
-                              <span
-                                className={`dock-quota-age ${nowMs - q.observedAtMs > 30 * 60_000 ? 'is-old' : ''}`}
-                                title="厂商给出这个数字的时间"
-                              >
-                                {formatReadingTime(q.observedAtMs)}
-                              </span>
-                            ) : null}
-                            <ChevronRight size={11} className={`dock-quota-chevron ${isOpen ? 'is-open' : ''}`} />
+                      <div key={line.key} className={`dock-qline ${old ? 'is-old' : ''}`}>
+                        <div className="dock-qline-main">
+                          <span className="dock-qline-name">
+                            {line.name}
+                            {line.scope && <small>{line.scope}</small>}
                           </span>
-                          {hasProviderPct ? (
-                            <>
-                              <div className="dock-quota-bar-track">
-                                <div
-                                  className={`dock-quota-bar-fill ${tone}`}
-                                  style={{ width: `${Math.max(2, q.remainingPct as number)}%` }}
-                                />
-                              </div>
-                              <span className={`dock-quota-pct ${isLowQuota ? 'is-low' : ''}`}>
-                                {q.remainingPct}%
-                                {shortReset && shortReset !== '5h 滚动窗口' && (
-                                  <span className="dock-quota-reset-tag">{shortReset}</span>
-                                )}
+                          {(['5h', '7d'] as const).map((label) => {
+                            const w = line.windows.find((x) => x.label === label);
+                            return w ? (
+                              <span key={label} className="dock-qline-cell">
+                                <span className="dock-qline-bar">
+                                  <span
+                                    className={quotaFillClass(w.remainingPct)}
+                                    style={{ width: `${Math.max(2, w.remainingPct)}%` }}
+                                  />
+                                </span>
+                                <span className={`dock-qline-pct ${w.remainingPct <= 15 ? 'is-low' : ''}`}>{w.remainingPct}%</span>
                               </span>
-                            </>
-                          ) : (
-                            <span className="dock-quota-usage-pill" title="该厂商本机没有官方剩余百分比，显示 5h 实测用量">
-                              {q.remainingLabel}
-                            </span>
-                          )}
-                        </button>
-                        {isOpen && (
-                          <div className="dock-quota-models">
-                            <div className="dock-quota-1h">
-                              {q.remainingLabel} · {q.resetLabel}
-                              {q.observedAtMs ? ` · ${formatReadingTime(q.observedAtMs)} 的读数` : ''}
-                              {hourK > 0 ? ` · 1h ${hourK}K tok · ${g.usageLastHourCalls}次` : ''}
-                            </div>
-                            {g.rows.flatMap((row) =>
-                              row.mergedModels?.length
-                                ? row.mergedModels.map((m) => (
-                                    <div key={m.model} className="dock-quota-model-line">
-                                      <span>{compactModelLabel(m.model)}</span>
-                                      <span>5h 已用 {formatTokens(m.tokens5h)}</span>
-                                    </div>
-                                  ))
-                                : [
-                                    <div key={row.model} className="dock-quota-model-line">
-                                      <span>{compactModelLabel(row.model)}</span>
-                                      <span>
-                                        {typeof row.remainingPct === 'number' ? `余 ${row.remainingPct}%` : row.remainingLabel}
-                                        {' · '}1h {Math.round((row.usageLastHourTokens || 0) / 1000)}K
-                                      </span>
-                                    </div>,
-                                  ]
-                            )}
-                          </div>
-                        )}
+                            ) : (
+                              <span key={label} className="dock-qline-cell is-none">—</span>
+                            );
+                          })}
+                        </div>
+                        <div className="dock-qline-sub">
+                          {line.windows.length > 0
+                            ? [line.observedAtMs ? `${formatReadingTime(line.observedAtMs)} 读数${old ? '（较旧）' : ''}` : '', ...resets]
+                                .filter(Boolean)
+                                .join(' · ')
+                            : line.note}
+                        </div>
                       </div>
                     );
                   })}
                 </div>
               </div>
-            );
-          })()}</div>
             )}
-              <span className="dock-tab-quota-bars" aria-label="厂商额度">
-                {groupQuotasByVendor(modelQuotas).map((g) => {
-                  const pct = typeof g.head.remainingPct === 'number' ? g.head.remainingPct : null;
+              <span className="dock-tab-quota-bars" aria-label="额度剩余">
+                {quotaLines.map((line) => {
+                  const pct = line.windows.length ? Math.min(...line.windows.map((w) => w.remainingPct)) : null;
                   return (
-                    <span key={g.vendor} className="dock-rail-qtrack" title={`${g.vendor}: ${g.head.remainingLabel}`}>
-                      <span
-                        className={`dock-tab-qfill is-${g.vendor} ${pct !== null && pct <= 15 ? 'is-low' : ''} ${pct === null ? 'is-usage-only' : ''}`}
-                        style={{ width: `${pct === null ? 40 : Math.max(6, pct)}%` }}
-                      />
+                    <span
+                      key={line.key}
+                      className={`dock-rail-qtrack ${pct === null ? 'is-unknown' : ''}`}
+                      title={`${line.name}：${pct === null ? line.note : `剩 ${pct}%（取 5 小时 / 7 天中较少的）`}`}
+                    >
+                      {pct !== null && (
+                        <span className={quotaFillClass(pct)} style={{ width: `${Math.max(4, pct)}%` }} />
+                      )}
                     </span>
                   );
                 })}
