@@ -610,8 +610,8 @@
   color: var(--text-muted);
 }
 
-/* Which app a bookmark belongs to is its colour: Claude terracotta, Codex violet,
-   Antigravity teal. The status still shows as the dot and the progress line. */
+/* Which app a bookmark belongs to is the colour of its edge line only: Claude terracotta,
+   Codex violet, Antigravity teal. The status still shows as the dot and the progress line. */
 .bookmark-dock-root .dock-tab.app-claude { --app: #d97757; }
 .bookmark-dock-root .dock-tab.app-codex { --app: #8b5cf6; }
 .bookmark-dock-root .dock-tab.app-agy { --app: #14b8a6; }
@@ -625,10 +625,6 @@
   flex: 1;
   max-width: none;
   text-overflow: clip;
-  color: color-mix(in srgb, var(--app) 78%, var(--text));
-}
-.bookmark-dock-root .dock-tab-slot > .dock-tab[class*='app-'] .dock-tab-title {
-  color: color-mix(in srgb, var(--app) 70%, var(--text));
 }
 
 /* The other rail tabs line up with the bookmarks: same width, contents centred and inset alike. */
