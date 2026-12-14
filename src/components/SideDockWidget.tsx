@@ -2291,20 +2291,32 @@ export function SideDockWidget({
               </div>
             )}
               <span className="dock-tab-quota-bars" aria-label="额度剩余">
-                {quotaLines.map((line) => {
-                  const pct = line.windows.length ? Math.min(...line.windows.map((w) => w.remainingPct)) : null;
-                  return (
-                    <span
-                      key={line.key}
-                      className={`dock-rail-qtrack ${pct === null ? 'is-unknown' : ''}`}
-                      title={`${line.name}：${pct === null ? line.note : `剩 ${pct}%（取 5 小时 / 7 天中较少的）`}`}
-                    >
-                      {pct !== null && (
-                        <span className={quotaFillClass(pct)} style={{ width: `${Math.max(4, pct)}%` }} />
-                      )}
-                    </span>
-                  );
-                })}
+                {quotaLines.map((line) => (
+                  // One row per product, two columns like the panel: 5 小时 | 7 天.
+                  <span
+                    key={line.key}
+                    className="dock-rail-qrow"
+                    title={`${line.name}${line.scope ? `（${line.scope}）` : ''}：${
+                      line.windows.length
+                        ? (['5h', '7d'] as const)
+                            .map((label) => {
+                              const w = line.windows.find((x) => x.label === label);
+                              return `${label === '5h' ? '5 小时' : '7 天'} ${w ? `剩 ${w.remainingPct}%` : '—'}`;
+                            })
+                            .join(' · ')
+                        : line.note || '暂无读数'
+                    }`}
+                  >
+                    {(['5h', '7d'] as const).map((label) => {
+                      const w = line.windows.find((x) => x.label === label);
+                      return (
+                        <span key={label} className={`dock-rail-qtrack ${w ? '' : 'is-unknown'}`}>
+                          {w && <span className={quotaFillClass(w.remainingPct)} style={{ width: `${Math.max(6, w.remainingPct)}%` }} />}
+                        </span>
+                      );
+                    })}
+                  </span>
+                ))}
               </span>
           </div>
         )}
