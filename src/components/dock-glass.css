@@ -569,6 +569,8 @@ html .bookmark-dock-root .composer-input-row button.dock-voice-btn.is-on {
   font-size: 15px;
   line-height: 1;
   cursor: pointer;
+  z-index: 2;
+  padding: 2px 4px;
 }
 .bookmark-dock-root .dock-next-close:hover { opacity: 1; }
 

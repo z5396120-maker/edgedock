@@ -336,7 +336,20 @@ export function SideDockWidget({
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [sendError, setSendError] = useState<string | null>(null);
   /** Next-step boxes you already acted on or closed, so they leave the chat at once. */
-  const [doneSteps, setDoneSteps] = useState<string[]>([]);
+  const [doneSteps, setDoneSteps] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('vibeplan.doneNextSteps') || '[]');
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('vibeplan.doneNextSteps', JSON.stringify(doneSteps));
+    } catch {
+      /* storage off: the box still closes for now */
+    }
+  }, [doneSteps]);
   const [submitting, setSubmitting] = useState(false);
   const [selectedMasterId, setSelectedMasterId] = useState<string | null>(null);
   const [expandedTracks, setExpandedTracks] = useState<Record<string, boolean>>({});
