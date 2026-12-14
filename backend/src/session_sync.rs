@@ -954,6 +954,24 @@ fn newest_files(mut files: Vec<Value>, keep: usize) -> Vec<Value> {
     files
 }
 
+/// Text of a message the user typed mid-turn (Claude Code queues it as an attachment).
+fn queued_human_prompt(entry: &Value) -> Option<String> {
+    if entry.at("type").as_str() != Some("attachment") {
+        return None;
+    }
+    let att = entry.at("attachment");
+    if att.at("type").as_str() != Some("queued_command") || att.at("isMeta").as_bool() == Some(true) {
+        return None;
+    }
+    let human = att.at("origin").at("kind").as_str() == Some("human") || att.at("humanTurn").as_bool() == Some(true);
+    let mode = att.at("commandMode").as_str();
+    if !human || !(mode.is_none() || mode == Some("prompt")) {
+        return None;
+    }
+    let text = js_trim(att.at("prompt").as_str().unwrap_or("")).to_string();
+    (!text.is_empty() && !re_claude_noise().is_match(&text)).then_some(text)
+}
+
 fn parse_claude_tail(raw: &str) -> ClaudeTail {
     let mut items: Vec<Msg> = Vec::new();
     let mut assistant_idx: HashMap<String, usize> = HashMap::new();
@@ -972,6 +990,28 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
             continue;
         }
         let Some(entry) = parse_json(trimmed) else { continue };
+        // Copies of what was sent to the model, not part of the conversation.
+        if entry.at("type").as_str() == Some("api-request-blob") {
+            continue;
+        }
+        // A message the user typed while Claude was still working is stored as a queued
+        // command, not as a user message; peer messages and notifications queue the same way.
+        if let Some(text) = queued_human_prompt(&entry) {
+            let id = [entry.at("attachment").at("source_uuid"), entry.at("uuid")]
+                .into_iter()
+                .find(|v| truthy(v))
+                .map(js_str)
+                .unwrap_or_else(|| idx.to_string());
+            items.push(Msg {
+                external_id: format!("claude-u:{id}"),
+                role: "user",
+                kind: None,
+                content: u16_prefix(&text, 800).to_string(),
+                timestamp: truthy_clone(entry.at("timestamp")),
+            });
+            last_user_prompt = text;
+            continue;
+        }
         let msg = entry.at("message");
         if !msg.is_object() {
             continue;
@@ -4828,6 +4868,30 @@ mod tests {
         let tail = parse_claude_tail(&raw);
         let texts: Vec<&str> = tail.conclusions.iter().map(|m| m.content.as_str()).collect();
         assert_eq!(texts, ["修一下侧栏", "侧栏已修好"]);
+    }
+
+    #[test]
+    fn claude_mid_turn_messages_show() {
+        let lines = [
+            json!({"type":"user","uuid":"u1","message":{"role":"user","content":"开始做"}}),
+            json!({"type":"queue-operation","operation":"enqueue","content":"另外查一下"}),
+            json!({"type":"attachment","uuid":"q1","timestamp":"2026-12-12T08:08:00Z","attachment":{
+                "type":"queued_command","prompt":"另外查一下","source_uuid":"s1","commandMode":"prompt",
+                "origin":{"kind":"human"},"humanTurn":true}}),
+            json!({"type":"attachment","uuid":"q2","attachment":{"type":"queued_command",
+                "prompt":"<task-notification>done</task-notification>","commandMode":"task-notification",
+                "origin":{"kind":"task-notification"}}}),
+            json!({"type":"attachment","uuid":"q3","attachment":{"type":"queued_command","prompt":"子代理报告",
+                "commandMode":"prompt","origin":{"kind":"peer"},"isMeta":true}}),
+            json!({"type":"api-request-blob","hash":"h","message":{"role":"user","content":"另外查一下"}}),
+            json!({"type":"assistant","message":{"id":"a1","role":"assistant","content":[{"type":"text","text":"查好了"}]}}),
+        ];
+        let raw: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        let tail = parse_claude_tail(&raw);
+        let texts: Vec<&str> = tail.conclusions.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(texts, ["开始做", "另外查一下", "查好了"]);
+        assert_eq!(tail.conclusions[1].external_id, "claude-u:s1");
+        assert_eq!(tail.plan.last_user_prompt, "另外查一下");
     }
 
     #[test]
