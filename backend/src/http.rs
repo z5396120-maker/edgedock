@@ -90,6 +90,11 @@ pub fn serve() -> i32 {
             guarded("agy-usage", || telemetry::refresh_agy_usage(60_000.0));
             std::thread::sleep(Duration::from_secs(300));
         });
+        // Claude's official limits, read with the login Claude Code already keeps on this Mac.
+        std::thread::spawn(|| loop {
+            guarded("claude-usage", || telemetry::refresh_claude_usage(60_000.0));
+            std::thread::sleep(Duration::from_secs(300));
+        });
         let poll_store = shared.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(3));
@@ -644,6 +649,7 @@ fn route(req: &Request, shared: &Shared, dist_dir: &Path, writer: &mut TcpStream
     // arrives with the next telemetry pass.
     if post && path == "/api/quota/refresh" {
         std::thread::spawn(|| guarded("agy-usage", || telemetry::refresh_agy_usage(60_000.0)));
+        std::thread::spawn(|| guarded("claude-usage", || telemetry::refresh_claude_usage(60_000.0)));
         return ok(json!({ "ok": true }));
     }
 

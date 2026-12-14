@@ -23,7 +23,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 const ONE_HOUR_MS: f64 = 3_600_000.0;
 const FIVE_HOURS_MS: f64 = 18_000_000.0;
@@ -1334,6 +1334,70 @@ fn read_claude_rate_limits(path: &Path, now_ms: f64) -> Option<ClaudeRateLimits>
 
 /// `vibeplan statusline`: Claude Code pipes its status JSON here after every reply. The
 /// official `rate_limits` are saved for the board and echoed as the status line text.
+/// Turns Anthropic's usage answer (`utilization` 0–100, ISO `resets_at`) into the shape the
+/// statusline stores (`used_percentage`, `resets_at` in epoch seconds).
+fn oauth_window(window: &Value) -> Option<Value> {
+    let used = window.opt_n("utilization")?;
+    let resets_ms = window.opt_s("resets_at").and_then(util::parse_iso_ms)?;
+    Some(serde_json::json!({ "used_percentage": used, "resets_at": resets_ms as f64 / 1000.0 }))
+}
+
+/// Ask Anthropic for the official Claude limits with the login Claude Code keeps in the
+/// macOS keychain (as CodexBar does), and store them where the statusline would. Never
+/// refreshes the login itself: an expired token is left for Claude Code to renew.
+pub fn refresh_claude_usage(min_gap_ms: f64) {
+    static LAST: OnceLock<Mutex<f64>> = OnceLock::new();
+    let now = util::now_ms() as f64;
+    {
+        let mut last = LAST.get_or_init(|| Mutex::new(0.0)).lock().unwrap_or_else(|p| p.into_inner());
+        if now - *last < min_gap_ms {
+            return;
+        }
+        *last = now;
+    }
+    if std::env::var("VIBEPLAN_CLAUDE_USAGE").ok().as_deref() == Some("0") {
+        return;
+    }
+    let Ok(out) = std::process::Command::new("/usr/bin/security")
+        .args(["find-generic-password", "-s", "Claude Code-credentials", "-w"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return;
+    };
+    let creds: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    let oauth = creds.at("claudeAiOauth");
+    let Some(token) = oauth.opt_s("accessToken").filter(|t| !t.is_empty()) else { return };
+    if oauth.opt_n("expiresAt").is_some_and(|exp| exp <= now) {
+        return;
+    }
+    let Ok(resp) = ureq::get("https://api.anthropic.com/api/oauth/usage")
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("anthropic-beta", "oauth-2025-04-20")
+        .set("User-Agent", "vibeplan")
+        .timeout(Duration::from_secs(15))
+        .call()
+    else {
+        return;
+    };
+    let Ok(body) = resp.into_json::<Value>() else { return };
+    let Some(five_hour) = oauth_window(body.at("five_hour")) else { return };
+    let mut saved = Map::new();
+    saved.insert("capturedAtMs".into(), Value::from(util::now_ms()));
+    saved.insert("source".into(), Value::from("oauth"));
+    saved.insert("five_hour".into(), five_hour);
+    saved.insert("seven_day".into(), oauth_window(body.at("seven_day")).unwrap_or(Value::Null));
+    let path = claude_rate_limits_path();
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    if fs::write(&tmp, Value::Object(saved).to_string()).is_ok() {
+        let _ = fs::rename(&tmp, &path);
+    }
+}
+
 pub fn run_statusline() -> i32 {
     use std::io::Read;
     let mut raw = String::new();

@@ -745,6 +745,7 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
     {
         let session_id = harness_session.at("sessionId").clone();
         drop(guard);
+        let started = now_iso();
         let fwd = crate::session_sync::forward_chat_to_claude_session(
             &harness_session,
             &clean_text,
@@ -752,6 +753,19 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
         );
         if fwd.s("mode") == "resumed" && fwd.t("reply") {
             let mut guard = lock(shared);
+            // The reply is already in the session's own log: read it from there, so the chat
+            // shows it once and not a second time from the CLI's output.
+            crate::session_sync::sync_harness_session_into_store(&mut guard, &Value::Null);
+            let mirrored = guard.state.arr("masterMessages").iter().any(|m| {
+                m.s("role") == "master"
+                    && m.s("source") == "harness-sync"
+                    && m.get("sessionId") == Some(&session_id)
+                    && m.s("timestamp") > started.as_str()
+            });
+            if mirrored {
+                guard.broadcast_state();
+                return Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "resumed" }));
+            }
             guard.push_master_message(
                 Obj::new()
                     .put("role", "master")
