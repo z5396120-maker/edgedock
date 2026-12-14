@@ -32,9 +32,11 @@ final class VoiceInput: NSObject {
 
     private var transcript = ""
 
-    func toggle() { running ? stop() : start() }
+    func toggle() { running && !stopping ? stop() : start() }
 
     func start() {
+        // Still wrapping up the last one: drop its tail and start fresh.
+        if running && stopping { teardown() }
         guard !running else { return }
         AVCaptureDevice.requestAccess(for: .audio) { granted in
             DispatchQueue.main.async {
@@ -52,14 +54,15 @@ final class VoiceInput: NSObject {
         stopping = true
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
+        // The button goes quiet at once; the final wording follows as soon as it is in.
+        emit("stopping", text: transcript)
         switch provider {
         case .claude:
             socket?.send(.string(#"{"type":"CloseStream"}"#)) { _ in }
-            // The last words arrive after CloseStream; give them a moment.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { self.finish() }
         case .apple:
             appleRequest?.endAudio()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self.finish() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.finish() }
         }
     }
 
@@ -184,6 +187,8 @@ final class VoiceInput: NSObject {
             URLQueryItem(name: "endpointing_ms", value: "300"),
             URLQueryItem(name: "utterance_end_ms", value: "1000"),
             URLQueryItem(name: "language", value: "zh"),
+            // Streams the words while you speak (the whole text so far, every ~0.2 s).
+            URLQueryItem(name: "use_conversation_engine", value: "true"),
         ]
         var req = URLRequest(url: comps.url!)
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -233,13 +238,11 @@ final class VoiceInput: NSObject {
             claudeHeard = true
             let text = (msg["data"] as? String) ?? ""
             guard !text.isEmpty else { return }
-            // The service sends the whole text so far; a fresh segment is appended.
-            if type == "TranscriptText" {
-                transcript = text.hasPrefix(transcript) || transcript.isEmpty ? text : transcript + text
-                emit("text", text: transcript)
-            } else {
-                emit("text", text: transcript + text)
-            }
+            // Each message is the whole text so far (later ones may correct earlier words).
+            transcript = text
+            emit("text", text: transcript)
+        case "TranscriptStreamEnd":
+            if stopping { finish() }
         case "TranscriptError", "error":
             if !claudeHeard && running && !stopping { fallBackToApple() }
         default:

@@ -742,33 +742,50 @@ export function SideDockWidget({
   const voiceBridge = (window as Window & { webkit?: { messageHandlers?: { vibeplan?: { postMessage: (b: unknown) => void } } } })
     .webkit?.messageHandlers?.vibeplan;
   const [voice, setVoice] = useState<{ on: boolean; note: string }>({ on: false, note: '' });
-  const voiceBase = useRef<{ key: string; text: string }>({ key: '', text: '' });
+  // `live` turns off once the text has been sent, so late words never refill the box.
+  const voiceBase = useRef<{ key: string; text: string; live: boolean }>({ key: '', text: '', live: false });
   useEffect(() => {
     const w = window as Window & { __vibeplanVoice?: (e: { state: string; text: string; provider: string; message: string }) => void };
     w.__vibeplanVoice = (e) => {
-      const { key, text: base } = voiceBase.current;
-      if (e.state === 'text' || e.state === 'stopped') {
-        const said = e.text.trim();
-        if (said || e.state === 'text') {
-          setDrafts((prev) => ({ ...prev, [key]: base ? `${base}${/\s$/.test(base) ? '' : ' '}${said}` : said }));
-        }
+      const cur = voiceBase.current;
+      const said = e.text.trim();
+      if (cur.live && said && ['text', 'stopping', 'stopped'].includes(e.state)) {
+        const base = cur.text;
+        setDrafts((prev) => ({ ...prev, [cur.key]: base ? `${base}${/\s$/.test(base) ? '' : ' '}${said}` : said }));
       }
       if (e.state === 'listening') setVoice({ on: true, note: e.message || (e.provider === 'claude' ? '正在听 · Claude 语音' : '正在听 · 本机识别') });
-      if (e.state === 'stopped') setVoice({ on: false, note: '' });
-      if (e.state === 'error') setVoice({ on: false, note: e.message });
+      if (e.state === 'stopping') setVoice({ on: false, note: '' });
+      if (e.state === 'stopped') {
+        cur.live = false;
+        setVoice({ on: false, note: '' });
+      }
+      if (e.state === 'error') {
+        cur.live = false;
+        setVoice({ on: false, note: e.message });
+      }
     };
     return () => { delete w.__vibeplanVoice; };
   }, []);
   const toggleVoice = () => {
     if (!voiceBridge) return;
-    if (!voice.on) voiceBase.current = { key: draftKey, text: chatInput };
-    voiceBridge.postMessage({ voice: voice.on ? 'stop' : 'start' });
+    if (voice.on) {
+      setVoice({ on: false, note: '' });
+      voiceBridge.postMessage({ voice: 'stop' });
+    } else {
+      voiceBase.current = { key: draftKey, text: chatInput, live: true };
+      voiceBridge.postMessage({ voice: 'start' });
+    }
   };
   const handleSendChat = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const text = chatInput.trim();
     if (!text || submitting) return;
-    if (voice.on) voiceBridge?.postMessage({ voice: 'stop' });
+    // Whatever the mic still hears after this belongs to nothing: the text is sent.
+    voiceBase.current.live = false;
+    if (voice.on) {
+      setVoice({ on: false, note: '' });
+      voiceBridge?.postMessage({ voice: 'stop' });
+    }
     setSendError(null);
     setSubmitting(true);
     try {
