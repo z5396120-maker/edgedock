@@ -139,9 +139,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         menu.addItem(NSMenuItem(title: "收起为极简竖条", action: #selector(switchToCollapsed), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "切换左右贴边", action: #selector(toggleDockSide), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "全屏工作台 · 组织架构", action: #selector(switchToOrg), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "全屏工作台 · 路线图谱", action: #selector(switchToGraph), keyEquivalent: ""))
-        menu.addItem(NSMenuItem.separator())
+        // The full-screen workbench is hidden for now (see SHOW_FULL_MODE in src/App.tsx).
+        // menu.addItem(NSMenuItem(title: "全屏工作台 · 组织架构", action: #selector(switchToOrg), keyEquivalent: ""))
+        // menu.addItem(NSMenuItem(title: "全屏工作台 · 路线图谱", action: #selector(switchToGraph), keyEquivalent: ""))
+        // menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "在浏览器中打开", action: #selector(openInBrowser), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "退出 VibePlan Studio", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu

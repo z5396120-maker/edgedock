@@ -78,6 +78,8 @@ interface SideDockWidgetProps {
   onToggleSide: () => void;
   onSelectTrack: (trackId: string | null) => void;
   onEnterFullMode: (initialView?: 'org' | 'graph') => void;
+  /** Whether the full-screen workbench can be opened (hidden for now). */
+  showFullMode?: boolean;
   onToggleMasterChat: () => void;
   onOpenFork: (trackId: string) => void;
   onRestoreTrack: (trackId: string) => Promise<void>;
@@ -323,6 +325,7 @@ export function SideDockWidget({
   onToggleSide,
   onSelectTrack,
   onEnterFullMode,
+  showFullMode = false,
   onToggleMasterChat,
   onOpenFork,
   onRestoreTrack,
@@ -2313,9 +2316,11 @@ export function SideDockWidget({
               >
                 {toneChoice === 'auto' ? <SunMoon size={13} /> : toneChoice === 'dark' ? <Moon size={13} /> : <Sun size={13} />}
               </button>
-              <button className="dock-top-icon-btn" onClick={() => onEnterFullMode('org')} title="全屏工作台">
-                <Maximize2 size={13} />
-              </button>
+              {showFullMode && (
+                <button className="dock-top-icon-btn" onClick={() => onEnterFullMode('org')} title="全屏工作台">
+                  <Maximize2 size={13} />
+                </button>
+              )}
               <button
                 className="dock-top-icon-btn"
                 onClick={onToggleSide}

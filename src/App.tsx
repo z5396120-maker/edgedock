@@ -18,6 +18,9 @@ import { ToastStack } from './components/ToastStack';
 import { SideDockWidget, type DockSide, type DockState } from './components/SideDockWidget';
 import { OrgStructurePanel } from './components/OrgStructurePanel';
 
+/** The full-screen workbench (组织架构 / 路线图谱) is hidden for now; flip to bring it back. */
+const SHOW_FULL_MODE = false;
+
 export default function App() {
   const [state, setState] = useState<WorkspaceState | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -80,10 +83,10 @@ export default function App() {
       } else if (cmd === 'collapsed') {
         setLayoutMode('dock');
         setDockState('collapsed');
-      } else if (cmd === 'org') {
+      } else if (cmd === 'org' && SHOW_FULL_MODE) {
         setActiveView('org');
         setLayoutMode('full');
-      } else if (cmd === 'graph') {
+      } else if (cmd === 'graph' && SHOW_FULL_MODE) {
         setActiveView('graph');
         setLayoutMode('full');
       } else if (cmd === 'toggleSide') {
@@ -261,6 +264,7 @@ export default function App() {
               </div>
               <strong style={{ fontSize: 13, letterSpacing: '-0.02em' }}>VibePlan</strong>
               <span className="project-pill">{state.projectName}</span>
+              {SHOW_FULL_MODE && (<>
               <button
                 className="btn btn-glass"
                 style={{ padding: '4px 10px', fontSize: 11.5 }}
@@ -283,6 +287,7 @@ export default function App() {
                 <GitFork size={12} />
                 路线图谱
               </button>
+              </>)}
               <button
                 className="btn btn-glass"
                 style={{ padding: '4px 10px', fontSize: 11.5 }}
@@ -322,6 +327,7 @@ export default function App() {
             onChangeDockState={setDockState}
             onToggleSide={() => setDockSide((s) => (s === 'right' ? 'left' : 'right'))}
             onSelectTrack={setDockSelectedTrackId}
+            showFullMode={SHOW_FULL_MODE}
             onEnterFullMode={(initialView) => {
               if (initialView) setActiveView(initialView);
               setLayoutMode('full');
