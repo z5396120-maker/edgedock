@@ -498,6 +498,67 @@ fn confirm_alignment(shared: &Shared, prompt: &str) -> R {
 
 /// Body: `{ message, trackId, selectedOption, action }`.
 /// Async in JS (may call an LLM endpoint or `claude --resume`): lock only around state access.
+/// Board messages waiting for a busy Codex / Antigravity conversation, by session id.
+fn waiting_messages() -> &'static std::sync::Mutex<std::collections::HashMap<String, Vec<String>>> {
+    static W: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>> =
+        std::sync::OnceLock::new();
+    W.get_or_init(Default::default)
+}
+
+fn js_str_owned(v: &Value) -> String {
+    v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())
+}
+
+/// Waits until the conversation has finished its task, then sends what is waiting for it
+/// (in the order written). Gives up after six hours and says so in the chat.
+fn send_when_idle(shared: Shared, session: Value, key: String, sid: Value, track: Option<String>, label: &'static str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(6 * 3600);
+    let bin = loop {
+        std::thread::sleep(Duration::from_secs(4));
+        match crate::session_sync::cli_session_forward_target(&session, &json!({})) {
+            Some(Ok(bin)) => break Some(bin),
+            Some(Err(_)) if std::time::Instant::now() < deadline => continue,
+            _ => break None,
+        }
+    };
+    let texts = waiting_messages().lock().unwrap_or_else(|e| e.into_inner()).remove(&key).unwrap_or_default();
+    if texts.is_empty() {
+        return;
+    }
+    let reply = match bin {
+        Some(bin) => {
+            let started = now_iso();
+            let fwd = crate::session_sync::forward_chat_to_cli_session(&session, &bin, &texts.join("\n\n"), &json!({}));
+            let guard = lock(&shared);
+            let mirrored = guard.state.arr("masterMessages").iter().any(|m| {
+                m.s("role") == "master"
+                    && m.s("source") == "harness-sync"
+                    && m.get("sessionId") == Some(&sid)
+                    && m.s("timestamp") > started.as_str()
+            });
+            drop(guard);
+            match fwd.s("mode") {
+                "queued" => return,
+                "resumed" if mirrored || !fwd.t("reply") => return,
+                "resumed" => fwd.s("reply").to_string(),
+                _ => format!("没能把排队的消息送进 {label} 会话：{}", fwd.s("error")),
+            }
+        }
+        None => format!("{label} 会话一直没停下来，排队的消息没有发出去，请再发一次。"),
+    };
+    let mut guard = lock(&shared);
+    guard.push_master_message(
+        Obj::new()
+            .put("role", "master")
+            .put("kind", "reply")
+            .put("sessionId", sid)
+            .opt("relatedTrackId", track)
+            .put("content", reply)
+            .done(),
+    );
+    guard.broadcast_state();
+}
+
 pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
     let mut guard = lock(shared);
 
@@ -834,10 +895,24 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
         };
         drop(guard);
         match crate::session_sync::cli_session_forward_target(&harness_session, &json!({})) {
-            Some(Err(reason)) => {
+            Some(Err(_)) => {
+                // In the middle of a task: like the app's own box, the message waits and goes in
+                // as soon as this task is done. Several waiting messages go in together.
+                let key = js_str_owned(&session_id);
+                let first = {
+                    let mut waiting = waiting_messages().lock().unwrap_or_else(|e| e.into_inner());
+                    let list = waiting.entry(key.clone()).or_default();
+                    list.push(clean_text.clone());
+                    list.len() == 1
+                };
+                if first {
+                    let (bg_shared, bg_session, bg_sid, bg_track) =
+                        (shared.clone(), harness_session.clone(), session_id.clone(), chat_track_id.clone());
+                    std::thread::spawn(move || send_when_idle(bg_shared, bg_session, key, bg_sid, bg_track, label));
+                }
                 let mut guard = lock(shared);
-                note(&mut guard, reason);
-                return Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "busy" }));
+                note(&mut guard, format!("{label} 正在执行任务，消息已排上队，这一步做完会自动发给它。"));
+                return Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "queued" }));
             }
             Some(Ok(bin)) => {
                 let (bg_shared, bg_session, bg_text) = (shared.clone(), harness_session.clone(), clean_text.clone());
