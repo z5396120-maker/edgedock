@@ -27,7 +27,7 @@ use std::sync::MutexGuard;
 pub type R = Result<Value, String>;
 
 #[allow(unused_imports)]
-pub use chat::{capture_provider_rate_limit_headers, chat_with_master};
+pub use chat::{answer_question, capture_provider_rate_limit_headers, chat_with_master};
 pub use org::{
     create_comm_channel, create_department, delete_comm_channel, toggle_comm_channel,
     update_agent_org, update_settings, update_sub_agent_lifecycle,

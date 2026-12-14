@@ -12,7 +12,8 @@ export function QuestionCard({
 }: {
   pending: PendingQuestion;
   disabled: boolean;
-  onSubmit: (text: string) => void;
+  /** text: the answer as a message; answers[i]: what was picked / written for question i. */
+  onSubmit: (text: string, answers: { selected: string[]; other: string }[]) => void;
 }) {
   const qs = pending.questions;
   const [at, setAt] = useState(0);
@@ -39,7 +40,10 @@ export function QuestionCard({
 
   const submit = () => {
     const lines = qs.map((item, i) => `「${item.header || `问题 ${i + 1}`}」${item.question}\n→ ${answerOf(i).join('、') || '（未选）'}`);
-    onSubmit(`我在 VibePlan 里回答了你的选择题：\n${lines.join('\n')}`);
+    onSubmit(
+      `我在 VibePlan 里回答了你的选择题：\n${lines.join('\n')}`,
+      qs.map((_, i) => ({ selected: picked[i], other: other[i].trim() }))
+    );
   };
 
   return (

@@ -498,6 +498,42 @@ fn confirm_alignment(shared: &Shared, prompt: &str) -> R {
 
 /// Body: `{ message, trackId, selectedOption, action }`.
 /// Async in JS (may call an LLM endpoint or `claude --resume`): lock only around state access.
+/// Body: `{ agentId, trackId, message, answers }`. Answers the question a session is waiting on
+/// the way that app's own card does: Antigravity takes the picks directly; Claude and Codex take
+/// the answer as your next message.
+pub fn answer_question(shared: &Shared, body: &Value) -> R {
+    let pending = {
+        let guard = lock(shared);
+        guard
+            .state
+            .arr("agents")
+            .iter()
+            .find(|a| a.at("id") == body.at("agentId"))
+            .map(|a| a.at("pendingQuestion").clone())
+            .unwrap_or(Value::Null)
+    };
+    if pending.s("provider") == "antigravity" {
+        crate::session_sync::answer_antigravity_question(&pending, body.at("answers"), &json!({}))
+            .map_err(|e| format!("没能把回答交给 Antigravity：{e}"))?;
+        let mut guard = lock(shared);
+        if let Some(agent) = guard.state.arr_mut("agents").iter_mut().find(|a| a.at("id") == body.at("agentId")) {
+            if let Some(o) = agent.as_object_mut() {
+                o.remove("pendingQuestion");
+            }
+        }
+        guard.push_master_message(
+            Obj::new()
+                .put("role", "user")
+                .put("content", body.s("message"))
+                .opt("relatedTrackId", body.opt_s("trackId").map(str::to_string))
+                .done(),
+        );
+        guard.broadcast_state();
+        return Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "answered" }));
+    }
+    chat_with_master(shared, &json!({ "message": body.at("message").clone(), "trackId": body.at("trackId").clone() }))
+}
+
 pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
     let mut guard = lock(shared);
 

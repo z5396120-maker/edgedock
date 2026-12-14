@@ -608,6 +608,9 @@ fn route(req: &Request, shared: &Shared, dist_dir: &Path, writer: &mut TcpStream
     if post && path == "/api/master/report" {
         return ok(orchestrator::post_master_report(&mut lock(shared), &req.json()?)?);
     }
+    if post && path == "/api/master/answer" {
+        return ok(orchestrator::answer_question(shared, &req.json()?)?);
+    }
     if post && path == "/api/master/chat" {
         return ok(orchestrator::chat_with_master(shared, &req.json()?)?);
     }
@@ -639,6 +642,15 @@ fn route(req: &Request, shared: &Shared, dist_dir: &Path, writer: &mut TcpStream
     // "回到原会话": open the session in the app it runs in.
     if post && path == "/api/sessions/open" {
         let body = req.json()?;
+        // Antigravity has no link to one conversation: bring the app itself to the front.
+        if body.s("sessionId").starts_with("agy-") {
+            let opened = std::process::Command::new("/usr/bin/open")
+                .args(["-b", "com.google.antigravity"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            return ok(json!({ "ok": opened }));
+        }
         let Some(url) = session_sync::native_open_url(body.s("sessionId")) else {
             return ok(json!({ "ok": false, "reason": "这个会话所在的应用没有提供打开链接" }));
         };

@@ -21,6 +21,9 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 export const api = {
   getState: () => request<WorkspaceState>('/api/state'),
   /** Ask vendors that do not report on their own (Antigravity) for a fresh reading. */
+  /** Answer the question a session waits on (Antigravity natively, others as a message). */
+  answerQuestion: (payload: { agentId: string; message: string; answers: { selected: string[]; other: string }[]; trackId?: string }) =>
+    request<{ mode: string }>('/api/master/answer', { method: 'POST', body: JSON.stringify(payload) }),
   /** Bring a session up in the app it runs in (Codex, Claude). */
   openSession: (sessionId: string) =>
     request<{ ok: boolean }>('/api/sessions/open', { method: 'POST', body: JSON.stringify({ sessionId }) }),

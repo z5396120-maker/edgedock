@@ -25,6 +25,8 @@ export interface Agent {
   lastActivityAt?: string;
   /** A multiple-choice question this session is waiting on (read from its own log). */
   pendingQuestion?: PendingQuestion;
+  /** Something the session waits for you to approve in its own app (Antigravity only). */
+  pendingApproval?: { provider: string; tool?: string; detail?: string; since?: string };
   createdAt: string;
 }
 
@@ -354,10 +356,12 @@ export const TRACK_STATUS_LABEL: Record<TrackStatus, string> = {
 export interface PendingQuestion {
   toolUseId: string;
   askedAt?: string;
+  /** Set for Codex / Antigravity; absent for Claude. */
+  provider?: string;
   questions: {
     question: string;
     header?: string;
     multiSelect?: boolean;
-    options: { label: string; description?: string }[];
+    options: { label: string; description?: string; id?: string }[];
   }[];
 }

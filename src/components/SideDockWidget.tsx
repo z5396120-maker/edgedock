@@ -165,6 +165,8 @@ function nativeOpener(m: Agent): { label: string; run: () => void } | null {
   const sid = m.sessionId || '';
   const app = sid.startsWith('codex-')
     ? 'Codex'
+    : sid.startsWith('agy-')
+    ? 'Antigravity'
     : /^[0-9a-f]{8}-[0-9a-f]{4}-/.test(sid) && m.id.startsWith('agent-auto-claude-')
     ? 'Claude'
     : null;
@@ -1690,21 +1692,43 @@ export function SideDockWidget({
                 <div ref={chatEndRef} />
               </div>
 
+              {master?.pendingApproval && (() => {
+                const opener = nativeOpener(master);
+                const appName = master.pendingApproval.provider === 'antigravity' ? 'Antigravity' : clientOf(master).name;
+                return (
+                  <div className="dock-approval" role="status">
+                    <span className="dock-approval-text">
+                      <strong>{appName} 有个操作等你批准</strong>
+                      {master.pendingApproval.detail && <code>{master.pendingApproval.detail}</code>}
+                    </span>
+                    {opener && (
+                      <button type="button" className="ask-btn is-primary" onClick={opener.run}>
+                        去 {appName} 批准
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
               {master?.pendingQuestion ? (<div className="dock-ask-slot">
                   <QuestionCard
                     key={master.pendingQuestion.toolUseId}
                     pending={master.pendingQuestion}
                     disabled={submitting}
-                    onSubmit={(text) => {
+                    onSubmit={(text, answers) => {
                       setSubmitting(true);
-                      onMasterChat({
-                        message: text,
-                        ...(currentPrimaryTrack ? { trackId: currentPrimaryTrack.id } : {}),
-                      })
+                      setSendError(null);
+                      api
+                        .answerQuestion({
+                          agentId: master.id,
+                          message: text,
+                          answers,
+                          ...(currentPrimaryTrack ? { trackId: currentPrimaryTrack.id } : {}),
+                        })
                         .catch(() => setSendError(draftKey))
                         .finally(() => setSubmitting(false));
                     }}
                   />
+                  {sendError === draftKey && <span role="alert" className="dock-send-error">回答没送出去，请重试，或到原 app 里回答。</span>}
               </div>) : (
               <form className="dock-chat-composer" onSubmit={handleSendChat}>
                 {sendError === draftKey && <span role="alert" className="dock-send-error">发送失败，草稿已保留。请重试。</span>}
@@ -1870,11 +1894,14 @@ export function SideDockWidget({
           // a step left "running" by a session that went quiet does not count.
           const isRunning = m.sessionId ? m.status === 'working' : scope.mIsWorking;
           const asking = Boolean(m.pendingQuestion);
-          const tone = hasError ? 'error' : asking || scope.mHasAlert || needsReview ? 'alert' : isRunning ? 'running' : 'done';
+          const approving = Boolean(m.pendingApproval);
+          const tone = hasError ? 'error' : asking || approving || scope.mHasAlert || needsReview ? 'alert' : isRunning ? 'running' : 'done';
           const statusText = hasError
             ? '出错 / 卡住'
             : asking
             ? '等你回答选择题'
+            : approving
+            ? '等你在原 app 批准'
             : scope.mHasAlert
             ? '等你回复'
             : needsReview

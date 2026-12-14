@@ -1141,6 +1141,8 @@ struct Session {
     subagents: Vec<RealSub>,
     /// A multiple-choice question the session is waiting on, or Null.
     question: Value,
+    /// Something the session is waiting for you to approve in its own app, or Null.
+    approval: Value,
 }
 
 /// A sub-agent found in a session's own logs (never self-reported).
@@ -1831,6 +1833,8 @@ struct CodexParsed {
     /// Set on a sub-agent rollout: the session id of the conversation that spawned it.
     parent_id: Option<String>,
     nickname: Option<String>,
+    /// A question the conversation asked you (`request_user_input`) and you have not answered.
+    question: Value,
 }
 
 fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
@@ -1869,6 +1873,7 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
     let mut in_turn: Option<bool> = None;
     let mut messages: Vec<Msg> = Vec::new();
     let mut model: Option<String> = None;
+    let mut question = Value::Null;
 
     for line in raw.split('\n') {
         let trimmed = js_trim(line);
@@ -1900,7 +1905,30 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
         if entry_type != Some("response_item") {
             continue;
         }
-        if p_type == Some("function_call") && p.at("name").as_str() == Some("update_plan") {
+        if p_type == Some("function_call")
+            && matches!(p.at("name").as_str(), Some("request_user_input" | "request_user_input_async"))
+        {
+            let args = match p.at("arguments") {
+                Value::String(s) => parse_json(s).unwrap_or(Value::Null),
+                other => other.clone(),
+            };
+            let questions: Vec<Value> = args
+                .arr("questions")
+                .iter()
+                .filter_map(|q| {
+                    let text = q.opt_s("title").or_else(|| q.opt_s("question")).filter(|t| !t.is_empty())?;
+                    let options: Vec<Value> = q
+                        .arr("options")
+                        .iter()
+                        .filter_map(|o| o.as_str().or_else(|| o.opt_s("label")).map(|l| json!({ "label": l })))
+                        .collect();
+                    Some(json!({ "question": text, "header": q.at("header").clone(), "multiSelect": false, "options": options }))
+                })
+                .collect();
+            if !questions.is_empty() {
+                question = json!({ "toolUseId": p.at("call_id").clone(), "askedAt": ts.clone(), "provider": "codex", "questions": questions });
+            }
+        } else if p_type == Some("function_call") && p.at("name").as_str() == Some("update_plan") {
             let args = match p.at("arguments") {
                 Value::String(s) => parse_json(s),
                 other => Some(other.clone()),
@@ -1930,6 +1958,8 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
             }
             let role = p.at("role").as_str();
             if role == Some("user") && !re_codex_noise().is_match(&text) {
+                // Your next message is the answer to whatever it asked.
+                question = Value::Null;
                 messages.push(Msg {
                     external_id: format!("codex-u:{}", step_index_or(&entry, "ordinal", messages.len())),
                     role: "user",
@@ -1952,7 +1982,7 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
 
     steps.truncate(12);
     let messages = tail_slice(&messages, 12).to_vec();
-    Some(CodexParsed { cwd, session_id, steps, last_user_prompt, last_is_task_complete, in_turn, messages, model, parent_id, nickname })
+    Some(CodexParsed { cwd, session_id, steps, last_user_prompt, last_is_task_complete, in_turn, messages, model, parent_id, nickname, question })
 }
 
 fn codex_parsed(jsonl_path: &str, meta: Option<fs::Metadata>) -> Option<Arc<CodexParsed>> {
@@ -2008,6 +2038,7 @@ fn codex_session(
         jsonl_path: Some(jsonl_path.to_string()),
         steps: parsed.steps.clone(),
         messages: parsed.messages.clone(),
+        question: parsed.question.clone(),
         ..Session::default()
     })
 }
@@ -2624,6 +2655,18 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
         list_agy(truthy_dir("brainDir", &[".gemini", "antigravity", "brain"]), max_age_ms, 4.0, &clock)
     };
 
+    // What a running Antigravity conversation is waiting on, from the app's own local service.
+    let mut agy_sessions = agy_sessions;
+    if !options.t("brainDir") && agy_sessions.iter().any(|s| s.alive) {
+        let live = antigravity_live(&home_base(options));
+        for s in agy_sessions.iter_mut().filter(|s| s.alive) {
+            if let Some((q, a)) = s.raw_conversation_id.as_ref().and_then(|id| live.get(id)) {
+                s.question = q.clone();
+                s.approval = a.clone();
+            }
+        }
+    }
+
     let codex_sessions = if options.get("includeCodex") == Some(&Value::Bool(false)) || custom_claude_only {
         Vec::new()
     } else {
@@ -2738,6 +2781,16 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
                     && owner.at("lastActivityAt").as_str() != Some(session.updated_at.as_str())
                 {
                     owner.set("lastActivityAt", session.updated_at.as_str());
+                    changed = true;
+                }
+                if owner.at("pendingApproval") != &session.approval {
+                    if session.approval.is_null() {
+                        if let Some(o) = owner.as_object_mut() {
+                            o.remove("pendingApproval");
+                        }
+                    } else {
+                        owner.set("pendingApproval", session.approval.clone());
+                    }
                     changed = true;
                 }
                 if owner.at("pendingQuestion") != &session.question {
@@ -3358,6 +3411,147 @@ fn antigravity_hubs(home: &str) -> Vec<(u64, String)> {
             Some((port, token))
         })
         .collect()
+}
+
+fn agy_call(port: u64, token: &str, method: &str, body: &Value, secs: u64) -> Option<Value> {
+    let url = format!("http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/{method}");
+    ureq::post(&url)
+        .set("x-codeium-csrf-token", token)
+        .timeout(Duration::from_secs(secs))
+        .send_json(body.clone())
+        .ok()?
+        .into_json::<Value>()
+        .ok()
+}
+
+/// A short line saying what a tool call is about to do (the command, the file, the address).
+fn agy_tool_detail(call: &Value) -> String {
+    let args = call.opt_s("argumentsJson").and_then(parse_json).unwrap_or(Value::Null);
+    for key in ["CommandLine", "command", "commandLine", "TargetFile", "AbsolutePath", "path", "Url", "url"] {
+        if let Some(v) = args.opt_s(key).filter(|v| !v.is_empty()) {
+            return u16_prefix(js_trim(v), 300).to_string();
+        }
+    }
+    u16_prefix(&args.to_string(), 200).to_string()
+}
+
+/// For each running Antigravity conversation: (question it asks you, thing it waits for you to
+/// approve), read from the running app's local service. Empty when the app is not running.
+fn antigravity_live(home: &str) -> HashMap<String, (Value, Value)> {
+    let mut out = HashMap::new();
+    let Some((port, token)) = antigravity_hubs(home).into_iter().next() else { return out };
+    let Some(all) = agy_call(port, &token, "GetAllCascadeTrajectories", &json!({}), 2) else { return out };
+    let Some(map) = all.at("trajectorySummaries").as_object() else { return out };
+    for (cid, summary) in map {
+        if summary.s("status") == "CASCADE_RUN_STATUS_IDLE" || summary.s("status").is_empty() {
+            continue;
+        }
+        let count = summary.at("stepCount").as_u64().unwrap_or(0);
+        let offset = count.saturating_sub(8);
+        let Some(res) = agy_call(port, &token, "GetCascadeTrajectorySteps", &json!({ "cascadeId": cid, "stepOffset": offset }), 2)
+        else {
+            continue;
+        };
+        let steps = res.arr("steps");
+        let mut question = Value::Null;
+        let mut approval = Value::Null;
+        for (i, step) in steps.iter().enumerate() {
+            let status = step.s("status");
+            if !matches!(status, "CORTEX_STEP_STATUS_WAITING" | "CORTEX_STEP_STATUS_PENDING" | "CORTEX_STEP_STATUS_RUNNING") {
+                continue;
+            }
+            let call = step.at("metadata").at("toolCall");
+            if step.s("type") == "CORTEX_STEP_TYPE_ASK_QUESTION" {
+                let mut entries = step.at("askQuestion").arr("questions").to_vec();
+                if entries.is_empty() {
+                    let args = call.opt_s("argumentsJson").and_then(parse_json).unwrap_or(Value::Null);
+                    entries = args.arr("questions").to_vec();
+                }
+                let questions: Vec<Value> = entries
+                    .iter()
+                    .filter(|q| q.t("question"))
+                    .map(|q| {
+                        let options: Vec<Value> = q
+                            .arr("options")
+                            .iter()
+                            .enumerate()
+                            .map(|(n, o)| match o.as_str() {
+                                Some(t) => json!({ "label": t, "id": (n + 1).to_string() }),
+                                None => json!({ "label": o.s("text"), "id": o.s("id") }),
+                            })
+                            .collect();
+                        let multi = q.t("isMultiSelect") || q.t("is_multi_select");
+                        json!({ "question": q.s("question"), "multiSelect": multi, "options": options })
+                    })
+                    .collect();
+                if !questions.is_empty() {
+                    question = json!({
+                        "toolUseId": call.at("id").clone(),
+                        "askedAt": step.at("metadata").at("createdAt").clone(),
+                        "provider": "antigravity",
+                        "conversationId": cid,
+                        "trajectoryId": summary.at("trajectoryId").clone(),
+                        "stepIndex": offset + i as u64,
+                        "questions": questions,
+                    });
+                }
+            } else if status == "CORTEX_STEP_STATUS_WAITING" && call.is_object() {
+                approval = json!({
+                    "provider": "antigravity",
+                    "tool": call.s("name"),
+                    "detail": agy_tool_detail(call),
+                    "since": step.at("metadata").at("createdAt").clone(),
+                });
+            }
+        }
+        if question.is_object() || approval.is_object() {
+            out.insert(cid.clone(), (question, approval));
+        }
+    }
+    out
+}
+
+/// Answers a question an Antigravity conversation asked, the way its own question card does.
+/// `answers[i]` = `{ selected: [option labels], other: text }` for question i.
+pub fn answer_antigravity_question(pending: &Value, answers: &Value, options: &Value) -> Result<(), String> {
+    let Some((port, token)) = antigravity_hubs(&home_base(options)).into_iter().next() else {
+        return Err("Antigravity 没在运行".to_string());
+    };
+    let responses: Vec<Value> = pending
+        .arr("questions")
+        .iter()
+        .enumerate()
+        .map(|(i, q)| {
+            let a = answers.get(i).cloned().unwrap_or(Value::Null);
+            let picked: Vec<&str> = a.arr("selected").iter().filter_map(|v| v.as_str()).collect();
+            let opts: Vec<Value> = q.arr("options").iter().map(|o| json!({ "id": o.s("id"), "text": o.s("label") })).collect();
+            let ids: Vec<Value> = q
+                .arr("options")
+                .iter()
+                .filter(|o| picked.contains(&o.s("label")))
+                .map(|o| Value::from(o.s("id")))
+                .collect();
+            let mut r = json!({ "question": q.s("question"), "options": opts, "isMultiSelect": q.t("multiSelect"), "selectedOptionIds": ids });
+            if let Some(other) = a.opt_s("other").map(js_trim).filter(|t| !t.is_empty()) {
+                r.set("writeInResponse", other);
+            }
+            r
+        })
+        .collect();
+    let body = json!({
+        "conversationId": pending.s("conversationId"),
+        "interaction": {
+            "trajectoryId": pending.at("trajectoryId").clone(),
+            "stepIndex": pending.at("stepIndex").clone(),
+            "askQuestion": { "responses": responses },
+        },
+    });
+    let url = format!("http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/HandleCascadeUserInteraction");
+    match ureq::post(&url).set("x-codeium-csrf-token", &token).timeout(Duration::from_secs(15)).send_json(body) {
+        Ok(_) => Ok(()),
+        Err(ureq::Error::Status(code, resp)) => Err(format!("{code} {}", u16_prefix(&resp.into_string().unwrap_or_default(), 200))),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// A board message for a Codex / Antigravity conversation that is in the middle of a task,
@@ -4317,6 +4511,25 @@ mod tests {
         let parsed = parse_codex_file(Path::new(&path), &path).unwrap();
         let texts: Vec<&str> = parsed.messages.iter().map(|m| m.content.as_str()).collect();
         assert_eq!(texts, ["修一下登录", "登录已修好"]);
+    }
+
+    #[test]
+    fn codex_question_waits_until_you_reply() {
+        let tmp = TempDir::new("codex-ask");
+        let line = |v: Value| v.to_string() + "\n";
+        let args = json!({"questions":[{"title":"用哪个价？","options":["建议零售价","先询价"]}]}).to_string();
+        let mut body = line(json!({"type":"session_meta","payload":{"id":"ask-1","cwd":"/tmp/p"}}));
+        body += &line(json!({"type":"response_item","payload":{"type":"function_call","name":"request_user_input_async","call_id":"c1","arguments":args}}));
+        tmp.write_aged("rollout-ask.jsonl", &body, 5);
+        let path = tmp.path("rollout-ask.jsonl");
+        let parsed = parse_codex_file(Path::new(&path), &path).unwrap();
+        assert_eq!(parsed.question.s("toolUseId"), "c1");
+        assert_eq!(parsed.question.at("questions")[0].s("question"), "用哪个价？");
+        assert_eq!(parsed.question.at("questions")[0].at("options")[1].s("label"), "先询价");
+        body += &line(json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"先询价"}]}}));
+        tmp.write_aged("rollout-ask2.jsonl", body, 5);
+        let path = tmp.path("rollout-ask2.jsonl");
+        assert!(parse_codex_file(Path::new(&path), &path).unwrap().question.is_null());
     }
 
     #[test]

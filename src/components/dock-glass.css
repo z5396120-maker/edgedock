@@ -501,3 +501,30 @@ html .bookmark-dock-root .composer-input-row button.dock-voice-btn.is-on {
 @media (prefers-reduced-motion: reduce) {
   html .bookmark-dock-root .composer-input-row button.dock-voice-btn.is-on { animation: none; }
 }
+
+/* Something waiting for approval in the session's own app. */
+.bookmark-dock-root .dock-approval {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 10px 0;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--s-amber) 14%, var(--g-fill));
+  border: 1px solid color-mix(in srgb, var(--s-amber) 40%, transparent);
+}
+.bookmark-dock-root .dock-approval-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+}
+.bookmark-dock-root .dock-approval-text code {
+  font-size: 11px;
+  opacity: 0.85;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
