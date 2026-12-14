@@ -24,6 +24,11 @@ export const api = {
   /** Answer the question a session waits on (Antigravity natively, others as a message). */
   answerQuestion: (payload: { agentId: string; message: string; answers: { selected: string[]; other: string }[]; trackId?: string }) =>
     request<{ mode: string }>('/api/master/answer', { method: 'POST', body: JSON.stringify(payload) }),
+  /** Address of a file shown in a conversation (served only if a session shows it). */
+  sessionFileUrl: (path: string) => `/api/session-file?path=${encodeURIComponent(path)}`,
+  /** Open a file shown in a conversation with its usual app, or show it in Finder. */
+  openSessionFile: (path: string, reveal = false) =>
+    request<{ ok: boolean }>('/api/session-file/open', { method: 'POST', body: JSON.stringify({ path, reveal }) }),
   /** Bring a session up in the app it runs in (Codex, Claude). */
   openSession: (sessionId: string) =>
     request<{ ok: boolean }>('/api/sessions/open', { method: 'POST', body: JSON.stringify({ sessionId }) }),

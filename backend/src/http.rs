@@ -420,6 +420,11 @@ fn mime_type(path: &Path) -> &'static str {
         "json" => "application/json; charset=utf-8",
         "svg" => "image/svg+xml",
         "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "md" | "txt" => "text/plain; charset=utf-8",
+        "pdf" => "application/pdf",
         "ico" => "image/x-icon",
         _ => "application/octet-stream",
     }
@@ -638,6 +643,27 @@ fn route(req: &Request, shared: &Shared, dist_dir: &Path, writer: &mut TcpStream
     }
     if post && path == "/api/telemetry/refresh" {
         return ok(telemetry::sync_local_telemetry_into_store(&mut lock(shared), &Value::Null));
+    }
+    // A file or picture shown in a session's conversation: only those, nothing else on disk.
+    if get && path == "/api/session-file" {
+        let file = req.query("path").unwrap_or("").to_string();
+        if !session_sync::is_shown_file(&lock(shared).state, &file) || !Path::new(&file).is_file() {
+            return Ok(Reply::Empty(404));
+        }
+        return Ok(Reply::File(PathBuf::from(file)));
+    }
+    if post && path == "/api/session-file/open" {
+        let body = req.json()?;
+        let file = body.s("path").to_string();
+        if !session_sync::is_shown_file(&lock(shared).state, &file) {
+            return ok(json!({ "ok": false }));
+        }
+        let mut cmd = std::process::Command::new("/usr/bin/open");
+        if body.t("reveal") {
+            cmd.arg("-R");
+        }
+        let opened = cmd.arg(&file).status().map(|s| s.success()).unwrap_or(false);
+        return ok(json!({ "ok": opened }));
     }
     // "回到原会话": open the session in the app it runs in.
     if post && path == "/api/sessions/open" {

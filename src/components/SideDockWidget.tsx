@@ -335,6 +335,8 @@ export function SideDockWidget({
   const [replyText, setReplyText] = useState('');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [sendError, setSendError] = useState<string | null>(null);
+  /** Next-step boxes you already acted on or closed, so they leave the chat at once. */
+  const [doneSteps, setDoneSteps] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [selectedMasterId, setSelectedMasterId] = useState<string | null>(null);
   const [expandedTracks, setExpandedTracks] = useState<Record<string, boolean>>({});
@@ -1705,12 +1707,35 @@ export function SideDockWidget({
                 <div ref={chatEndRef} />
               </div>
 
-              {master?.nextStep && !master.pendingQuestion && (() => {
+              {(master?.sessionFiles?.length ?? 0) > 0 && (
+                <div className="dock-files" aria-label="对话里的文件和图片">
+                  {master!.sessionFiles!.map((f) => (
+                    <button
+                      key={f.path}
+                      type="button"
+                      className={`dock-file ${f.image ? 'is-image' : ''}`}
+                      title={`${f.from === 'user' ? '你发的' : '它发的'}：${f.caption || f.name}\n点一下打开，按住 ⌥ 点在访达里显示`}
+                      onClick={(e) => void api.openSessionFile(f.path, e.altKey).catch(() => undefined)}
+                    >
+                      {f.image ? (
+                        <img src={api.sessionFileUrl(f.path)} alt={f.name} loading="lazy" />
+                      ) : (
+                        <span className="dock-file-icon">{(f.name.split('.').pop() || '文件').slice(0, 4).toUpperCase()}</span>
+                      )}
+                      <span className="dock-file-name">{f.caption || f.name}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {master?.nextStep && !master.pendingQuestion && !doneSteps.includes(master.nextStep.id || master.nextStep.recap) && (() => {
                 const step = master.nextStep;
+                const stepKey = step.id || step.recap;
+                const close = () => setDoneSteps((all) => [...all.slice(-20), stepKey]);
                 const opener = nativeOpener(master);
                 const appName = clientOf(master).name;
                 return (
                   <div className="dock-next-step" role="status" aria-label="下一步">
+                    <button type="button" className="dock-next-close" aria-label="关闭下一步建议" title="关闭" onClick={close}>×</button>
                     <p className="dock-next-recap">{step.recap}</p>
                     {step.ask && <p className="dock-next-ask">{step.ask}</p>}
                     {(step.actions?.length ?? 0) > 0 && (
@@ -1724,7 +1749,10 @@ export function SideDockWidget({
                               className="ask-btn"
                               title={`这个按钮要在 ${appName} 里点`}
                               disabled={!opener}
-                              onClick={opener?.run}
+                              onClick={() => {
+                                opener?.run();
+                                close();
+                              }}
                             >
                               {APP_ACTION_LABELS[a.action] || a.action} · 去 {appName}
                             </button>
@@ -1735,6 +1763,7 @@ export function SideDockWidget({
                               className={`ask-btn ${i === 0 ? 'is-primary' : ''}`}
                               disabled={submitting}
                               onClick={() => {
+                                close();
                                 setSubmitting(true);
                                 onMasterChat({
                                   message: a.label || '',

@@ -880,6 +880,78 @@ struct ClaudeTail {
     question: Value,
     /// The desktop app's "next step" box for the last turn (recap, question, buttons), or Null.
     next_step: Value,
+    /// Files it sent you and pictures you sent it, newest last.
+    files: Vec<Value>,
+}
+
+/// A file or picture shown in a conversation: `{ path, name, image, from, at, caption? }`.
+fn file_entry(path: &str, from: &str, at: &Value, caption: Option<&str>) -> Value {
+    let name = node_basename(path, None);
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let image = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp");
+    let mut v = json!({ "path": path, "name": name, "image": image, "from": from, "at": at.clone() });
+    if let Some(c) = caption.filter(|c| !c.is_empty()) {
+        v.set("caption", u16_prefix(c, 160));
+    }
+    v
+}
+
+/// Saves a picture that lives only inside a log (base64) as a file, once, and returns its path.
+fn save_log_image(data_b64: &str, media_type: &str) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+    if data_b64.len() < 64 {
+        return None;
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    data_b64.hash(&mut h);
+    let ext = match media_type {
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => "png",
+    };
+    let dir = crate::util::home_dir().join(".vibeplan").join("cache").join("images");
+    let path = dir.join(format!("{:016x}.{ext}", h.finish()));
+    if !path.exists() {
+        let bytes = decode_base64(data_b64.trim())?;
+        fs::create_dir_all(&dir).ok()?;
+        fs::write(&path, bytes).ok()?;
+    }
+    Some(path.to_string_lossy().into_owned())
+}
+
+/// Standard base64 (with or without padding) → bytes.
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in text.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b'\n' | b'\r' => continue,
+            _ => return None,
+        } as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Keeps the newest few, newest last, without repeats.
+fn newest_files(mut files: Vec<Value>, keep: usize) -> Vec<Value> {
+    let mut seen = HashSet::new();
+    files.reverse();
+    files.retain(|f| seen.insert(f.s("path").to_string()));
+    files.truncate(keep);
+    files.reverse();
+    files
 }
 
 fn parse_claude_tail(raw: &str) -> ClaudeTail {
@@ -892,6 +964,7 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
     let mut task_map: Vec<(String, Step)> = Vec::new();
     let mut question = Value::Null;
     let mut next_step = Value::Null;
+    let mut files: Vec<Value> = Vec::new();
 
     for (idx, line) in raw.split('\n').enumerate() {
         let trimmed = js_trim(line);
@@ -975,9 +1048,38 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
             }
         }
 
+        // ── files it sent you, pictures you sent it ──
+        if let Some(blocks) = msg.at("content").as_array() {
+            for b in blocks {
+                match b.at("type").as_str() {
+                    Some("tool_use") if b.at("name").as_str() == Some("SendUserFile") => {
+                        let cwd = entry.opt_s("cwd").unwrap_or("");
+                        for f in b.at("input").arr("files") {
+                            let Some(p) = f.as_str().filter(|p| !p.is_empty()) else { continue };
+                            let full = if p.starts_with('/') || cwd.is_empty() { p.to_string() } else { node_join(cwd, p) };
+                            files.push(file_entry(&full, "agent", entry.at("timestamp"), b.at("input").opt_s("caption")));
+                        }
+                    }
+                    Some("image") if role.as_str() == Some("user") && !entry.t("toolUseResult") => {
+                        let src = b.at("source");
+                        if src.s("type") == "base64" {
+                            if let Some(p) = save_log_image(src.s("data"), src.s("media_type")) {
+                                files.push(file_entry(&p, "user", entry.at("timestamp"), None));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         // ── a question waiting for an answer ──
         if let Some(blocks) = msg.at("content").as_array() {
             for b in blocks {
+                // It started working again (your reply reached it some other way): the box is done.
+                if b.at("type").as_str() == Some("tool_use") && next_step.is_object() && b.at("id") != next_step.at("id") {
+                    next_step = Value::Null;
+                }
                 match b.at("type").as_str() {
                     Some("tool_use") if b.at("name").as_str().is_some_and(|n| n.ends_with("ccd_turn__wrap_up")) => {
                         let input = b.at("input");
@@ -1109,7 +1211,7 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
         steps = tail_slice(&all, 12).to_vec();
     }
     steps.truncate(12);
-    ClaudeTail { conclusions: final_replies_only(items), plan: PlanInfo { steps, model, last_user_prompt }, question, next_step }
+    ClaudeTail { conclusions: final_replies_only(items), plan: PlanInfo { steps, model, last_user_prompt }, question, next_step, files: newest_files(files, 8) }
 }
 
 fn claude_tail(jsonl_path: &str) -> Arc<ClaudeTail> {
@@ -1174,6 +1276,8 @@ struct Session {
     approval: Value,
     /// The last turn's "next step" box (Claude desktop), or Null.
     next_step: Value,
+    /// Files and pictures shown in the conversation, newest last.
+    files: Vec<Value>,
 }
 
 /// A sub-agent found in a session's own logs (never self-reported).
@@ -1772,6 +1876,36 @@ fn re_agy_worker_name() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r#"name\\*"\s*:\s*\\*"([^"\\]+)"#).unwrap())
 }
 
+/// What Antigravity shows as a conversation's files: the documents and pictures it made (in the
+/// conversation's folder) and what you uploaded to it. Newest last.
+fn agy_conversation_files(dir: &str) -> Vec<Value> {
+    let mut found: Vec<(f64, Value)> = Vec::new();
+    let mut walk = vec![(dir.to_string(), 0usize, "agent")];
+    while let Some((d, depth, from)) = walk.pop() {
+        let Ok(entries) = fs::read_dir(&d) else { continue };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let path = e.path().to_string_lossy().into_owned();
+            let Ok(meta) = e.metadata() else { continue };
+            if meta.is_dir() {
+                if name == ".user_uploaded" {
+                    walk.push((path, depth + 1, "user"));
+                } else if depth < 1 && !name.starts_with('.') && name != "scratch" {
+                    walk.push((path, depth + 1, from));
+                }
+                continue;
+            }
+            if name.starts_with('.') || name.ends_with(".resolved") || name.contains(".metadata") {
+                continue;
+            }
+            let ms = mtime_ms_of(&meta);
+            found.push((ms, file_entry(&path, from, &Value::from(iso_from_f64(ms, "")), None)));
+        }
+    }
+    found.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    newest_files(found.into_iter().map(|(_, v)| v).collect(), 8)
+}
+
 fn list_agy(brain_dir: Option<String>, max_age_ms: f64, max_sessions: f64, clock: &Clock) -> Vec<Session> {
     let Some(brain_dir) = brain_dir else { return Vec::new() };
     let Some((dirs, _)) = list_dir(&brain_dir, ".jsonl") else { return Vec::new() };
@@ -1825,6 +1959,7 @@ fn list_agy(brain_dir: Option<String>, max_age_ms: f64, max_sessions: f64, clock
             jsonl_path: Some(log_path),
             steps: parsed.steps.clone(),
             messages: parsed.messages.clone(),
+            files: agy_conversation_files(&node_join(&brain_dir, name)),
             ..Session::default()
         });
     }
@@ -1866,6 +2001,8 @@ struct CodexParsed {
     nickname: Option<String>,
     /// A question the conversation asked you (`request_user_input`) and you have not answered.
     question: Value,
+    /// Pictures you sent it, newest last.
+    files: Vec<Value>,
 }
 
 fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
@@ -1905,6 +2042,7 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
     let mut messages: Vec<Msg> = Vec::new();
     let mut model: Option<String> = None;
     let mut question = Value::Null;
+    let mut files: Vec<Value> = Vec::new();
 
     for line in raw.split('\n') {
         let trimmed = js_trim(line);
@@ -1971,6 +2109,21 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
                 }
             }
         } else if p_type == Some("message") {
+            if p.at("role").as_str() == Some("user") {
+                for c in p.arr("content") {
+                    if c.s("type") != "input_image" {
+                        continue;
+                    }
+                    let url = c.s("image_url");
+                    if let Some((head, data)) = url.strip_prefix("data:").and_then(|u| u.split_once(";base64,")) {
+                        if let Some(path) = save_log_image(data, head) {
+                            files.push(file_entry(&path, "user", ts.as_ref().unwrap_or(&Value::Null), None));
+                        }
+                    } else if url.starts_with('/') {
+                        files.push(file_entry(url, "user", ts.as_ref().unwrap_or(&Value::Null), None));
+                    }
+                }
+            }
             let text = p
                 .at("content")
                 .as_array()
@@ -2013,7 +2166,7 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
 
     steps.truncate(12);
     let messages = tail_slice(&messages, 12).to_vec();
-    Some(CodexParsed { cwd, session_id, steps, last_user_prompt, last_is_task_complete, in_turn, messages, model, parent_id, nickname, question })
+    Some(CodexParsed { cwd, session_id, steps, last_user_prompt, last_is_task_complete, in_turn, messages, model, parent_id, nickname, question, files: newest_files(files, 8) })
 }
 
 fn codex_parsed(jsonl_path: &str, meta: Option<fs::Metadata>) -> Option<Arc<CodexParsed>> {
@@ -2070,6 +2223,7 @@ fn codex_session(
         steps: parsed.steps.clone(),
         messages: parsed.messages.clone(),
         question: parsed.question.clone(),
+        files: parsed.files.clone(),
         ..Session::default()
     })
 }
@@ -2651,6 +2805,7 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
             s.steps = tail.plan.steps.clone();
             s.question = tail.question.clone();
             s.next_step = tail.next_step.clone();
+            s.files = tail.files.clone();
             if let Some(path) = s.jsonl_path.as_deref().filter(|_| s.alive) {
                 s.subagents = claude_running_subagents(path, &clock);
             }
@@ -2813,6 +2968,17 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
                     && owner.at("lastActivityAt").as_str() != Some(session.updated_at.as_str())
                 {
                     owner.set("lastActivityAt", session.updated_at.as_str());
+                    changed = true;
+                }
+                let files = Value::Array(session.files.clone());
+                if owner.at("sessionFiles") != &files {
+                    if session.files.is_empty() {
+                        if let Some(o) = owner.as_object_mut() {
+                            o.remove("sessionFiles");
+                        }
+                    } else {
+                        owner.set("sessionFiles", files);
+                    }
                     changed = true;
                 }
                 if owner.at("nextStep") != &session.next_step {
@@ -3594,6 +3760,13 @@ pub fn answer_antigravity_question(pending: &Value, answers: &Value, options: &V
         Err(ureq::Error::Status(code, resp)) => Err(format!("{code} {}", u16_prefix(&resp.into_string().unwrap_or_default(), 200))),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// Whether `path` is one of the files a session on the board is showing (the only files the
+/// board may open or serve).
+pub fn is_shown_file(state: &Value, path: &str) -> bool {
+    !path.is_empty()
+        && state.arr("agents").iter().any(|a| a.arr("sessionFiles").iter().any(|f| f.s("path") == path))
 }
 
 /// A board message for a Codex / Antigravity conversation that is in the middle of a task,
@@ -4553,6 +4726,12 @@ mod tests {
         let parsed = parse_codex_file(Path::new(&path), &path).unwrap();
         let texts: Vec<&str> = parsed.messages.iter().map(|m| m.content.as_str()).collect();
         assert_eq!(texts, ["修一下登录", "登录已修好"]);
+    }
+
+    #[test]
+    fn base64_round_trip() {
+        assert_eq!(decode_base64("aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(decode_base64("aGk").unwrap(), b"hi");
     }
 
     #[test]

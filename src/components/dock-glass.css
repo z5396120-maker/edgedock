@@ -555,3 +555,61 @@ html .bookmark-dock-root .composer-input-row button.dock-voice-btn.is-on {
   flex-wrap: wrap;
   gap: 6px;
 }
+
+.bookmark-dock-root .dock-next-step { position: relative; }
+.bookmark-dock-root .dock-next-recap { padding-right: 18px; }
+.bookmark-dock-root .dock-next-close {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  opacity: 0.5;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.bookmark-dock-root .dock-next-close:hover { opacity: 1; }
+
+/* Files and pictures in the conversation. */
+.bookmark-dock-root .dock-files {
+  display: flex;
+  gap: 6px;
+  margin: 6px 10px 0;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+.bookmark-dock-root .dock-file {
+  flex: 0 0 auto;
+  width: 84px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid var(--g-line);
+  background: var(--g-fill);
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.bookmark-dock-root .dock-file img,
+.bookmark-dock-root .dock-file-icon {
+  width: 100%;
+  height: 52px;
+  border-radius: 7px;
+  object-fit: cover;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  opacity: 0.85;
+  background: color-mix(in srgb, var(--g-line) 60%, transparent);
+}
+.bookmark-dock-root .dock-file-name {
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
