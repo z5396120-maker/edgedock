@@ -9,3 +9,6 @@ data/
 *.bak
 
 paper/
+
+# Notes for local AI assistants; stays on this machine
+AGENT_HANDOFF.md
