@@ -618,16 +618,16 @@
 .bookmark-dock-root .dock-tab-slot > .dock-tab.is-out { gap: 10px; padding-left: 10px; }
 .bookmark-dock-root .dock-tab-slot > .dock-tab.is-out .dock-tab-ring { width: 28px; height: 28px; }
 .bookmark-dock-root .dock-tab-slot > .dock-tab.is-out .dock-tab-ring::before {
-  -webkit-mask: radial-gradient(circle, transparent 0 11.75px, #000 12.25px);
-  mask: radial-gradient(circle, transparent 0 11.75px, #000 12.25px);
+  -webkit-mask: radial-gradient(circle, transparent 0 10.75px, #000 11.25px);
+  mask: radial-gradient(circle, transparent 0 10.75px, #000 11.25px);
 }
-.bookmark-dock-root .dock-tab-slot > .dock-tab.is-out .dock-tab-ring img { width: 19px; height: 19px; border-radius: 5px; }
+.bookmark-dock-root .dock-tab-slot > .dock-tab.is-out .dock-tab-ring img { width: 17px; height: 17px; border-radius: 4.5px; }
 .bookmark-dock-root .dock-tab-ring {
-  --ring-track: color-mix(in srgb, var(--text-muted, #8e8e93) 24%, transparent);
+  --ring-track: color-mix(in srgb, var(--text-muted, #8e8e93) 30%, transparent);
   position: relative;
   flex: none;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   display: grid;
   place-items: center;
 }
@@ -637,12 +637,12 @@
   inset: 0;
   border-radius: 50%;
   background: conic-gradient(var(--bm, #8e8e93) calc(var(--p, 0) * 1%), var(--ring-track) 0);
-  -webkit-mask: radial-gradient(circle, transparent 0 8.25px, #000 8.75px);
-  mask: radial-gradient(circle, transparent 0 8.25px, #000 8.75px);
+  -webkit-mask: radial-gradient(circle, transparent 0 7.75px, #000 8.25px);
+  mask: radial-gradient(circle, transparent 0 7.75px, #000 8.25px);
 }
 .bookmark-dock-root .dock-tab-ring img {
-  width: 13px;
-  height: 13px;
+  width: 12px;
+  height: 12px;
   border-radius: 3.5px;
   display: block;
   pointer-events: none;
@@ -673,13 +673,32 @@
 /* The opened panel's header leads with the same icon-in-ring as its bookmark. */
 .bookmark-dock-root .chat-head .chat-head-ring { width: 28px; height: 28px; margin-right: 2px; align-self: center; }
 .bookmark-dock-root .chat-head .chat-head-ring::before {
-  -webkit-mask: radial-gradient(circle, transparent 0 11.75px, #000 12.25px);
-  mask: radial-gradient(circle, transparent 0 11.75px, #000 12.25px);
+  -webkit-mask: radial-gradient(circle, transparent 0 10.75px, #000 11.25px);
+  mask: radial-gradient(circle, transparent 0 10.75px, #000 11.25px);
 }
-.bookmark-dock-root .chat-head .chat-head-ring img { width: 19px; height: 19px; border-radius: 5px; }
+.bookmark-dock-root .chat-head .chat-head-ring img { width: 17px; height: 17px; border-radius: 4.5px; }
 .bookmark-dock-root .chat-head-ring.is-running { --bm: var(--s-blue, #38bdf8); }
 .bookmark-dock-root .chat-head-ring.is-done { --bm: var(--s-green, #34d399); }
 .bookmark-dock-root .chat-head-ring.is-alert { --bm: var(--s-amber, #f59e0b); }
 .bookmark-dock-root.is-light .chat-head-ring.is-running { --bm: var(--s-blue, #0284c7); }
 .bookmark-dock-root.is-light .chat-head-ring.is-done { --bm: var(--s-green, #059669); }
 .bookmark-dock-root.is-light .chat-head-ring.is-alert { --bm: var(--s-amber, #d97706); }
+
+/* Pinned: a small round pin badge on the icon's lower-right corner. */
+.bookmark-dock-root .dock-tab-pin-badge {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--text, #1d1d1f);
+  color: var(--surface, #fff);
+  box-shadow: 0 0 0 1.5px var(--pin-ring, #fff);
+}
+.bookmark-dock-root .dock-tab-pin-badge svg { transform: rotate(45deg); }
+.bookmark-dock-root:not(.is-light) .dock-tab-pin-badge { --pin-ring: #2c2c2e; background: #e5e5ea; color: #1c1c1e; }
+.bookmark-dock-root.is-light .dock-tab-pin-badge { background: #3a3a3c; color: #fff; }
+.bookmark-dock-root .dock-tab.is-out .dock-tab-pin-badge { right: -2px; bottom: -2px; width: 13px; height: 13px; }

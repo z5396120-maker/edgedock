@@ -2186,6 +2186,11 @@ export function SideDockWidget({
                 // round it goes is how much of the plan is done. Same when it slides out.
                 <span className="dock-tab-ring" aria-hidden="true" style={{ '--p': scope.mProgress } as CSSProperties}>
                   <img src={`/app-icons/${client.cls}.png`} alt="" draggable={false} />
+                  {pinnedAt >= 0 && (
+                    <span className="dock-tab-pin-badge">
+                      <Pin size={7} strokeWidth={2.8} />
+                    </span>
+                  )}
                 </span>
               )}
               {!isOut && <span className="dock-tab-short" aria-hidden="true">{shortTitle}</span>}
@@ -2200,7 +2205,6 @@ export function SideDockWidget({
                 </span>
               </span>
               {isOut && totalTasks > 0 && <span className="dock-tab-pct">{scope.mProgress}%</span>}
-              {pinnedAt >= 0 && <Pin className="dock-tab-pin" size={9} strokeWidth={2.6} aria-hidden="true" />}
             </button>
             {railMenu === m.id && (
               <div className="dock-tab-flyout dock-rail-menu" role="menu">
