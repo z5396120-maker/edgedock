@@ -3396,6 +3396,35 @@ pub fn claude_inbox_socket(sid: &str) -> Option<PathBuf> {
     None
 }
 
+/// Whether Claude session `sid` has started working (or written anything) since `since_ms`:
+/// busy in its registry, a registry update after that moment, or a newer transcript.
+pub fn claude_picked_up_since(sid: &str, since_ms: f64) -> bool {
+    let home = crate::util::home_dir();
+    if let Ok(entries) = fs::read_dir(home.join(".claude/sessions")) {
+        for e in entries.flatten() {
+            let Some(v) = fs::read_to_string(e.path()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
+                continue;
+            };
+            if v.s("sessionId") != sid {
+                continue;
+            }
+            if v.s("status") == "busy" || v.at("statusUpdatedAt").as_f64().is_some_and(|t| t > since_ms) {
+                return true;
+            }
+        }
+    }
+    if let Ok(projects) = fs::read_dir(home.join(".claude/projects")) {
+        for p in projects.flatten() {
+            if let Ok(meta) = fs::metadata(p.path().join(format!("{sid}.jsonl"))) {
+                if mtime_ms_of(&meta) > since_ms {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Writes one user message into a session's inbox. The session starts a turn on it when idle,
 /// or reads it between tool calls when busy.
 fn deliver_to_claude_inbox(sock: &Path, message: &str) -> bool {

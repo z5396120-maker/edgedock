@@ -803,6 +803,31 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
         );
         if fwd.s("mode") == "delivered" {
             // In the session's own window now; its answer comes back with the session sync.
+            // If the session does not start on it, say so instead of leaving you waiting.
+            let watch = shared.clone();
+            let sid = session_id.as_str().unwrap_or("").to_string();
+            let track = chat_track_id.clone();
+            let sent_ms = crate::util::now_ms();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(20));
+                if crate::session_sync::claude_picked_up_since(&sid, sent_ms as f64) {
+                    return;
+                }
+                let mut guard = lock(&watch);
+                guard.push_master_message(
+                    Obj::new()
+                        .put("role", "master")
+                        .put("kind", "brief")
+                        .put("sessionId", sid.clone())
+                        .opt("relatedTrackId", track)
+                        .put(
+                            "content",
+                            "消息已经送进这个 Claude 会话，但它 20 秒内没有开始处理。Claude 有时会先把这类消息留着，等你回到它的窗口再处理：请点上方「回到 Claude」在原窗口里看一下，必要时在那里再发一次。",
+                        )
+                        .done(),
+                );
+                guard.broadcast_state();
+            });
             let mut guard = lock(shared);
             guard.broadcast_state();
             return Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "delivered" }));
