@@ -801,6 +801,23 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
             &clean_text,
             &json!({}),
         );
+        if fwd.s("mode") == "refused_bypass" {
+            let mut guard = lock(shared);
+            guard.push_master_message(
+                Obj::new()
+                    .put("role", "master")
+                    .put("kind", "brief")
+                    .put("sessionId", session_id.clone())
+                    .opt("relatedTrackId", chat_track_id.clone())
+                    .put(
+                        "content",
+                        "这条消息没有送进去：这个 Claude 会话开着「跳过所有权限确认」，Claude 为了安全不接收看板等外部程序发来的消息。请点上方「回到 Claude」在原窗口里发；想以后从看板发，可以在 Claude 里把这个会话的权限模式改成「自动」或普通模式。",
+                    )
+                    .done(),
+            );
+            guard.broadcast_state();
+            return Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "refused" }));
+        }
         if fwd.s("mode") == "delivered" {
             // In the session's own window now; its answer comes back with the session sync.
             // If the session does not start on it, say so instead of leaving you waiting.

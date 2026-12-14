@@ -3396,6 +3396,28 @@ pub fn claude_inbox_socket(sid: &str) -> Option<PathBuf> {
     None
 }
 
+/// The permission mode the Claude desktop app runs session `sid` in, if it is one of its sessions.
+pub fn claude_desktop_permission_mode(sid: &str) -> Option<String> {
+    let root = crate::util::home_dir().join("Library/Application Support/Claude/claude-code-sessions");
+    for account in fs::read_dir(root).ok()?.flatten() {
+        for space in fs::read_dir(account.path()).into_iter().flatten().flatten() {
+            for file in fs::read_dir(space.path()).into_iter().flatten().flatten() {
+                let name = file.file_name().to_string_lossy().to_string();
+                if !name.starts_with("local_") || !name.ends_with(".json") {
+                    continue;
+                }
+                let Some(v) = fs::read_to_string(file.path()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
+                    continue;
+                };
+                if v.s("cliSessionId") == sid {
+                    return v.opt_s("permissionMode").map(str::to_string);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Whether Claude session `sid` has started working (or written anything) since `since_ms`:
 /// busy in its registry, a registry update after that moment, or a newer transcript.
 pub fn claude_picked_up_since(sid: &str, since_ms: f64) -> bool {
@@ -3456,6 +3478,11 @@ pub fn forward_chat_to_claude_session(harness_session: &Value, message: &str, op
 
     // A running session (desktop app or terminal) has its own inbox: the message goes straight
     // into that window and is answered there; the sync brings the answer back to the board.
+    // Claude ignores messages from other programs in a session that skips all permission
+    // checks (a safety rule): say so rather than send into a box that will not open.
+    if claude_desktop_permission_mode(&sid).as_deref() == Some("bypassPermissions") {
+        return json!({ "mode": "refused_bypass" });
+    }
     if !options.t("noInbox") {
         if let Some(sock) = claude_inbox_socket(&sid) {
             if deliver_to_claude_inbox(&sock, message) {
