@@ -2252,13 +2252,9 @@ export function SideDockWidget({
         {/* Tools group below a thin line: quotas, then sessions list + tools in one tab. */}
         <div className="dock-rail-sep" aria-hidden="true" />
 
-        {/* Quotas: three bars always in view, the full rows on touch */}
-        {modelQuotas.length > 0 && (
-          <div
-            data-tab="quota"
-            className="dock-tab dock-tab-quota"
-            onMouseEnter={() => setHoveredTab('quota')}
-          >
+        {/* One card at the bottom: quota meters on top (touch for the full rows), then the
+            sessions list and the tools as two small icons. */}
+        <div data-tab="quota" className="dock-tab dock-tab-quota dock-tab-card">
             {hoveredTab === 'quota' && (
               <div className="dock-tab-flyout">
                 <div className="dock-quota-footer">
@@ -2324,7 +2320,7 @@ export function SideDockWidget({
                 </div>
               </div>
             )}
-              {(() => {
+              {modelQuotas.length > 0 && (<span className="dock-card-meters" onMouseEnter={() => setHoveredTab('quota')}>{(() => {
                 // One meter per subscription, each showing whichever of 5 小时 / 7 天 runs out
                 // first. It adapts to how many there are: one gets a ring and a long bar,
                 // two to five stand side by side, more show the four tightest and "+N".
@@ -2376,24 +2372,20 @@ export function SideDockWidget({
                     {more > 0 && <span className="dock-qm-more" title={`另有 ${more} 个，展开看全部`}>+{more}</span>}
                   </span>
                 );
-              })()}
-          </div>
-        )}
-
-        {/* Sessions list and tools share one tab: the left half opens the sessions list,
-            the right half the tools. */}
-        <div
-          className={`dock-tab dock-tab-dual ${hoveredTab === 'sessions' || hoveredTab === 'tools' ? 'is-hot' : ''}`}
-        >
+              })()}</span>)}
+          {modelQuotas.length > 0 && <span className="dock-card-rule" aria-hidden="true" />}
+          <div className="dock-card-actions">
           {offRailMasters.length > 0 && (
             <div
               data-tab="sessions"
-              className={`dock-dual-half dock-tab-sessions-half ${hoveredTab === 'sessions' ? 'is-on' : ''}`}
+              className={`dock-card-btn dock-tab-sessions-half ${hoveredTab === 'sessions' ? 'is-on' : ''}`}
               onMouseEnter={() => setHoveredTab('sessions')}
               aria-label={`会话 · 另有 ${offRailMasters.length} 个`}
             >
-              <List size={13} />
-              <span className="dock-tab-sessions-count">{offRailMasters.length}</span>
+              <span className="dock-card-ico">
+                <List size={12} />
+                <span className="dock-card-count">{offRailMasters.length}</span>
+              </span>
               {hoveredTab === 'sessions' && (
                 <div className="dock-tab-flyout dock-sessions-list">
                   <div className="dock-quota-head"><span>会话 · 不在侧栏的 {offRailMasters.length} 个</span></div>
@@ -2437,10 +2429,10 @@ export function SideDockWidget({
           )}
           <div
             data-tab="tools"
-            className={`dock-dual-half dock-tools-half ${hoveredTab === 'tools' ? 'is-on' : ''}`}
+            className={`dock-card-btn dock-tools-half ${hoveredTab === 'tools' ? 'is-on' : ''}`}
             onMouseEnter={() => setHoveredTab('tools')}
           >
-            <Settings2 size={13} aria-label="工具" />
+            <Settings2 size={12} aria-label="工具" />
             {hoveredTab === 'tools' && (
               <div className="dock-tab-flyout dock-tools-flyout">
                 <span className="dock-top-actions">
@@ -2467,6 +2459,7 @@ export function SideDockWidget({
             </span>
               </div>
             )}
+          </div>
           </div>
         </div>
       </div>
