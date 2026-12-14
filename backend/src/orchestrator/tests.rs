@@ -693,6 +693,18 @@ fn chat_replies_to_pending_decisions_and_reviews() {
 
     // Finish the task, then approve by plain words.
     report_task_progress(&mut shared.lock().unwrap(), &task_id, &json!({ "status": "done" })).unwrap();
+    // Words written in a session's own chat are for that session, never a shortcut for this one.
+    {
+        let mut guard = shared.lock().unwrap();
+        guard.state.arr_mut("tracks").push(json!({
+            "id": "track-session", "title": "S", "status": "running",
+            "sessionId": "no-such-session-for-tests"
+        }));
+    }
+    std::env::set_var("VIBEPLAN_DISABLE_WAKE", "1");
+    let _ = chat_with_master(&shared, &json!({ "trackId": "track-session", "message": "b认为通过了" }));
+    assert_eq!(shared.lock().unwrap().state.arr("tracks")[0].s("status"), "review_ready");
+
     let out = chat_with_master(&shared, &json!({ "message": "验收通过" })).unwrap();
     assert_eq!(out.arr("messages")[1].s("content"), "收到，T1「Decide」已验收通过。");
     assert_eq!(shared.lock().unwrap().state.arr("tracks")[0].s("status"), "done");

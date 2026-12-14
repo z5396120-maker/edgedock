@@ -675,8 +675,22 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
     let lower = clean_text.to_lowercase();
 
     // Case 2a: quick approve / reply to the latest pending track.
+    // A message written in a session's chat belongs to that session: the board never reads it
+    // as a shortcut for some other task. Shortcuts apply only to the board's own tasks (no
+    // session behind them), and only to the task the message was written in, if any.
+    let target_has_session = track_id
+        .and_then(|tid| guard.state.arr("tracks").iter().find(|t| t.s("id") == tid))
+        .is_some_and(|t| t.t("sessionId") || t.at("harnessSession").t("sessionId"));
     let first_with_status = |state: &Value, status: &str| -> Option<Value> {
-        state.arr("tracks").iter().find(|t| t.s("status") == status).cloned()
+        if target_has_session {
+            return None;
+        }
+        state
+            .arr("tracks")
+            .iter()
+            .filter(|t| !t.t("sessionId") && !t.at("harnessSession").t("sessionId"))
+            .find(|t| t.s("status") == status && track_id.map_or(true, |tid| t.s("id") == tid))
+            .cloned()
     };
     let pending_review = first_with_status(&guard.state, "review_ready");
     let pending_decision = first_with_status(&guard.state, "needs_input");
