@@ -39,10 +39,13 @@ iconutil -c icns "$ICONSET_DIR" -o "$RES_DIR/AppIcon.icns"
 rm -rf "$ICONSET_DIR"
 
 echo "4. Compiling native Swift macOS binary..."
-swiftc -O \
+swiftc -O -parse-as-library \
   -framework Cocoa \
   -framework WebKit \
+  -framework AVFoundation \
+  -framework Speech \
   "$ROOT_DIR/macos/VibePlanApp.swift" \
+  "$ROOT_DIR/macos/VoiceInput.swift" \
   -o "$MACOS_DIR/VibePlanStudio"
 
 EXTRA_PLIST=""
@@ -85,6 +88,10 @@ cat >"$CONTENTS_DIR/Info.plist" <<EOF
   <string>1</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>用于在对话框里语音输入：说的话会转成文字填进输入框。</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Claude 语音连不上时，用苹果的语音识别把你说的话转成文字。</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSAppTransportSecurity</key>

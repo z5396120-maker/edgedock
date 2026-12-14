@@ -469,3 +469,35 @@ html .bookmark-dock-root.left .dock-tab-pin { left: auto; right: 2px; transform:
   padding: 8px 12px 12px;
   scrollbar-width: thin;
 }
+
+/* Voice input: a round mic beside send, red and breathing while it listens. */
+html .bookmark-dock-root .composer-input-row button.dock-voice-btn {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+html .bookmark-dock-root .composer-input-row button.dock-voice-btn:hover { background: var(--g-fill-hover); color: var(--text); }
+html .bookmark-dock-root .composer-input-row button.dock-voice-btn.is-on {
+  background: var(--s-red);
+  color: #fff;
+  animation: voicePulse 1.4s ease-in-out infinite;
+}
+@keyframes voicePulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--s-red) 45%, transparent); }
+  50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--s-red) 0%, transparent); }
+}
+.bookmark-dock-root .dock-voice-note { font-size: 11px; color: var(--text-muted); padding: 0 6px 4px; }
+.bookmark-dock-root .dock-voice-note.is-on { color: var(--s-red); }
+@media (prefers-reduced-motion: reduce) {
+  html .bookmark-dock-root .composer-input-row button.dock-voice-btn.is-on { animation: none; }
+}

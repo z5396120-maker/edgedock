@@ -46,7 +46,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var floatingContainer: NSView!
     private var lastReportedPointer: NSPoint?
 
+    private let voice = VoiceInput()
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        voice.onEvent = { [weak self] state, text, provider, message in
+            let payload: [String: String] = ["state": state, "text": text, "provider": provider, "message": message]
+            guard let self,
+                  let data = try? JSONSerialization.data(withJSONObject: payload),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            self.webView.evaluateJavaScript("window.__vibeplanVoice && window.__vibeplanVoice(\(json));", completionHandler: nil)
+        }
         NSApp.setActivationPolicy(.regular)
         setupMainMenu()
         setupStatusBar()
@@ -319,6 +328,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     // MARK: - WKScriptMessageHandler
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "vibeplan", let body = message.body as? [String: Any] else { return }
+        // Voice input for the chat box: start / stop / toggle, answered through __vibeplanVoice.
+        if let command = body["voice"] as? String {
+            switch command {
+            case "start": voice.start()
+            case "stop": voice.stop()
+            default: voice.toggle()
+            }
+            return
+        }
         let layoutMode = (body["layoutMode"] as? String) ?? "dock"
         let dockState = (body["dockState"] as? String) ?? "peek"
         let dockSide = (body["dockSide"] as? String) ?? "right"
@@ -638,7 +656,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
 }
 
-let app = NSApplication.shared
-let delegate = AppDelegate()
-app.delegate = delegate
-app.run()
+@main
+enum VibePlanMain {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.run()
+    }
+}

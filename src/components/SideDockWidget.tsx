@@ -22,6 +22,7 @@ import {
   RotateCcw,
   Scale,
   ArrowUp,
+  Mic,
   Shield,
   User,
   X,
@@ -737,10 +738,37 @@ export function SideDockWidget({
 
   const draftKey = currentPrimaryTrack?.id ?? master?.id ?? 'default';
   const chatInput = drafts[draftKey] ?? '';
+  // Voice input (desktop app only): the shell records, the words fill the box as you speak.
+  const voiceBridge = (window as Window & { webkit?: { messageHandlers?: { vibeplan?: { postMessage: (b: unknown) => void } } } })
+    .webkit?.messageHandlers?.vibeplan;
+  const [voice, setVoice] = useState<{ on: boolean; note: string }>({ on: false, note: '' });
+  const voiceBase = useRef<{ key: string; text: string }>({ key: '', text: '' });
+  useEffect(() => {
+    const w = window as Window & { __vibeplanVoice?: (e: { state: string; text: string; provider: string; message: string }) => void };
+    w.__vibeplanVoice = (e) => {
+      const { key, text: base } = voiceBase.current;
+      if (e.state === 'text' || e.state === 'stopped') {
+        const said = e.text.trim();
+        if (said || e.state === 'text') {
+          setDrafts((prev) => ({ ...prev, [key]: base ? `${base}${/\s$/.test(base) ? '' : ' '}${said}` : said }));
+        }
+      }
+      if (e.state === 'listening') setVoice({ on: true, note: e.message || (e.provider === 'claude' ? '正在听 · Claude 语音' : '正在听 · 本机识别') });
+      if (e.state === 'stopped') setVoice({ on: false, note: '' });
+      if (e.state === 'error') setVoice({ on: false, note: e.message });
+    };
+    return () => { delete w.__vibeplanVoice; };
+  }, []);
+  const toggleVoice = () => {
+    if (!voiceBridge) return;
+    if (!voice.on) voiceBase.current = { key: draftKey, text: chatInput };
+    voiceBridge.postMessage({ voice: voice.on ? 'stop' : 'start' });
+  };
   const handleSendChat = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const text = chatInput.trim();
     if (!text || submitting) return;
+    if (voice.on) voiceBridge?.postMessage({ voice: 'stop' });
     setSendError(null);
     setSubmitting(true);
     try {
@@ -1660,6 +1688,7 @@ export function SideDockWidget({
               </div>) : (
               <form className="dock-chat-composer" onSubmit={handleSendChat}>
                 {sendError === draftKey && <span role="alert" className="dock-send-error">发送失败，草稿已保留。请重试。</span>}
+                {voice.note && <span className={`dock-voice-note ${voice.on ? 'is-on' : ''}`} role="status">{voice.note}</span>}
                 <div className="composer-input-row">
                   <input
                     className="input"
@@ -1672,6 +1701,18 @@ export function SideDockWidget({
                       setSendError(null);
                     }}
                   />
+                  {voiceBridge && (
+                    <button
+                      type="button"
+                      className={`dock-voice-btn ${voice.on ? 'is-on' : ''}`}
+                      aria-label={voice.on ? '停止语音输入' : '语音输入'}
+                      aria-pressed={voice.on}
+                      title={voice.on ? '点一下结束' : '语音输入'}
+                      onClick={toggleVoice}
+                    >
+                      <Mic size={15} strokeWidth={2.2} />
+                    </button>
+                  )}
                   <button
                     type="submit"
                     aria-label="发送消息"
