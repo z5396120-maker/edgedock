@@ -612,8 +612,16 @@
 
 /* A bookmark shows its app's icon inside a progress ring (the ring's colour is the status)
    and the start of its title. No tint, no edge line, no separate dot or progress bar. */
-.bookmark-dock-root .dock-tab-slot > .dock-tab:not(.is-out)::before,
-.bookmark-dock-root .dock-tab-slot > .dock-tab:not(.is-out) .dock-tab-progress { display: none; }
+.bookmark-dock-root .dock-tab-slot > .dock-tab::before,
+.bookmark-dock-root .dock-tab-slot > .dock-tab .dock-tab-progress { display: none !important; }
+/* Slid out, the same ring grows a little and leads the full title. */
+.bookmark-dock-root .dock-tab-slot > .dock-tab.is-out { gap: 10px; padding-left: 10px; }
+.bookmark-dock-root .dock-tab-slot > .dock-tab.is-out .dock-tab-ring { width: 28px; height: 28px; }
+.bookmark-dock-root .dock-tab-slot > .dock-tab.is-out .dock-tab-ring::before {
+  -webkit-mask: radial-gradient(circle, transparent 0 11.75px, #000 12.25px);
+  mask: radial-gradient(circle, transparent 0 11.75px, #000 12.25px);
+}
+.bookmark-dock-root .dock-tab-slot > .dock-tab.is-out .dock-tab-ring img { width: 19px; height: 19px; border-radius: 5px; }
 .bookmark-dock-root .dock-tab-ring {
   --ring-track: color-mix(in srgb, var(--text-muted, #8e8e93) 24%, transparent);
   position: relative;
@@ -661,3 +669,17 @@
   -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent);
   mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent);
 }
+
+/* The opened panel's header leads with the same icon-in-ring as its bookmark. */
+.bookmark-dock-root .chat-head .chat-head-ring { width: 28px; height: 28px; margin-right: 2px; align-self: center; }
+.bookmark-dock-root .chat-head .chat-head-ring::before {
+  -webkit-mask: radial-gradient(circle, transparent 0 11.75px, #000 12.25px);
+  mask: radial-gradient(circle, transparent 0 11.75px, #000 12.25px);
+}
+.bookmark-dock-root .chat-head .chat-head-ring img { width: 19px; height: 19px; border-radius: 5px; }
+.bookmark-dock-root .chat-head-ring.is-running { --bm: var(--s-blue, #38bdf8); }
+.bookmark-dock-root .chat-head-ring.is-done { --bm: var(--s-green, #34d399); }
+.bookmark-dock-root .chat-head-ring.is-alert { --bm: var(--s-amber, #f59e0b); }
+.bookmark-dock-root.is-light .chat-head-ring.is-running { --bm: var(--s-blue, #0284c7); }
+.bookmark-dock-root.is-light .chat-head-ring.is-done { --bm: var(--s-green, #059669); }
+.bookmark-dock-root.is-light .chat-head-ring.is-alert { --bm: var(--s-amber, #d97706); }

@@ -1333,6 +1333,20 @@ export function SideDockWidget({
           {masterChatOpen && (() => { const chatClient = clientOf(master || { name: '', model: '' }); return (
             <section className="bookmark-popover master-chat-subcard">
               <div className="chat-head">
+                {/* The same icon and ring as this session's bookmark, so the two read as one. */}
+                <span
+                  className={`dock-tab-ring chat-head-ring is-${
+                    master?.pendingQuestion || master?.pendingApproval
+                      ? 'alert'
+                      : master?.status === 'working' || activeThreadSession?.status === 'busy'
+                      ? 'running'
+                      : 'done'
+                  }`}
+                  aria-hidden="true"
+                  style={{ '--p': overallProgress } as CSSProperties}
+                >
+                  <img src={`/app-icons/${chatClient.cls}.png`} alt="" draggable={false} />
+                </span>
                 <div className="chat-head-main">
                   <strong className="chat-head-title" title={currentPrimaryTrack?.title || master?.name}>
                     {currentPrimaryTrack?.title || master?.name || '主控'}
@@ -1345,9 +1359,6 @@ export function SideDockWidget({
                         : undefined
                     }
                   >
-                    {activeThreadSession && (
-                      <span className={`dot ${activeThreadSession.status === 'idle' ? 'idle' : 'working'}`} />
-                    )}
                     {(master?.name || '主控').split(' · ')[0]}
                     {master?.model ? ` · ${compactModelLabel(master.model)}` : ''}
                     {activeThreadSession ? ` · ${activeThreadSession.sessionId.replace(/^(codex|agy)-/, '').slice(0, 6)}` : ''}
@@ -2170,9 +2181,9 @@ export function SideDockWidget({
               <span className="dock-tab-progress" aria-hidden="true">
                 <span style={{ width: `${scope.mProgress}%` }} />
               </span>
-              {!isOut && (
+              {(
                 // The app's icon inside a ring: the ring's colour is the status, how far
-                // round it goes is how much of the plan is done.
+                // round it goes is how much of the plan is done. Same when it slides out.
                 <span className="dock-tab-ring" aria-hidden="true" style={{ '--p': scope.mProgress } as CSSProperties}>
                   <img src={`/app-icons/${client.cls}.png`} alt="" draggable={false} />
                 </span>
