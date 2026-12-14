@@ -751,6 +751,12 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
             &clean_text,
             &json!({}),
         );
+        if fwd.s("mode") == "delivered" {
+            // In the session's own window now; its answer comes back with the session sync.
+            let mut guard = lock(shared);
+            guard.broadcast_state();
+            return Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "delivered" }));
+        }
         if fwd.s("mode") == "resumed" && fwd.t("reply") {
             let mut guard = lock(shared);
             // The reply is already in the session's own log: read it from there, so the chat

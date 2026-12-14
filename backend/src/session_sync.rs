@@ -2828,7 +2828,11 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
                     return false;
                 }
                 let Some(content) = m.at("content").as_str() else { return false };
-                if js_trim(content) != item_content {
+                let content = js_trim(content);
+                // A board message delivered through the session inbox may come back wrapped.
+                let same = content == item_content
+                    || (item.role == "user" && content.chars().count() >= 4 && item_content.contains(content));
+                if !same {
                     return false;
                 }
                 let m_ms = date_parse(m.at("timestamp"));
@@ -2981,12 +2985,83 @@ fn terminate(child: &mut std::process::Child) {
 /// Returns `{mode:'unavailable'}`, `{mode:'busy', reason}`, `{mode:'failed', error}` or
 /// `{mode:'resumed', reply}`. Options: those of `list_active_claude_sessions`, plus the extras
 /// `homeDir` and `timeoutMs`.
+/// Whether a process's command line runs this Claude session.
+fn command_runs_session(command: &str, sid: &str) -> bool {
+    ["--session-id", "--resume"].iter().any(|flag| {
+        command.contains(&format!("{flag}={sid}")) || command.contains(&format!("{flag} {sid}"))
+    })
+}
+
+/// The cross-session inbox (Unix socket, Claude Code 2.1.224+) of the running process that
+/// holds Claude session `sid`, if there is one.
+pub fn claude_inbox_socket(sid: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    if sid.is_empty() || !sid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return None;
+    }
+    let mut dirs = vec![PathBuf::from("/tmp/cc-socks")];
+    if let Ok(meta) = fs::metadata(crate::util::home_dir()) {
+        dirs.push(PathBuf::from(format!("/tmp/cc-socks-{}", meta.uid())));
+    }
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("sock") {
+                continue;
+            }
+            let Some(pid) = path.file_stem().and_then(|s| s.to_str()).filter(|p| p.chars().all(|c| c.is_ascii_digit())) else {
+                continue;
+            };
+            let Ok(out) = std::process::Command::new("/bin/ps").args(["-o", "command=", "-p", pid]).output() else {
+                continue;
+            };
+            if command_runs_session(&String::from_utf8_lossy(&out.stdout), sid) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// Writes one user message into a session's inbox. The session starts a turn on it when idle,
+/// or reads it between tool calls when busy.
+fn deliver_to_claude_inbox(sock: &Path, message: &str) -> bool {
+    use std::io::Write;
+    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(sock) else { return false };
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+    let mut line = json!({ "type": "user", "message": { "role": "user", "content": message } }).to_string();
+    line.push('\n');
+    if let Ok(token) = std::env::var("CLAUDE_CODE_MESSAGING_TOKEN") {
+        if !token.is_empty() {
+            let auth = json!({ "type": "auth", "token": token }).to_string() + "\n";
+            if stream.write_all(auth.as_bytes()).is_err() {
+                return false;
+            }
+        }
+    }
+    let sent = stream.write_all(line.as_bytes()).and_then(|_| stream.flush()).is_ok();
+    // Give the receiver a moment to read the line before the connection closes.
+    std::thread::sleep(Duration::from_millis(200));
+    sent
+}
+
 pub fn forward_chat_to_claude_session(harness_session: &Value, message: &str, options: &Value) -> Value {
     let sid_value = harness_session.at("sessionId");
     if !truthy(sid_value) || std::env::var("VIBEPLAN_DISABLE_WAKE").ok().as_deref() == Some("1") {
         return json!({ "mode": "unavailable" });
     }
     let sid = js_str(sid_value);
+
+    // A running session (desktop app or terminal) has its own inbox: the message goes straight
+    // into that window and is answered there; the sync brings the answer back to the board.
+    if !options.t("noInbox") {
+        if let Some(sock) = claude_inbox_socket(&sid) {
+            if deliver_to_claude_inbox(&sock, message) {
+                return json!({ "mode": "delivered" });
+            }
+        }
+    }
 
     let clock = Clock::from_options(options);
     let live_sessions = list_claude(options, &clock, false);
@@ -4173,6 +4248,15 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn inbox_matches_only_its_session() {
+        let sid = "61cb3245-43af-4d96-a2f5-6e8a6be2ff8d";
+        assert!(command_runs_session(&format!("claude --output-format stream-json --session-id={sid} --x"), sid));
+        assert!(command_runs_session(&format!("claude --resume {sid}"), sid));
+        assert!(!command_runs_session("claude --resume=18d614dd-5ca8-438c-b18d-9d15f93f8fa6", sid));
+        assert!(claude_inbox_socket("../etc").is_none());
+    }
+
     #[test]
     fn forward_chat_modes() {
         if std::env::var("VIBEPLAN_DISABLE_WAKE").ok().as_deref() == Some("1") {
