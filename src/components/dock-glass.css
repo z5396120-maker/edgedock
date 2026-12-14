@@ -1,0 +1,359 @@
+/* =====================================================
+   Liquid glass for everything that pops out of the side rail.
+   Loaded last: one set of tokens per tone, so dark and light never
+   borrow each other's colours.
+   ===================================================== */
+.bookmark-dock-root {
+  --g-sheet: rgba(30, 33, 44, 0.62);
+  --g-line: rgba(255, 255, 255, 0.14);
+  --g-hi: rgba(255, 255, 255, 0.10);
+  --g-fill: rgba(255, 255, 255, 0.06);
+  --g-fill-hover: rgba(255, 255, 255, 0.11);
+  --g-sep: rgba(255, 255, 255, 0.08);
+  --g-shadow: 0 24px 60px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.25);
+  --g-accent: #0a84ff;
+  --g-accent-ink: #ffffff;
+  --g-user: linear-gradient(180deg, #2f8bff 0%, #0a6cff 100%);
+  --g-agent: rgba(255, 255, 255, 0.07);
+  --g-radius: 22px;
+  /* State colours: rail dot, progress line, rail quota bars. */
+  --s-red: #ff5a5f;
+  --s-amber: #ffb340;
+  --s-blue: #4aa8ff;
+  --s-green: #3ddc84;
+  --s-track: rgba(255, 255, 255, 0.12);
+}
+
+.bookmark-dock-root.is-light {
+  --g-sheet: rgba(255, 255, 255, 0.72);
+  --g-line: rgba(15, 23, 42, 0.09);
+  --g-hi: rgba(255, 255, 255, 0.85);
+  --g-fill: rgba(15, 23, 42, 0.045);
+  --g-fill-hover: rgba(15, 23, 42, 0.08);
+  --g-sep: rgba(15, 23, 42, 0.07);
+  --g-shadow: 0 24px 60px rgba(15, 23, 42, 0.18), 0 2px 8px rgba(15, 23, 42, 0.08);
+  --g-accent: #007aff;
+  --g-user: linear-gradient(180deg, #1a8cff 0%, #0066e6 100%);
+  --g-agent: rgba(15, 23, 42, 0.045);
+  /* Deeper on white so red / amber / blue / green stay apart. */
+  --s-red: #e0243a;
+  --s-amber: #e07800;
+  --s-blue: #0a6cff;
+  --s-green: #18a058;
+  --s-track: rgba(15, 23, 42, 0.12);
+}
+
+html.desktop-app .bookmark-dock-root { --g-sheet: rgba(28, 31, 42, 0.56); }
+html.desktop-app .bookmark-dock-root.is-light { --g-sheet: rgba(252, 252, 254, 0.80); }
+
+/* ---------- Sheets: chat, plan, sub-agent card, flyouts ---------- */
+html .bookmark-dock-root .bookmark-popover,
+html[data-skin] .bookmark-dock-root .bookmark-popover,
+html .bookmark-dock-root .dock-tab-flyout,
+html.desktop-app .bookmark-dock-root.is-light .dock-tab-flyout {
+  border: 0;
+  border-radius: var(--g-radius);
+  background: var(--g-sheet);
+  color: var(--text);
+  backdrop-filter: blur(30px) saturate(180%);
+  -webkit-backdrop-filter: blur(30px) saturate(180%);
+  box-shadow: inset 0 0 0 0.5px var(--g-line), inset 0 1px 0 var(--g-hi), var(--g-shadow) !important;
+}
+html .bookmark-dock-root .dock-tab-flyout,
+html.desktop-app .bookmark-dock-root .dock-tab-flyout { border-radius: 16px; }
+/* The desktop shell draws the blur; an outside shadow would show as an unblurred halo. */
+html.desktop-app .bookmark-dock-root .bookmark-popover,
+html.desktop-app .bookmark-dock-root .dock-tab-flyout {
+  box-shadow: inset 0 0 0 0.5px var(--g-line), inset 0 1px 0 var(--g-hi) !important;
+}
+
+/* ---------- Chat header ---------- */
+.bookmark-dock-root .master-chat-subcard .chat-head {
+  padding: 14px 12px 12px 18px;
+  border-bottom: 0.5px solid var(--g-sep);
+}
+.bookmark-dock-root .chat-head-title { font-size: 14.5px; font-weight: 650; letter-spacing: -0.015em; }
+.bookmark-dock-root .chat-head-btn {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--g-fill);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  box-shadow: inset 0 0 0 0.5px var(--g-line);
+  transition: background-color 0.15s ease;
+}
+.bookmark-dock-root .chat-head-btn:hover:not(:disabled) { background: var(--g-fill-hover); }
+.bookmark-dock-root .chat-head-close {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--g-fill);
+  color: var(--text-muted);
+}
+.bookmark-dock-root .chat-head-close:hover { background: var(--g-fill-hover); color: var(--text); }
+
+/* ---------- Conversation ---------- */
+.bookmark-dock-root .popover-chat-list {
+  padding: 14px 16px 16px !important;
+  gap: 16px;
+}
+
+/* Agent: avatar + name on the left, its words in a soft card. */
+html .bookmark-dock-root .chat-bubble.master,
+html[data-skin] .bookmark-dock-root .chat-bubble.master {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  column-gap: 9px;
+  align-self: stretch;
+  max-width: 100%;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.bookmark-dock-root .chat-bubble.master > * { grid-column: 2; }
+.bookmark-dock-root .chat-bubble.master > .chat-avatar { grid-column: 1; grid-row: 1 / span 6; }
+.bookmark-dock-root .chat-avatar {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font: 700 12px/1 -apple-system, BlinkMacSystemFont, sans-serif;
+  color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 1px 3px rgba(0, 0, 0, 0.18);
+}
+.bookmark-dock-root .chat-avatar.is-claude { background: linear-gradient(160deg, #e8875f, #c9603c); }
+.bookmark-dock-root .chat-avatar.is-codex { background: linear-gradient(160deg, #3b3f4a, #15171c); }
+.bookmark-dock-root .chat-avatar.is-agy { background: linear-gradient(160deg, #4f8df9, #2563eb); }
+.bookmark-dock-root.is-light .chat-avatar.is-codex { background: linear-gradient(160deg, #4b5160, #1f232b); }
+
+html .bookmark-dock-root .chat-bubble.master .chat-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 6px;
+  margin: 3px 0 5px;
+  font-size: 11.5px;
+  line-height: 15px;
+}
+.bookmark-dock-root .chat-bubble .chat-name { font-weight: 650; color: var(--text); }
+.bookmark-dock-root .chat-bubble .chat-model {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--g-fill);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+.bookmark-dock-root .chat-bubble .chat-time { font-weight: 400; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.bookmark-dock-root .chat-bubble.master .chat-text {
+  padding: 9px 12px;
+  border-radius: 4px 16px 16px 16px;
+  background: var(--g-agent);
+  box-shadow: inset 0 0 0 0.5px var(--g-line);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.62;
+  white-space: pre-wrap;
+}
+
+/* You: right-aligned blue bubble, time underneath. */
+html .bookmark-dock-root .chat-bubble.user,
+html[data-skin] .bookmark-dock-root .chat-bubble.user {
+  align-self: flex-end;
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: flex-end;
+  max-width: 84%;
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+  color: var(--text);
+  box-shadow: none;
+}
+html .bookmark-dock-root .chat-bubble.user .chat-meta {
+  display: flex;
+  margin: 4px 4px 0 0;
+  font-size: 10.5px;
+}
+.bookmark-dock-root .chat-bubble.user .chat-name { display: none; }
+.bookmark-dock-root .chat-bubble.user .chat-text {
+  padding: 8px 13px;
+  border-radius: 18px 18px 4px 18px;
+  background: var(--g-user);
+  color: #fff;
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 2px 8px rgba(10, 108, 255, 0.22);
+}
+
+.bookmark-dock-root .chat-older-rounds {
+  background: var(--g-fill);
+  box-shadow: inset 0 0 0 0.5px var(--g-line);
+}
+.bookmark-dock-root .chat-option-btn,
+html[data-skin] .bookmark-dock-root .chat-option-btn {
+  border: 0;
+  border-radius: 999px;
+  padding: 5px 12px;
+  background: var(--g-fill);
+  color: var(--text);
+  box-shadow: inset 0 0 0 0.5px var(--g-line);
+}
+.bookmark-dock-root .chat-option-btn:hover:not(:disabled) { background: var(--g-fill-hover); }
+
+/* ---------- Composer: one floating capsule, send button inside it ---------- */
+html .bookmark-dock-root .master-chat-subcard .dock-chat-composer {
+  margin: 0;
+  padding: 8px 12px 12px;
+  border-top: 0;
+}
+html .bookmark-dock-root .master-chat-subcard .composer-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 5px 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--g-fill);
+  box-shadow: inset 0 0 0 0.5px var(--g-line), inset 0 1px 0 var(--g-hi);
+  transition: box-shadow 0.15s ease, background-color 0.15s ease;
+}
+html .bookmark-dock-root .master-chat-subcard .composer-input-row:focus-within {
+  background: var(--g-fill-hover);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--g-accent) 70%, transparent), 0 0 0 3px color-mix(in srgb, var(--g-accent) 18%, transparent);
+}
+html .bookmark-dock-root .master-chat-subcard .composer-input-row input.input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 30px;
+  box-shadow: none;
+  outline: none;
+}
+html .bookmark-dock-root .composer-input-row button.btn {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--g-accent);
+  color: var(--g-accent-ink);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  transition: transform 0.12s ease, background-color 0.15s ease, opacity 0.15s ease;
+}
+html .bookmark-dock-root .composer-input-row button.btn > svg { display: block; margin: 0; }
+html .bookmark-dock-root .composer-input-row button.btn:hover:not(:disabled) { transform: scale(1.06); }
+html .bookmark-dock-root .composer-input-row button.btn:active:not(:disabled) { transform: scale(0.94); }
+html .bookmark-dock-root .composer-input-row button.btn:disabled {
+  background: var(--g-fill-hover);
+  color: var(--text-dim);
+  box-shadow: none;
+}
+
+/* ---------- Plan / sub-agent area inside the chat ---------- */
+.bookmark-dock-root .chat-fold-area { border-bottom: 0.5px solid var(--g-sep); }
+.bookmark-dock-root .chat-fold-area .dock-fold-line { border-radius: 10px; }
+.bookmark-dock-root .chat-fold-area .dock-fold-line:hover { background: var(--g-fill); }
+.bookmark-dock-root .chat-fold-area .dock-task-leaf { border-radius: 10px; }
+html .bookmark-dock-root .chat-fold-area .dock-task-leaf.is-running,
+html[data-skin] .bookmark-dock-root .chat-fold-area .dock-task-leaf.is-running.is-working-breathe {
+  background: color-mix(in srgb, var(--s-blue) 12%, transparent);
+  border: 0;
+  box-shadow: none;
+}
+
+/* ---------- White version: nothing keeps the dark skin's colours ---------- */
+html .bookmark-dock-root.is-light :is(
+  .dock-subagent-card,
+  .dock-stage-card,
+  .dock-quota-footer,
+  .dock-balance-btn,
+  .dock-quota-usage-pill,
+  .popover-header,
+  .dock-sync-pill,
+  .dock-thread-list-wrap,
+  .dock-thread-list-head,
+  .dock-closed-subs-toggle,
+  .dock-master-hero,
+  .dock-master-icon,
+  .dock-corner-bar
+) {
+  background: var(--g-fill);
+  border-color: var(--g-line);
+  color: var(--text);
+}
+html .bookmark-dock-root.is-light :is(.dock-closed-subs-toggle, .dock-balance-btn):hover,
+html .bookmark-dock-root.is-light .dock-thread-row.is-active { background: var(--g-fill-hover); }
+html .bookmark-dock-root.is-light .dock-subagent-card.is-working-breathe {
+  background: color-mix(in srgb, var(--s-green) 9%, transparent);
+  border-color: color-mix(in srgb, var(--s-green) 40%, transparent);
+}
+html .bookmark-dock-root.is-light :is(.dock-dept-branch) { border-left-color: var(--g-line); }
+html .bookmark-dock-root.is-light .dock-member-branch::before { background: var(--g-line); }
+html .bookmark-dock-root.is-light .dock-closed-sub-row { color: var(--text-muted); }
+.bookmark-dock-root .dock-subagent-card { border-radius: 12px; }
+
+/* ---------- Rail: state light, progress line and quota bars ---------- */
+html .bookmark-dock-root.bookmark-dock-root .dock-tab.dock-tab.is-error { --bm: var(--s-red); }
+html .bookmark-dock-root.bookmark-dock-root .dock-tab.dock-tab.is-alert { --bm: var(--s-amber); }
+html .bookmark-dock-root.bookmark-dock-root .dock-tab.dock-tab.is-running { --bm: var(--s-blue); }
+html .bookmark-dock-root.bookmark-dock-root .dock-tab.dock-tab.is-done { --bm: var(--s-green); }
+html .bookmark-dock-root .dock-tab-progress {
+  left: 6px;
+  right: 6px;
+  bottom: 2px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--s-track);
+  overflow: hidden;
+}
+html .bookmark-dock-root .dock-tab-progress > span { opacity: 1; border-radius: inherit; }
+html .bookmark-dock-root .dock-qfill { background: var(--s-blue); }
+html .bookmark-dock-root .dock-qfill.is-warn { background: var(--s-amber); }
+html .bookmark-dock-root .dock-qfill.is-low { background: var(--s-red); }
+html .bookmark-dock-root .dock-tab-quota-bars .dock-rail-qtrack { background: var(--s-track); }
+
+/* Pinned: a small pin in the corner instead of a dot. */
+html .bookmark-dock-root .dock-tab-pin {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 0;
+  background: none;
+  color: var(--text-muted);
+  transform: rotate(45deg);
+}
+html .bookmark-dock-root.left .dock-tab-pin { left: auto; right: 2px; transform: rotate(-45deg); }
+
+@media (prefers-reduced-transparency: reduce) {
+  .bookmark-dock-root { --g-sheet: rgb(30, 33, 44); }
+  .bookmark-dock-root.is-light { --g-sheet: rgb(252, 252, 254); }
+}

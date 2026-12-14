@@ -20,7 +20,7 @@ import {
   Pin,
   RotateCcw,
   Scale,
-  Send,
+  ArrowUp,
   Shield,
   User,
   X,
@@ -268,6 +268,16 @@ function quotaTone(pct: number): string {
   if (pct <= 25) return 'var(--rose)';
   if (pct <= 55) return 'var(--amber)';
   return 'var(--emerald)';
+}
+
+/** Which app a session lives in: its tag on the rail and its name in the chat. */
+function clientOf(m: { name: string; model: string }) {
+  const label = `${m.name} ${m.model}`.toLowerCase();
+  if (label.includes('antigravity') || label.includes('gemini'))
+    return { text: 'AGY', cls: 'agy', name: 'Antigravity', glyph: 'G' };
+  if (label.includes('codex') || label.includes('gpt'))
+    return { text: 'CDX', cls: 'codex', name: 'Codex', glyph: 'X' };
+  return { text: 'CC', cls: 'claude', name: 'Claude', glyph: 'C' };
 }
 
 export function SideDockWidget({
@@ -1203,7 +1213,7 @@ export function SideDockWidget({
           )}
 
           {/* Chat with the opened task's master */}
-          {masterChatOpen && (
+          {masterChatOpen && (() => { const chatClient = clientOf(master || { name: '', model: '' }); return (
             <section className="bookmark-popover master-chat-subcard">
               <div className="chat-head">
                 <div className="chat-head-main">
@@ -1527,7 +1537,7 @@ export function SideDockWidget({
             })()}
               </div>
 
-              <div className="popover-chat-list" style={{ padding: '10px 12px' }}>
+              <div className="popover-chat-list">
                 {scopedMasterMessages.length === 0 ? (
                   <div style={{ fontSize: 11.5, color: 'var(--text-muted)', padding: '12px 4px', textAlign: 'center' }}>
                     此主线暂无对话记录，直接输入即可精准发送给 {master?.name || '当前主控'}。
@@ -1544,9 +1554,19 @@ export function SideDockWidget({
                 )}
                 {visibleMessages.map((msg) => (
                   <div key={msg.id} className={`chat-bubble ${msg.role}`}>
+                    {msg.role === 'master' && (
+                      <span className={`chat-avatar is-${chatClient.cls}`} aria-hidden="true">{chatClient.glyph}</span>
+                    )}
                     <div className="chat-meta">
-                      <span>{msg.role === 'master' ? (master?.name || '主控').split(' · ')[0] : '你'}</span>
-                      <span>
+                      {msg.role === 'master' ? (
+                        <>
+                          <span className="chat-name">{chatClient.name}</span>
+                          {master?.model && <span className="chat-model">{compactModelLabel(master.model)}</span>}
+                        </>
+                      ) : (
+                        <span className="chat-name">你</span>
+                      )}
+                      <span className="chat-time">
                         {new Date(msg.timestamp).toLocaleTimeString([], {
                           hour: '2-digit',
                           minute: '2-digit',
@@ -1641,12 +1661,12 @@ export function SideDockWidget({
                     className="btn btn-primary"
                     disabled={submitting || !chatInput.trim()}
                   >
-                    <Send size={13} />
+                    <ArrowUp size={15} strokeWidth={2.4} />
                   </button>
                 </div>
               </form>
             </section>
-          )}
+          ); })()}
         </div>
       )}
 
@@ -1758,13 +1778,7 @@ export function SideDockWidget({
       >
         {orderedMasters.map((m) => {
           const scope = getMasterScope(m);
-          const label = `${m.name} ${m.model}`.toLowerCase();
-          const client =
-            label.includes('antigravity') || label.includes('gemini')
-              ? { text: 'AGY', cls: 'agy' }
-              : label.includes('codex') || label.includes('gpt')
-              ? { text: 'CDX', cls: 'codex' }
-              : { text: 'CC', cls: 'claude' };
+          const client = clientOf(m);
           const primaryTrack =
             scope.mActiveTracks.find((tr) => tr.status === 'needs_input' || tr.status === 'running') ||
             scope.mActiveTracks[0];
@@ -1895,7 +1909,7 @@ export function SideDockWidget({
                 </span>
               </span>
               {isOut && totalTasks > 0 && <span className="dock-tab-pct">{scope.mProgress}%</span>}
-              {pinnedAt >= 0 && <span className="dock-tab-pin" aria-hidden="true" />}
+              {pinnedAt >= 0 && <Pin className="dock-tab-pin" size={9} strokeWidth={2.6} aria-hidden="true" />}
             </button>
             {railMenu === m.id && (
               <div className="dock-tab-flyout dock-rail-menu" role="menu">
