@@ -306,9 +306,9 @@ const VOICE_NAMES: Record<string, string> = { claude: 'Claude 语音', codex: 'C
  * bookmarks apart at a glance. */
 function shortLabel(title: string): string {
   const t = title.replace(/^[\s"'“「（(【\[]+/, '');
-  if (/^[\u3400-\u9fff]/.test(t)) return t.slice(0, 2);
+  if (/^[\u3400-\u9fff]/.test(t)) return t.slice(0, 3);
   const word = t.split(/[\s·:：,，/]+/)[0] || '';
-  return word.slice(0, 4);
+  return word.slice(0, 6);
 }
 
 function clientOf(m: { name: string; model: string }) {
@@ -2109,7 +2109,7 @@ export function SideDockWidget({
             <button
               type="button"
               data-tab={m.id}
-              className={`dock-tab is-${tone} ${isOut ? 'is-out' : ''} ${isOpen ? 'is-open' : ''}`}
+              className={`dock-tab is-${tone} app-${client.cls} ${isOut ? 'is-out' : ''} ${isOpen ? 'is-open' : ''}`}
               aria-expanded={isOpen}
               onMouseEnter={() => setHoveredTab(m.id)}
               onFocus={(e) => {
@@ -2172,7 +2172,6 @@ export function SideDockWidget({
               <span className="dock-tab-progress" aria-hidden="true">
                 <span style={{ width: `${scope.mProgress}%` }} />
               </span>
-              <span className={`dock-thread-client-tag is-${client.cls}`}>{client.text}</span>
               {!isOut && <span className="dock-tab-short" aria-hidden="true">{shortTitle}</span>}
               <span className="dock-tab-body" aria-hidden={!isOut}>
                 <span className="dock-tab-title">{rowTitle}</span>
