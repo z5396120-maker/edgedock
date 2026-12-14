@@ -330,10 +330,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         guard message.name == "vibeplan", let body = message.body as? [String: Any] else { return }
         // Voice input for the chat box: start / stop / toggle, answered through __vibeplanVoice.
         if let command = body["voice"] as? String {
+            // Which agent is being talked to decides whose dictation service is used.
+            let client = (body["client"] as? String) ?? "claude"
             switch command {
-            case "start": voice.start()
+            case "start": voice.start(client: client)
             case "stop": voice.stop()
-            default: voice.toggle()
+            default: voice.toggle(client: client)
             }
             return
         }

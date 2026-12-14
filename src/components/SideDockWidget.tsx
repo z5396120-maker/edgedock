@@ -273,6 +273,8 @@ function quotaTone(pct: number): string {
 }
 
 /** Which app a session lives in: its tag on the rail and its name in the chat. */
+const VOICE_NAMES: Record<string, string> = { claude: 'Claude 语音', codex: 'Codex 语音', antigravity: 'Antigravity 语音', apple: '本机识别' };
+
 function clientOf(m: { name: string; model: string }) {
   const label = `${m.name} ${m.model}`.toLowerCase();
   if (label.includes('antigravity') || label.includes('gemini'))
@@ -753,7 +755,7 @@ export function SideDockWidget({
         const base = cur.text;
         setDrafts((prev) => ({ ...prev, [cur.key]: base ? `${base}${/\s$/.test(base) ? '' : ' '}${said}` : said }));
       }
-      if (e.state === 'listening') setVoice({ on: true, note: e.message || (e.provider === 'claude' ? '正在听 · Claude 语音' : '正在听 · 本机识别') });
+      if (e.state === 'listening') setVoice({ on: true, note: e.message || `正在听 · ${VOICE_NAMES[e.provider] || '本机识别'}` });
       if (e.state === 'stopping') setVoice({ on: false, note: '' });
       if (e.state === 'stopped') {
         cur.live = false;
@@ -773,7 +775,8 @@ export function SideDockWidget({
       voiceBridge.postMessage({ voice: 'stop' });
     } else {
       voiceBase.current = { key: draftKey, text: chatInput, live: true };
-      voiceBridge.postMessage({ voice: 'start' });
+      // Each master's own dictation service: Claude, Codex or Antigravity.
+      voiceBridge.postMessage({ voice: 'start', client: clientOf(master || { name: '', model: '' }).cls });
     }
   };
   const handleSendChat = async (e?: React.FormEvent) => {
