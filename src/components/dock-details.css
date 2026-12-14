@@ -545,3 +545,67 @@
   height: 100%;
   border-radius: 2px;
 }
+
+/* Telling sessions apart: a wider rail with the first two characters of each title. */
+.bookmark-dock-root .dock-tabs .dock-tab-slot > .dock-tab:not(.is-out),
+.bookmark-dock-root .dock-tab-quota:not(.is-out),
+.bookmark-dock-root .dock-tab-tools:not(.is-out),
+.bookmark-dock-root .dock-tab-sessions,
+.bookmark-dock-root .dock-tab-sessions.is-out,
+.bookmark-dock-root .dock-tab-quota.is-out {
+  width: 74px;
+  min-width: 74px;
+  max-width: 74px;
+}
+.bookmark-dock-root .dock-tab-slot > .dock-tab:not(.is-out) .dock-tab-body { display: none; }
+.bookmark-dock-root .dock-tab-short {
+  flex: none;
+  max-width: 34px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+/* Sessions list: full title, then project folder and when it last did anything. */
+.bookmark-dock-root .dock-sessions-name {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  white-space: normal;
+}
+.bookmark-dock-root .dock-sessions-name .dock-thread-client-tag {
+  flex: none;
+  margin-top: 1px;
+}
+.bookmark-dock-root .dock-sessions-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.bookmark-dock-root .dock-sessions-meta {
+  display: block;
+  margin-top: 3px;
+  padding-left: 36px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bookmark-dock-root .dock-sessions-restore { opacity: 0.85; }
+.bookmark-dock-root .dock-sessions-list > .dock-quota-head {
+  padding: 4px 4px 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}

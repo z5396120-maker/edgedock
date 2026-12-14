@@ -302,6 +302,15 @@ const APP_ACTION_LABELS: Record<string, string> = {
 
 const VOICE_NAMES: Record<string, string> = { claude: 'Claude 语音', codex: 'Codex 语音', antigravity: 'Antigravity 语音', apple: '本机识别' };
 
+/** The first two characters of a title (Chinese), or its first short word — enough to tell
+ * bookmarks apart at a glance. */
+function shortLabel(title: string): string {
+  const t = title.replace(/^[\s"'“「（(【\[]+/, '');
+  if (/^[\u3400-\u9fff]/.test(t)) return t.slice(0, 2);
+  const word = t.split(/[\s·:：,，/]+/)[0] || '';
+  return word.slice(0, 4);
+}
+
 function clientOf(m: { name: string; model: string }) {
   const label = `${m.name} ${m.model}`.toLowerCase();
   if (label.includes('antigravity') || label.includes('gemini'))
@@ -601,7 +610,23 @@ export function SideDockWidget({
   // The side rail: pinned sessions first, in the order the user gave them; then up to eight
   // others that were active in the last 24 hours (or need you now), most recent first.
   // Everything else waits in the "会话" list.
-  const lastActive = (m: Agent) => Date.parse(m.lastActivityAt || m.createdAt) || 0;
+  /** How you recognise a session: its title, the project folder it works in, when it last did
+   * anything — read from its newest task, which carries the live session. */
+  const sessionInfo = (m: Agent) => {
+    const own = tracks
+      .filter((tr) => tr.ownerAgentId === m.id)
+      .sort((a, b) => Date.parse(b.updatedAt || b.createdAt || '') - Date.parse(a.updatedAt || a.createdAt || ''));
+    const tr = own[0] as (typeof own)[number] & { cwd?: string; harnessSession?: { cwd?: string; updatedAt?: string; name?: string } };
+    const hs = tr?.harnessSession;
+    const cwd = hs?.cwd || tr?.cwd || (m as Agent & { cwd?: string }).cwd || '';
+    const title = (tr?.title || hs?.name || m.name.replace(/^(Claude|Codex|Antigravity)\s*·\s*/, '') || m.name).trim();
+    // The session's own last write is the truth; the board touches its tasks for other reasons.
+    const at =
+      Date.parse(hs?.updatedAt || '') ||
+      Math.max(Date.parse(m.lastActivityAt || '') || 0, Date.parse(tr?.updatedAt || '') || 0, Date.parse(m.createdAt || '') || 0);
+    return { title, folder: cwd.split('/').filter(Boolean).pop() || '', at };
+  };
+  const lastActive = (m: Agent) => sessionInfo(m).at;
   const pinnedMasters = railPrefs.pinned
     .map((id) => effectiveMasters.find((m) => m.id === id))
     .filter((m): m is Agent => Boolean(m));
@@ -2050,8 +2075,8 @@ export function SideDockWidget({
             ? '进行中'
             : totalTasks > 0 && doneTasks === totalTasks
             ? '已完成'
-            : m.lastActivityAt
-            ? `空闲 · 最后活动 ${formatAgo(m.lastActivityAt, nowMs)}`
+            : lastActive(m)
+            ? `空闲 · 最后活动 ${formatAgo(new Date(lastActive(m)).toISOString(), nowMs)}`
             : '空闲';
           const runningSubs = scope.mSubs.filter(
             (sub) => sub.lifecycle !== 'closed' && sub.status === 'working'
@@ -2059,6 +2084,7 @@ export function SideDockWidget({
           const isOpen = openMasterId === m.id;
           const isOut = isOpen || hoveredTab === m.id;
           const rowTitle = primaryTrack?.title || m.name;
+          const shortTitle = shortLabel(sessionInfo(m).title || rowTitle);
 
           const pinnedAt = railPrefs.pinned.indexOf(m.id);
           const slotIndex = orderedMasters.indexOf(m);
@@ -2147,6 +2173,7 @@ export function SideDockWidget({
                 <span style={{ width: `${scope.mProgress}%` }} />
               </span>
               <span className={`dock-thread-client-tag is-${client.cls}`}>{client.text}</span>
+              {!isOut && <span className="dock-tab-short" aria-hidden="true">{shortTitle}</span>}
               <span className="dock-tab-body" aria-hidden={!isOut}>
                 <span className="dock-tab-title">{rowTitle}</span>
                 <span className="dock-tab-detail">
@@ -2202,20 +2229,32 @@ export function SideDockWidget({
             {hoveredTab === 'sessions' && (
               <div className="dock-tab-flyout dock-sessions-list">
                 <div className="dock-quota-head"><span>会话 · 不在侧栏的 {offRailMasters.length} 个</span></div>
-                {offRailMasters.slice(0, 40).map((m) => (
+                {offRailMasters.slice(0, 40).map((m) => {
+                  const info = sessionInfo(m);
+                  const client = clientOf(m);
+                  return (
                   <div key={m.id} className="dock-sessions-row">
-                    <button type="button" className="dock-sessions-open" onClick={() => toggleBookmark(m.id)}>
-                      <span className="dock-sessions-name">{m.name}</span>
+                    <button type="button" className="dock-sessions-open" onClick={() => toggleBookmark(m.id)} title={info.title}>
+                      <span className="dock-sessions-name">
+                        <span className={`dock-thread-client-tag is-${client.cls}`}>{client.text}</span>
+                        <span className="dock-sessions-title">{info.title}</span>
+                      </span>
                       <span className="dock-sessions-meta">
-                        {railPrefs.hidden.includes(m.id) ? '已从侧栏去掉 · ' : ''}
-                        {m.status === 'working' ? '进行中' : `最后活动 ${formatAgo(m.lastActivityAt || m.createdAt, nowMs)}`}
+                        {[
+                          info.folder,
+                          m.status === 'working' ? '进行中' : info.at ? `${formatAgo(new Date(info.at).toISOString(), nowMs)}活动` : '',
+                          railPrefs.hidden.includes(m.id) ? '已从侧栏去掉' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
                       </span>
                     </button>
                     <button type="button" className="dock-sessions-restore" onClick={() => restoreToRail(m.id)}>
                       放回侧栏
                     </button>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
