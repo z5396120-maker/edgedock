@@ -233,6 +233,9 @@ interface QuotaLine {
   note: string;
 }
 
+/** The app icon a quota line belongs to. */
+const quotaIcon = (key: string) => `/app-icons/${key.startsWith('agy') ? 'agy' : key}.png`;
+
 function buildQuotaLines(quotas: ModelQuota[]): QuotaLine[] {
   const lines: QuotaLine[] = [];
   const fromRow = (key: string, name: string, q: ModelQuota | undefined, missing: string): QuotaLine => ({
@@ -2322,7 +2325,10 @@ export function SideDockWidget({
                   {quotaLines.map((line) => (
                     <div key={line.key} className="dock-q-row">
                       <div className="dock-q-name">
-                        <span className="dock-q-title">{line.name}</span>
+                        <span className="dock-q-title">
+                          <img className="dock-q-icon" src={quotaIcon(line.key)} alt="" draggable={false} />
+                          {line.name}
+                        </span>
                         {line.scope && <span className="dock-q-meta">{line.scope}</span>}
                         {line.observedAtMs && (
                           <span className="dock-q-meta">{formatReadingTime(line.observedAtMs)} 读数</span>
@@ -2377,7 +2383,10 @@ export function SideDockWidget({
                           : line.note || '暂无读数'
                       }`}
                     >
-                      {w && <span className={quotaFillClass(w.remainingPct)} style={{ width: `${Math.max(4, w.remainingPct)}%` }} />}
+                      <img className="dock-rail-qicon" src={quotaIcon(line.key)} alt="" draggable={false} />
+                      <span className="dock-rail-qbar">
+                        {w && <span className={quotaFillClass(w.remainingPct)} style={{ width: `${Math.max(4, w.remainingPct)}%` }} />}
+                      </span>
                     </span>
                   );
                 })}

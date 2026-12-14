@@ -802,3 +802,49 @@
   .bookmark-dock-root .dock-current-meter > span,
   .bookmark-dock-root .dock-current-meter > span::after { animation: none !important; }
 }
+
+/* Quotas follow the rings and the panel bar: an app icon leads each line, the bars share
+   their thickness and grey track. Colour still means plenty / getting low / nearly out. */
+.bookmark-dock-root .dock-qfill { background: var(--s-blue, #3b82f6); }
+.bookmark-dock-root .dock-qfill.is-warn { background: var(--s-amber, #f59e0b); }
+.bookmark-dock-root .dock-qfill.is-low { background: var(--s-red, #ef4444); }
+html .bookmark-dock-root .dock-tab-quota-bars .dock-rail-qtrack {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 10px;
+  overflow: visible;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  opacity: 1;
+}
+.bookmark-dock-root .dock-rail-qicon { width: 10px; height: 10px; flex: none; border-radius: 2.5px; }
+.bookmark-dock-root .dock-rail-qbar,
+.bookmark-dock-root .dock-q-bar {
+  flex: 1;
+  display: block;
+  height: 2.75px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--text-muted, #8e8e93) 30%, transparent);
+}
+.bookmark-dock-root .dock-rail-qbar > span { display: block; height: 100%; border-radius: inherit; }
+.bookmark-dock-root .dock-rail-qtrack.is-unknown .dock-rail-qbar {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-muted, #8e8e93) 45%, transparent);
+}
+.bookmark-dock-root .dock-tab-quota:not(.is-out) { padding-inline: 9px 8px; }
+.bookmark-dock-root .dock-q-title { display: flex; align-items: center; gap: 6px; }
+.bookmark-dock-root .dock-q-icon { width: 16px; height: 16px; flex: none; border-radius: 4px; }
+.bookmark-dock-root .dock-q-meta { padding-left: 22px; }
+.bookmark-dock-root .dock-q-bar { flex: none; width: 100%; }
+.bookmark-dock-root .dock-q-title { gap: 5px; min-width: 0; }
+.bookmark-dock-root .dock-q-title > .dock-q-icon { width: 14px; height: 14px; border-radius: 3.5px; }
+.bookmark-dock-root .dock-q-meta { padding-left: 19px; }
+.bookmark-dock-root .dock-q-cols, .bookmark-dock-root .dock-q-row { column-gap: 10px; }
+/* Four lines with icons need a little more height than the bare bars did. */
+html .bookmark-dock-root .dock-tab-quota:not(.is-out) { height: auto; min-height: 0; padding-block: 7px; }
+html .bookmark-dock-root .dock-tab-quota-bars { display: flex; flex-direction: column; gap: 3px; width: 100%; }
+html .bookmark-dock-root .dock-tab-quota-bars .dock-rail-qtrack { height: 9px; }
+.bookmark-dock-root .dock-rail-qicon { width: 9px; height: 9px; }
