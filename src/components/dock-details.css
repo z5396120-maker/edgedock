@@ -268,6 +268,20 @@
 }
 .bookmark-dock-root.left .dock-tab-slot { justify-content: flex-start; }
 
+/* Dragging: neighbours glide aside to show the landing spot; the held bookmark follows the pointer. */
+.bookmark-dock-root .dock-tab-slot.is-sorting { transition: transform .18s cubic-bezier(.2,.8,.2,1); }
+.bookmark-dock-root .dock-tab-slot.is-landed { transition: none !important; }
+.bookmark-dock-root .dock-tab-slot.is-dragging > button.dock-tab {
+  cursor: grabbing;
+  outline: 2px solid #80b6ff;
+  outline-offset: -2px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .28);
+}
+.bookmark-dock-root .dock-tab-slot > button.dock-tab { touch-action: none; user-select: none; -webkit-user-drag: none; }
+@media (prefers-reduced-motion: reduce) {
+  .bookmark-dock-root .dock-tab-slot.is-sorting { transition: none; }
+}
+
 .bookmark-dock-root .dock-tab-pin {
   position: absolute;
   top: 3px;

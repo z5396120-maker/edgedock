@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { api } from '../api';
 import {
   AlertTriangle,
@@ -352,7 +352,27 @@ export function SideDockWidget({
   const [railMenu, setRailMenu] = useState<string | null>(null);
   const railOrderRef = useRef<string[]>([]);
   // Dragging a bookmark up or down the rail: where it started, and where it would land.
-  const [railDrag, setRailDrag] = useState<{ id: string; startY: number; dy: number; moved: boolean } | null>(null);
+  const [railDrag, setRailDrag] = useState<{
+    id: string; startY: number; dy: number; moved: boolean;
+    /** Where it started, where it would land, slot centres and spacing measured at press. */
+    from: number; to: number; centers: number[]; pitch: number;
+  } | null>(null);
+  const [railLanded, setRailLanded] = useState(false);
+  // Esc or leaving the window drops nothing: the bookmark goes back where it was.
+  useEffect(() => {
+    if (!railDrag) return;
+    const cancel = (e?: KeyboardEvent) => {
+      if (e && e.key !== 'Escape') return;
+      e?.preventDefault();
+      suppressClickRef.current = true;
+      window.setTimeout(() => { suppressClickRef.current = false; }, 0);
+      setRailDrag(null);
+    };
+    const onBlur = () => cancel();
+    window.addEventListener('keydown', cancel, true);
+    window.addEventListener('blur', onBlur);
+    return () => { window.removeEventListener('keydown', cancel, true); window.removeEventListener('blur', onBlur); };
+  }, [railDrag !== null]);
   const suppressClickRef = useRef(false);
   const updateRail = (fn: (p: RailPrefs) => RailPrefs) =>
     setRailPrefs((prev) => {
@@ -565,12 +585,14 @@ export function SideDockWidget({
       [pinned[at], pinned[to]] = [pinned[to], pinned[at]];
       return { ...p, pinned };
     });
-  /** Drop a dragged bookmark at rail position `to`: it is pinned there. Pinned bookmarks sit
-   * on top, so a drop further down lands just after the last pinned one. */
+  /** Drop a dragged bookmark at rail position `to`: it stays exactly where the preview showed.
+   * Pinned bookmarks sit on top, so anything shown above it is pinned along with it. */
   const dropOnRail = (id: string, to: number) =>
     updateRail((p) => {
-      const pinned = p.pinned.filter((x) => x !== id);
-      pinned.splice(Math.max(0, Math.min(to, pinned.length)), 0, id);
+      const others = railOrderRef.current.filter((x) => x !== id);
+      const keptPinned = p.pinned.filter((x) => x !== id);
+      const above = others.slice(0, Math.max(0, to));
+      const pinned = [...above, id, ...keptPinned.filter((x) => !above.includes(x))];
       return { pinned, hidden: p.hidden.filter((x) => x !== id) };
     });
   const hideFromRail = (id: string) =>
@@ -1776,8 +1798,25 @@ export function SideDockWidget({
           const rowTitle = primaryTrack?.title || m.name;
 
           const pinnedAt = railPrefs.pinned.indexOf(m.id);
+          const slotIndex = orderedMasters.indexOf(m);
+          // While dragging, neighbours slide aside to show where the bookmark will land.
+          let slotStyle: CSSProperties | undefined;
+          if (railDrag?.moved) {
+            const { from, to, pitch } = railDrag;
+            if (railDrag.id === m.id) {
+              slotStyle = { transform: `translateY(${railDrag.dy}px)`, zIndex: 5, transition: 'none' };
+            } else if (from < to && slotIndex > from && slotIndex <= to) {
+              slotStyle = { transform: `translateY(${-pitch}px)` };
+            } else if (to < from && slotIndex >= to && slotIndex < from) {
+              slotStyle = { transform: `translateY(${pitch}px)` };
+            }
+          }
           return (
-            <div key={m.id} className="dock-tab-slot">
+            <div
+              key={m.id}
+              className={`dock-tab-slot ${railDrag?.moved ? 'is-sorting' : ''} ${railDrag?.moved && railDrag.id === m.id ? 'is-dragging' : ''} ${railLanded ? 'is-landed' : ''}`}
+              style={slotStyle}
+            >
             <button
               type="button"
               data-tab={m.id}
@@ -1790,33 +1829,42 @@ export function SideDockWidget({
                 if (e.currentTarget.matches(':focus-visible')) setHoveredTab(m.id);
               }}
               onPointerDown={(e) => {
-                if (e.button !== 0) return;
+                if (e.button !== 0 || e.ctrlKey) return;
                 e.currentTarget.setPointerCapture(e.pointerId);
-                setRailDrag({ id: m.id, startY: e.clientY, dy: 0, moved: false });
+                // Measure untransformed slot positions once, so sliding neighbours never
+                // swap back under the cursor.
+                const slots = [...(e.currentTarget.closest('.dock-tabs')?.querySelectorAll<HTMLElement>(':scope > .dock-tab-slot') || [])];
+                const centers = slots.map((el) => el.offsetTop + el.offsetHeight / 2);
+                const from = slotIndex;
+                const pitch = centers.length > 1 ? (centers[centers.length - 1] - centers[0]) / (centers.length - 1) : 36;
+                setRailDrag({ id: m.id, startY: e.clientY, dy: 0, moved: false, from, to: from, centers, pitch });
               }}
               onPointerMove={(e) => {
                 if (!railDrag || railDrag.id !== m.id) return;
                 const dy = e.clientY - railDrag.startY;
                 if (railDrag.moved || Math.abs(dy) > 6) {
-                  setRailDrag({ ...railDrag, dy, moved: true });
+                  const { centers, from } = railDrag;
+                  const at = (centers[from] ?? 0) + dy;
+                  let to = 0;
+                  centers.forEach((c, i) => { if (Math.abs(c - at) < Math.abs(centers[to] - at)) to = i; });
+                  setRailDrag({ ...railDrag, dy, moved: true, to });
                   setHoveredTab(null);
                 }
               }}
-              onPointerUp={(e) => {
+              onPointerUp={() => {
                 const drag = railDrag;
                 setRailDrag(null);
                 if (!drag || drag.id !== m.id || !drag.moved) return;
                 // The click that ends a drag is not a click; any later one is.
                 suppressClickRef.current = true;
                 window.setTimeout(() => { suppressClickRef.current = false; }, 0);
-                // Which slot the pointer ended over.
-                const slots = [...(e.currentTarget.closest('.dock-tabs')?.querySelectorAll('.dock-tab-slot') || [])];
-                let to = slots.findIndex((el) => e.clientY < el.getBoundingClientRect().bottom);
-                if (to < 0) to = slots.length - 1;
-                dropOnRail(m.id, to);
+                // Land without animating the slots back from their preview offsets.
+                setRailLanded(true);
+                requestAnimationFrame(() => requestAnimationFrame(() => setRailLanded(false)));
+                if (drag.to !== drag.from) dropOnRail(m.id, drag.to);
               }}
               onPointerCancel={() => setRailDrag(null)}
-              style={railDrag?.id === m.id && railDrag.moved ? { transform: `translateY(${railDrag.dy}px)`, zIndex: 5, cursor: 'grabbing' } : undefined}
+              onLostPointerCapture={() => setRailDrag((d) => (d && d.id === m.id ? null : d))}
               onClick={(e) => {
                 e.currentTarget.blur();
                 if (suppressClickRef.current) {
