@@ -99,6 +99,7 @@ fn connect(home: &Path, check: bool) -> Value {
         vec![
             step("登记看板", register_codex(&home.join(".codex").join("config.toml"), &bin)),
             step("在看板上批准操作", codex_permission_hook(&home.join(".codex").join("config.toml"), &bin)),
+            step("信任批准钩子", trust_codex_hook(home)),
             step("协作规则", sync_rules(&home.join(".codex").join("AGENTS.md"))),
         ]
     });
@@ -140,7 +141,7 @@ fn backup_once(path: &Path) -> Result<(), String> {
 
 /// Writes through a temporary file so a crash never leaves half a config behind. A symlink is
 /// followed (the user's dotfiles stay linked) and the file keeps its permissions.
-fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let path = real.as_path();
@@ -269,6 +270,15 @@ fn claude_permission_hook(path: &Path, bin: &str) -> Result<String, String> {
     Ok("已开启：Claude 要你批准的操作，侧栏上也能点允许 / 拒绝".into())
 }
 
+/// Codex skips a hook until it is trusted; VibePlan trusts its own one, as Codex's /hooks would.
+fn trust_codex_hook(home: &Path) -> Result<String, String> {
+    match crate::codex_trust::ensure_trusted(&crate::codex_trust::codex_home(home)) {
+        Ok(true) => Ok("Codex 已信任 VibePlan 的批准钩子，不用再去 Codex 里点".into()),
+        Ok(false) => Ok("Codex 里没找到这个钩子，跳过".into()),
+        Err(err) => Err(format!("{err}；请在 Codex 的「设置 → Hooks」（或命令行 /hooks）里点一次信任")),
+    }
+}
+
 const CODEX_HOOK_START: &str = "# >>> vibeplan permission hook (managed by VibePlan Studio)";
 const CODEX_HOOK_END: &str = "# <<< vibeplan permission hook";
 
@@ -297,7 +307,8 @@ fn codex_permission_hook(path: &Path, bin: &str) -> Result<String, String> {
             }
             if j < lines.len() && lines[j].trim() == "[[hooks.PermissionRequest.hooks]]" {
                 let mut k = j + 1;
-                while k < lines.len() && !is_header(lines[k]) && !lines[k].trim().starts_with(CODEX_HOOK_START) {
+                let is_marker = |l: &str| l.trim_start().starts_with("# >>>") || l.trim_start().starts_with("# <<<");
+                while k < lines.len() && !is_header(lines[k]) && !is_marker(lines[k]) {
                     k += 1;
                 }
                 let body = lines[j + 1..k].join("\n");
@@ -331,7 +342,7 @@ fn codex_permission_hook(path: &Path, bin: &str) -> Result<String, String> {
         "{CODEX_HOOK_START}\n[[hooks.PermissionRequest]]\n[[hooks.PermissionRequest.hooks]]\ntype = \"command\"\ncommand = '{command}'\ntimeout = 600\n{CODEX_HOOK_END}\n"
     ));
     write_atomic(path, &text)?;
-    Ok("已加上；还要在 Codex 里确认一次才生效：设置 → Hooks（或在 Codex 命令行输入 /hooks），信任 VibePlan 的钩子".into())
+    Ok("已开启：Codex 要你批准的操作，侧栏上也能点允许 / 拒绝".into())
 }
 
 /// Replaces any `[mcp_servers.vibeplan]` table (and its sub-tables) at the end of the file.

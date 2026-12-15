@@ -26,7 +26,7 @@ const BODY_TOO_LARGE: &str = "请求体过大（超过 2MB 限制）";
 
 /// Locks the store, recovering from a poisoned lock so one failed request cannot take the
 /// whole board down.
-fn lock(shared: &Shared) -> MutexGuard<'_, Store> {
+pub(crate) fn lock(shared: &Shared) -> MutexGuard<'_, Store> {
     shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
@@ -140,6 +140,9 @@ pub fn serve() -> i32 {
             guarded("claude-usage", || telemetry::refresh_claude_usage(60_000.0));
             std::thread::sleep(Duration::from_secs(300));
         });
+        // Codex asks again for trust in VibePlan's hook after some updates: fix it, or say where.
+        let trust_store = shared.clone();
+        std::thread::spawn(move || crate::codex_trust::watch(trust_store));
         let poll_store = shared.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(3));

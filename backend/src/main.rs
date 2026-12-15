@@ -9,6 +9,7 @@
 
 mod bus;
 mod cli;
+mod codex_trust;
 mod connect;
 mod dispatch;
 mod http;

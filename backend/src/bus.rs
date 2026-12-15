@@ -204,7 +204,7 @@ fn join_dir(dir: &str, name: &str) -> String {
     format!("{}/{}", dir.trim_end_matches('/'), name)
 }
 
-fn find_executable(candidates: &[&str], extra_paths: &[&str]) -> Option<String> {
+pub(crate) fn find_executable(candidates: &[&str], extra_paths: &[&str]) -> Option<String> {
     let path_var = std::env::var("PATH").unwrap_or_default();
     let mut path_dirs: Vec<String> =
         path_var.split(':').filter(|d| !d.is_empty()).map(str::to_string).collect();

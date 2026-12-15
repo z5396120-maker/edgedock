@@ -80,7 +80,7 @@ npm run install:mcp
 脚本会自动检测本机已安装的客户端并安全合并注册 `vibeplan` 标准 stdio MCP（不覆盖原有配置），同时同步量化进度与仅结论规范（[docs/VIBEPLAN_AGENT_RULES.md](docs/VIBEPLAN_AGENT_RULES.md)）：
 - **Claude Code**：注册至 `~/.claude.json`（用户级全局可用）并同步 `~/.claude/CLAUDE.md`
 - **Codex App**：注册至 `~/.codex/config.toml` 并同步 `~/.codex/AGENTS.md`
-- **在侧栏批准操作**：给 Claude Code（`~/.claude/settings.json`）和 Codex（`~/.codex/config.toml`）各加一个 `PermissionRequest` 钩子。它们要你批准时，侧栏书签亮起，可直接点「允许 / 拒绝 / 以后都允许」，原 App 里的提示照常保留、谁先回答算谁的；看板没开时钩子立即让开。Codex 需在「设置 → Hooks」或 `/hooks` 里信任一次
+- **在侧栏批准操作**：给 Claude Code（`~/.claude/settings.json`）和 Codex（`~/.codex/config.toml`）各加一个 `PermissionRequest` 钩子。它们要你批准时，侧栏书签亮起，可直接点「允许 / 拒绝 / 以后都允许」，原 App 里的提示照常保留、谁先回答算谁的；看板没开时钩子立即让开。Codex 只运行你信任过的钩子：接入时会像 Vibe Island、cmux 一样，按 Codex 自己给出的指纹写入对 VibePlan 这一个钩子的信任（其余钩子仍由你在 Codex 里审核）；Codex 升级后若失效，看板会自动重试，不行就提示你去「设置 → Hooks」点一次
 - **Gemini / Antigravity**：合并注册至 `~/.gemini/config/mcp_config.json`
 
 ### 2. Cursor / Windsurf / Cline / Continue 等 MCP 客户端
