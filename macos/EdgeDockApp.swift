@@ -531,11 +531,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     // MARK: - WKScriptMessageHandler
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "edgedock", let body = message.body as? [String: Any] else { return }
-        // The page's language (it follows the system unless picked in its menu).
-        if let lang = body["lang"] as? String {
-            UserDefaults.standard.set(lang, forKey: "edgedockLang")
-            return
-        }
+        if body["lang"] != nil { return }
         // Voice input for the chat box: start / stop / toggle, answered through __edgedockVoice.
         if let command = body["voice"] as? String {
             // Which agent is being talked to decides whose dictation service is used.
@@ -976,8 +972,8 @@ func L(_ zh: String, _ en: String) -> String {
     return appLangIsEnglish() ? en : zh
 }
 
+/// Always the system language, like the page.
 func appLangIsEnglish() -> Bool {
-    if let set = UserDefaults.standard.string(forKey: "edgedockLang") { return set == "en" }
     return !(Locale.preferredLanguages.first ?? "en").lowercased().hasPrefix("zh")
 }
 

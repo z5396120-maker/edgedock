@@ -34,7 +34,8 @@ You keep working the way you already do. EdgeDock reads your sessions on its own
 | **Answer questions in place.** Multiple-choice questions from the sessions show as a card with the options. | <img src="docs/media/en/05-question.png" width="420" /> |
 | **See what finished.** A finished turn shows its recap and the next step it suggests. | <img src="docs/media/en/06-next-step.png" width="420" /> |
 | **Quota for every vendor.** The 5-hour and 7-day windows of OpenAI, Google and Anthropic, read from the tools' own data, with reset times. | <img src="docs/media/en/07-quota.png" width="420" /> |
-| **Chinese or English.** Follows your system language, or pick one in the rail's menu. | <img src="docs/media/en/08-menu.png" width="420" /> |
+
+The interface is in Chinese or English, following your Mac's language.
 
 ### Approving a command in one click
 
@@ -43,10 +44,6 @@ You keep working the way you already do. EdgeDock reads your sessions on its own
 ### A question waiting for you
 
 <p align="center"><img src="docs/media/en/question.webp" alt="An Antigravity session asks which colors to use" width="640" /></p>
-
-### Switching language
-
-<p align="center"><img src="docs/media/en/language.webp" alt="Switching the rail from Chinese to English" width="640" /></p>
 
 Full-length videos are attached to each [release](https://github.com/z5396120-maker/edgedock/releases/latest).
 

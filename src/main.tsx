@@ -12,6 +12,8 @@ try {
     const old = localStorage.getItem(`vibeplan-${key}`);
     if (old !== null && localStorage.getItem(`edgedock-${key}`) === null) localStorage.setItem(`edgedock-${key}`, old);
   }
+  // A language picked in the old settings menu: the system decides now.
+  localStorage.removeItem('edgedock-lang');
   const done = localStorage.getItem('vibeplan.doneNextSteps');
   if (done !== null && localStorage.getItem('edgedock.doneNextSteps') === null) localStorage.setItem('edgedock.doneNextSteps', done);
 } catch {

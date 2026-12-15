@@ -49,7 +49,7 @@ import {
   indexQuotasByModel,
 } from '../types';
 import { ProgressRing } from './ProgressRing';
-import { tr, langSetting, setLang, type LangSetting } from '../i18n';
+import { tr } from '../i18n';
 
 export type DockState = 'collapsed' | 'peek' | 'expanded';
 export type DockSide = 'right' | 'left';
@@ -407,21 +407,6 @@ export function SideDockWidget({
   const [showClosedSubs, setShowClosedSubs] = useState(false);
   const [expandedAgents, setExpandedAgents] = useState<Record<string, boolean>>({});
   const [hoveredTab, setHoveredTab] = useState<string | null>(null);
-  // The quota, sessions and settings menus all open to the side of the same small card, so the
-  // way from one button to its open menu can cross a neighbouring button. Switching between them
-  // waits a moment; reaching the open menu (it sits inside its own button) cancels the switch.
-  const cardSwitch = useRef<number | undefined>(undefined);
-  const hoveredNow = useRef(hoveredTab);
-  hoveredNow.current = hoveredTab;
-  const hoverCardTab = (tab: 'quota' | 'sessions' | 'settings') => {
-    window.clearTimeout(cardSwitch.current);
-    const cur = hoveredNow.current;
-    if (cur && cur !== tab && ['quota', 'sessions', 'settings'].includes(cur)) {
-      cardSwitch.current = window.setTimeout(() => setHoveredTab(tab), 350);
-    } else {
-      setHoveredTab(tab);
-    }
-  };
   // Dark, white, or whatever the system is using right now.
   const [toneChoice, setToneChoice] = useState<'auto' | 'dark' | 'light'>(() => {
     try {
@@ -453,15 +438,6 @@ export function SideDockWidget({
       return next;
     });
   };
-  const pickTone = (next: 'auto' | 'dark' | 'light') => {
-    setToneChoice(next);
-    try {
-      window.localStorage.setItem('edgedock-dock-tone', next);
-    } catch {
-      // ignore storage errors
-    }
-  };
-  const currentLang = langSetting();
   const toneLabel =
     toneChoice === 'auto'
       ? tr('外观：跟随系统', 'Appearance: System')
@@ -830,7 +806,6 @@ export function SideDockWidget({
       __edgedockPointerAt?: (x: number, y: number) => void;
     };
     w.__edgedockPointerLeft = () => {
-      window.clearTimeout(cardSwitch.current);
       setHoveredTab(null);
       const focused = document.activeElement;
       if (focused instanceof HTMLElement && focused.closest('.dock-tab')) focused.blur();
@@ -838,15 +813,8 @@ export function SideDockWidget({
     // While another app is in front the web view gets no mouse-move events at all, so the
     // shell reports where the pointer is and the bookmark under it pops out all the same.
     w.__edgedockPointerAt = (x, y) => {
-      const tab = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-tab]')?.dataset.tab ?? null;
-      // Same rule as real mouse moves: crossing a neighbouring card button on the way to an
-      // open menu doesn't close it.
-      if (tab === 'quota' || tab === 'sessions' || tab === 'settings') {
-        hoverCardTab(tab);
-      } else {
-        window.clearTimeout(cardSwitch.current);
-        setHoveredTab(tab);
-      }
+      const tab = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-tab]');
+      setHoveredTab(tab?.dataset.tab ?? null);
     };
     return () => {
       delete w.__edgedockPointerLeft;
@@ -2176,7 +2144,6 @@ export function SideDockWidget({
       <div
         className="dock-tabs"
         onMouseLeave={() => {
-          window.clearTimeout(cardSwitch.current);
           setHoveredTab(null);
           setRailMenu(null);
         }}
@@ -2573,7 +2540,7 @@ export function SideDockWidget({
                 return (
                   <span
                     className={`dock-card-meters dock-qh ${items.length ? '' : 'is-empty'}`}
-                    onMouseEnter={() => hoverCardTab('quota')}
+                    onMouseEnter={() => setHoveredTab('quota')}
                     aria-label={tr('额度剩余', 'Usage left')}
                     title={items.length ? undefined : tr('额度 · 侧栏未选任何一家，点开勾选', 'Usage · none shown on the rail, open to pick')}
                   >
@@ -2601,7 +2568,7 @@ export function SideDockWidget({
             <div
               data-tab="sessions"
               className={`dock-card-btn dock-tab-sessions-half ${hoveredTab === 'sessions' ? 'is-on' : ''}`}
-              onMouseEnter={() => hoverCardTab('sessions')}
+              onMouseEnter={() => setHoveredTab('sessions')}
               aria-label={offRailMasters.length ? tr(`会话 · 另有 ${offRailMasters.length} 个`, `Sessions · ${offRailMasters.length} more`) : tr('会话 · 都在侧栏上', 'Sessions · all on the rail')}
             >
               <span className="dock-card-ico">
@@ -2654,67 +2621,16 @@ export function SideDockWidget({
               )}
             </div>
           )}
-          {/* Appearance: a click cycles it as before; hovering opens the settings menu with
-              the appearance and language choices. */}
-          <div
-            data-tab="settings"
-            className={`dock-card-btn dock-settings-half ${hoveredTab === 'settings' ? 'is-on' : ''}`}
-            onMouseEnter={() => hoverCardTab('settings')}
+          <button
+            type="button"
+            className="dock-card-btn dock-tone-btn"
+            onClick={cycleTone}
+            onMouseEnter={() => setHoveredTab(null)}
+            title={tr(`${toneLabel}（点击切换）`, `${toneLabel} (click to change)`)}
+            aria-label={tr(`${toneLabel}（点击切换）`, `${toneLabel} (click to change)`)}
           >
-            <button
-              type="button"
-              className="dock-card-btn dock-tone-btn"
-              onClick={cycleTone}
-              title={tr(`${toneLabel}（点击切换）`, `${toneLabel} (click to change)`)}
-              aria-label={tr(`${toneLabel}（点击切换）`, `${toneLabel} (click to change)`)}
-            >
-              {toneChoice === 'auto' ? <SunMoon size={12} /> : toneChoice === 'dark' ? <Moon size={12} /> : <Sun size={12} />}
-            </button>
-            {hoveredTab === 'settings' && (
-              <div className="dock-tab-flyout dock-settings-menu" role="menu">
-                <div className="dock-settings-head">{tr('外观', 'Appearance')}</div>
-                {(
-                  [
-                    ['auto', tr('跟随系统', 'System')],
-                    ['dark', tr('深色', 'Dark')],
-                    ['light', tr('白色', 'Light')],
-                  ] as const
-                ).map(([value, label]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={toneChoice === value}
-                    onClick={() => pickTone(value)}
-                  >
-                    <span>{label}</span>
-                    {toneChoice === value && <Check size={12} />}
-                  </button>
-                ))}
-                <div className="dock-settings-head">语言 / Language</div>
-                {(
-                  [
-                    ['auto', tr('跟随系统', 'System')],
-                    ['zh', '中文'],
-                    ['en', 'English'],
-                  ] as [LangSetting, string][]
-                ).map(([value, label]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={currentLang === value}
-                    onClick={() => {
-                      if (value !== currentLang) setLang(value);
-                    }}
-                  >
-                    <span>{label}</span>
-                    {currentLang === value && <Check size={12} />}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+            {toneChoice === 'auto' ? <SunMoon size={12} /> : toneChoice === 'dark' ? <Moon size={12} /> : <Sun size={12} />}
+          </button>
           </div>
         </div>
       </div>

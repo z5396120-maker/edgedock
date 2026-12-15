@@ -34,7 +34,8 @@ EdgeDock 在屏幕边缘停靠一条细细的侧栏。你开着的每个 Claude 
 | **就地回答问题**：会话问你的选择题，会变成一张带选项的卡片。 | <img src="docs/media/zh/05-question.png" width="420" /> |
 | **看清做完了什么**：一轮做完后，显示它的小结和建议的下一步。 | <img src="docs/media/zh/06-next-step.png" width="420" /> |
 | **各家额度一目了然**：OpenAI、Google、Anthropic 的 5 小时和 7 天额度，直接读各工具自己的数据，带重置时间。 | <img src="docs/media/zh/07-quota.png" width="420" /> |
-| **中文 / English**：跟随系统语言，也可以在侧栏菜单里手动切换。 | <img src="docs/media/zh/08-menu.png" width="420" /> |
+
+界面有中文和英文，自动跟随 Mac 的系统语言。
 
 ### 一键批准命令
 
@@ -43,10 +44,6 @@ EdgeDock 在屏幕边缘停靠一条细细的侧栏。你开着的每个 Claude 
 ### 有个问题在等你
 
 <p align="center"><img src="docs/media/zh/question.webp" alt="Antigravity 会话询问首页配色" width="640" /></p>
-
-### 切换语言
-
-<p align="center"><img src="docs/media/zh/language.webp" alt="把侧栏从中文切换成英文" width="640" /></p>
 
 完整的演示视频在每个[发布版本](https://github.com/z5396120-maker/edgedock/releases/latest)的附件里。
 
