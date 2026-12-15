@@ -830,6 +830,7 @@ export function SideDockWidget({
       __edgedockPointerAt?: (x: number, y: number) => void;
     };
     w.__edgedockPointerLeft = () => {
+      window.clearTimeout(cardSwitch.current);
       setHoveredTab(null);
       const focused = document.activeElement;
       if (focused instanceof HTMLElement && focused.closest('.dock-tab')) focused.blur();
@@ -837,8 +838,15 @@ export function SideDockWidget({
     // While another app is in front the web view gets no mouse-move events at all, so the
     // shell reports where the pointer is and the bookmark under it pops out all the same.
     w.__edgedockPointerAt = (x, y) => {
-      const tab = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-tab]');
-      setHoveredTab(tab?.dataset.tab ?? null);
+      const tab = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-tab]')?.dataset.tab ?? null;
+      // Same rule as real mouse moves: crossing a neighbouring card button on the way to an
+      // open menu doesn't close it.
+      if (tab === 'quota' || tab === 'sessions' || tab === 'settings') {
+        hoverCardTab(tab);
+      } else {
+        window.clearTimeout(cardSwitch.current);
+        setHoveredTab(tab);
+      }
     };
     return () => {
       delete w.__edgedockPointerLeft;
