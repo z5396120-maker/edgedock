@@ -1,6 +1,6 @@
 {
   "name": "edgedock",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": false,
   "license": "PolyForm-Noncommercial-1.0.0",
   "description": "Multi-agent engineering plan & progress board: Rust backend (HTTP/SSE + stdio MCP + CLI in one binary), React UI and a native macOS floating app.",
