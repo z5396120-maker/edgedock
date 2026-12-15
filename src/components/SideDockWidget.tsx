@@ -49,6 +49,7 @@ import {
   indexQuotasByModel,
 } from '../types';
 import { ProgressRing } from './ProgressRing';
+import { tr, langSetting, setLang, type LangSetting } from '../i18n';
 
 export type DockState = 'collapsed' | 'peek' | 'expanded';
 export type DockSide = 'right' | 'left';
@@ -169,16 +170,16 @@ function loadRailPrefs(): RailPrefs {
 
 /** "想要运行命令": what a permission request is about, by tool. */
 const TOOL_ACTION: Record<string, string> = {
-  Bash: '运行命令',
-  Monitor: '运行命令',
-  Edit: '修改文件',
-  MultiEdit: '修改文件',
-  Write: '写入文件',
-  NotebookEdit: '修改笔记本',
-  apply_patch: '修改文件',
-  WebFetch: '访问网页',
-  WebSearch: '搜索网页',
-  Read: '读取文件',
+  Bash: tr('运行命令', 'run a command'),
+  Monitor: tr('运行命令', 'run a command'),
+  Edit: tr('修改文件', 'edit a file'),
+  MultiEdit: tr('修改文件', 'edit a file'),
+  Write: tr('写入文件', 'write a file'),
+  NotebookEdit: tr('修改笔记本', 'edit a notebook'),
+  apply_patch: tr('修改文件', 'edit files'),
+  WebFetch: tr('访问网页', 'fetch a web page'),
+  WebSearch: tr('搜索网页', 'search the web'),
+  Read: tr('读取文件', 'read a file'),
 };
 
 /** "回到原会话": the server opens the session in the app it runs in. Codex threads and
@@ -193,7 +194,7 @@ function nativeOpener(m: Agent): { label: string; run: () => void } | null {
     ? 'Claude'
     : null;
   if (!app) return null;
-  return { label: `回到 ${app}`, run: () => void api.openSession(sid).catch(() => undefined) };
+  return { label: tr(`回到 ${app}`, `Open in ${app}`), run: () => void api.openSession(sid).catch(() => undefined) };
 }
 
 /** "刚刚" / "25 分钟前" / "3 小时前" / "2 天前" — how long ago a session last wrote anything. */
@@ -202,11 +203,11 @@ function formatAgo(iso?: string, nowMs = Date.now()): string {
   const at = Date.parse(iso);
   if (!Number.isFinite(at)) return '';
   const min = Math.max(0, Math.floor((nowMs - at) / 60000));
-  if (min < 1) return '刚刚';
-  if (min < 60) return `${min} 分钟前`;
+  if (min < 1) return tr('刚刚', 'just now');
+  if (min < 60) return tr(`${min} 分钟前`, `${min}m ago`);
   const h = Math.floor(min / 60);
-  if (h < 24) return `${h} 小时前`;
-  return `${Math.floor(h / 24)} 天前`;
+  if (h < 24) return tr(`${h} 小时前`, `${h}h ago`);
+  return tr(`${Math.floor(h / 24)} 天前`, `${Math.floor(h / 24)}d ago`);
 }
 
 /** "13:47" for a reading taken today, "12/13 13:47" otherwise. */
@@ -220,21 +221,21 @@ function formatReadingTime(ms?: number): string {
 /** "1时3分" / "6天14时" / "50分" — the same, short enough for one column. */
 function formatUntilShort(atMs: number, nowMs = Date.now()): string {
   const min = Math.max(0, Math.round((atMs - nowMs) / 60000));
-  if (min < 60) return `${min}分`;
+  if (min < 60) return tr(`${min}分`, `${min}m`);
   const h = Math.floor(min / 60);
-  if (h < 24) return min % 60 ? `${h}时${min % 60}分` : `${h}时`;
+  if (h < 24) return min % 60 ? tr(`${h}时${min % 60}分`, `${h}h${min % 60}m`) : tr(`${h}时`, `${h}h`);
   const d = Math.floor(h / 24);
-  return h % 24 ? `${d}天${h % 24}时` : `${d}天`;
+  return h % 24 ? tr(`${d}天${h % 24}时`, `${d}d${h % 24}h`) : tr(`${d}天`, `${d}d`);
 }
 
 /** "1 小时 3 分" / "2 天" — time left until a limit resets. */
 function formatUntil(atMs: number, nowMs = Date.now()): string {
   const min = Math.max(0, Math.round((atMs - nowMs) / 60000));
-  if (min < 60) return `${min} 分钟`;
+  if (min < 60) return tr(`${min} 分钟`, `${min} min`);
   const h = Math.floor(min / 60);
-  if (h < 24) return min % 60 ? `${h} 小时 ${min % 60} 分` : `${h} 小时`;
+  if (h < 24) return min % 60 ? tr(`${h} 小时 ${min % 60} 分`, `${h} h ${min % 60} min`) : tr(`${h} 小时`, `${h} h`);
   const d = Math.floor(h / 24);
-  return h % 24 ? `${d} 天 ${h % 24} 小时` : `${d} 天`;
+  return h % 24 ? tr(`${d} 天 ${h % 24} 小时`, `${d} d ${h % 24} h`) : tr(`${d} 天`, `${d} d`);
 }
 
 function quotaFillClass(pct: number): string {
@@ -268,7 +269,7 @@ function buildQuotaLines(quotas: ModelQuota[]): QuotaLine[] {
   const codex = quotas.filter((q) => q.source === 'codex-live');
   if (codex.length) {
     const q = codex.find((x) => x.windows?.length) || codex[0];
-    lines.push(fromRow('codex', 'Codex', q, `未读到官方额度 · ${q.remainingLabel}`));
+    lines.push(fromRow('codex', 'Codex', q, tr(`未读到官方额度 · ${q.remainingLabel}`, `No official quota yet · ${q.remainingLabel}`)));
   }
   const agy = quotas.filter((q) => q.source === 'antigravity-live');
   const agyOfficial = agy.filter((q) => q.windows?.length);
@@ -276,11 +277,11 @@ function buildQuotaLines(quotas: ModelQuota[]): QuotaLine[] {
     for (const q of agyOfficial) {
       lines.push({
         ...fromRow(`agy-${q.model}`, 'Antigravity', q, ''),
-        scope: q.model.startsWith('Gemini') ? 'Gemini 模型' : 'Claude / GPT 模型',
+        scope: q.model.startsWith('Gemini') ? tr('Gemini 模型', 'Gemini models') : tr('Claude / GPT 模型', 'Claude / GPT models'),
       });
     }
   } else if (agy.length) {
-    lines.push(fromRow('agy', 'Antigravity', undefined, '正在向 Antigravity 查询，或它没有登录'));
+    lines.push(fromRow('agy', 'Antigravity', undefined, tr('正在向 Antigravity 查询，或它没有登录', 'Asking Antigravity, or it is not signed in')));
   }
   const claude = quotas.find((q) => q.source === 'claude-live');
   if (claude) {
@@ -289,7 +290,10 @@ function buildQuotaLines(quotas: ModelQuota[]): QuotaLine[] {
         'claude',
         'Claude Code',
         claude,
-        `未连接官方额度（在终端用一次 Claude Code 即可）· ${claude.remainingLabel.replace(/^5h 已用/, '5 小时已用')}`
+        tr(
+          `未连接官方额度（在终端用一次 Claude Code 即可）· ${claude.remainingLabel.replace(/^5h 已用/, '5 小时已用')}`,
+          `Official quota not connected (run Claude Code once in a terminal) · ${claude.remainingLabel.replace(/^5h 已用/, '5h used')}`
+        )
       )
     );
   }
@@ -312,18 +316,23 @@ function quotaTone(pct: number): string {
 /** Which app a session lives in: its tag on the rail and its name in the chat. */
 /** The Claude desktop app's own next-step actions, in its words. */
 const APP_ACTION_LABELS: Record<string, string> = {
-  commit: '提交',
-  create_pr: '创建 PR',
-  merge: '合并',
-  fix_ci: '修 CI',
-  address_comments: '处理评论',
-  resolve_conflicts: '解决冲突',
-  verify: '验证',
-  archive: '归档',
-  new_session: '新会话',
+  commit: tr('提交', 'Commit'),
+  create_pr: tr('创建 PR', 'Create PR'),
+  merge: tr('合并', 'Merge'),
+  fix_ci: tr('修 CI', 'Fix CI'),
+  address_comments: tr('处理评论', 'Address comments'),
+  resolve_conflicts: tr('解决冲突', 'Resolve conflicts'),
+  verify: tr('验证', 'Verify'),
+  archive: tr('归档', 'Archive'),
+  new_session: tr('新会话', 'New session'),
 };
 
-const VOICE_NAMES: Record<string, string> = { claude: 'Claude 语音', codex: 'Codex 语音', antigravity: 'Antigravity 语音', apple: '本机识别' };
+const VOICE_NAMES: Record<string, string> = {
+  claude: tr('Claude 语音', 'Claude voice'),
+  codex: tr('Codex 语音', 'Codex voice'),
+  antigravity: tr('Antigravity 语音', 'Antigravity voice'),
+  apple: tr('本机识别', 'On-device dictation'),
+};
 
 /** The start of a title, enough to tell bookmarks apart at a glance. */
 function shortLabel(title: string): string {
@@ -429,8 +438,21 @@ export function SideDockWidget({
       return next;
     });
   };
+  const pickTone = (next: 'auto' | 'dark' | 'light') => {
+    setToneChoice(next);
+    try {
+      window.localStorage.setItem('edgedock-dock-tone', next);
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const currentLang = langSetting();
   const toneLabel =
-    toneChoice === 'auto' ? '外观：跟随系统' : toneChoice === 'dark' ? '外观：深色' : '外观：白色';
+    toneChoice === 'auto'
+      ? tr('外观：跟随系统', 'Appearance: System')
+      : toneChoice === 'dark'
+      ? tr('外观：深色', 'Appearance: Dark')
+      : tr('外观：白色', 'Appearance: Light');
   const [showSteps, setShowSteps] = useState(true);
   const [showOlderRounds, setShowOlderRounds] = useState(false);
   const [railPrefs, setRailPrefs] = useState<RailPrefs>(loadRailPrefs);
@@ -840,7 +862,7 @@ export function SideDockWidget({
     }
     const done = myTasks.find((t) => t.status === 'done');
     return {
-      doing: done ? `已完成：${done.title}` : AGENT_STATUS_LABEL[agent.status],
+      doing: done ? tr(`已完成：${done.title}`, `Done: ${done.title}`) : AGENT_STATUS_LABEL[agent.status],
       pct: done ? 100 : 0,
       tasks: myTasks,
     };
@@ -863,7 +885,7 @@ export function SideDockWidget({
         const base = cur.text;
         setDrafts((prev) => ({ ...prev, [cur.key]: base ? `${base}${/\s$/.test(base) ? '' : ' '}${said}` : said }));
       }
-      if (e.state === 'listening') setVoice({ on: true, note: e.message || `正在听 · ${VOICE_NAMES[e.provider] || '本机识别'}` });
+      if (e.state === 'listening') setVoice({ on: true, note: e.message || tr(`正在听 · ${VOICE_NAMES[e.provider] || '本机识别'}`, `Listening · ${VOICE_NAMES[e.provider] || 'On-device dictation'}`) });
       if (e.state === 'stopping') setVoice({ on: false, note: '' });
       if (e.state === 'stopped') {
         cur.live = false;
@@ -952,24 +974,24 @@ export function SideDockWidget({
         : '';
     const runningPill =
       task.watchState === 'exited'
-        ? '已结束'
+        ? tr('已结束', 'Ended')
         : task.liveUnits
         ? `${task.liveUnits.done}/${task.liveUnits.total}${
-            task.liveEtaSeconds ? ` · 余${formatShortSec(task.liveEtaSeconds)}` : ''
+            task.liveEtaSeconds ? tr(` · 余${formatShortSec(task.liveEtaSeconds)}`, ` · ${formatShortSec(task.liveEtaSeconds)} left`) : ''
           }`
         : task.progress > 0
         ? `${task.progress}%${elapsed ? ` · ${elapsed}` : ''}${
-            task.liveEtaSeconds ? ` · 余${formatShortSec(task.liveEtaSeconds)}` : ''
+            task.liveEtaSeconds ? tr(` · 余${formatShortSec(task.liveEtaSeconds)}`, ` · ${formatShortSec(task.liveEtaSeconds)} left`) : ''
           }`
-        : '进行中';
+        : tr('进行中', 'In progress');
     const statusLabel =
       task.status === 'done'
-        ? '已完成'
+        ? tr('已完成', 'Done')
         : task.status === 'running'
-        ? paused ? '停在这一步' : runningPill
+        ? paused ? tr('停在这一步', 'Stopped here') : runningPill
         : task.status === 'blocked'
-        ? '需拍板'
-        : '待执行';
+        ? tr('需拍板', 'Needs your call')
+        : tr('待执行', 'To do');
 
     return (
       <button
@@ -1054,7 +1076,7 @@ export function SideDockWidget({
                     }}
                   >
                     <ArrowLeft size={13} />
-                    返回计划列表
+                    {tr('返回计划列表', 'Back to plans')}
                   </button>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <button
@@ -1063,9 +1085,9 @@ export function SideDockWidget({
                       onClick={onToggleMasterChat}
                     >
                       <MessageSquare size={12} />
-                      {masterChatOpen ? '收纳对话' : `与 ${master?.name || 'Atlas'} 对话`}
+                      {masterChatOpen ? tr('收纳对话', 'Hide chat') : tr(`与 ${master?.name || 'Atlas'} 对话`, `Chat with ${master?.name || 'Atlas'}`)}
                     </button>
-                    <button className="btn btn-ghost" style={{ padding: 4 }} onClick={closePopover}>
+                    <button className="btn btn-ghost" style={{ padding: 4 }} onClick={closePopover} aria-label={tr('关闭', 'Close')}>
                       <X size={14} />
                     </button>
                   </div>
@@ -1099,19 +1121,19 @@ export function SideDockWidget({
                     className={`tab-btn ${detailTab === 'plan' ? 'active' : ''}`}
                     onClick={() => setDetailTab('plan')}
                   >
-                    具体计划与进度 ({trackTasks.length})
+                    {tr('具体计划与进度', 'Plan & progress')} ({trackTasks.length})
                   </button>
                   <button
                     className={`tab-btn ${detailTab === 'lineage' ? 'active' : ''}`}
                     onClick={() => setDetailTab('lineage')}
                   >
-                    旧条线历史 ({lineageTracks.length})
+                    {tr('旧条线历史', 'Earlier versions')} ({lineageTracks.length})
                   </button>
                   <button
                     className={`tab-btn ${detailTab === 'logs' ? 'active' : ''}`}
                     onClick={() => setDetailTab('logs')}
                   >
-                    日志 ({selectedTrack.logs.length})
+                    {tr('日志', 'Log')} ({selectedTrack.logs.length})
                   </button>
                 </div>
 
@@ -1168,7 +1190,7 @@ export function SideDockWidget({
                           <textarea
                             className="textarea"
                             rows={2}
-                            placeholder="给主控 Atlas 的指令..."
+                            placeholder={tr('给主控 Atlas 的指令...', 'Instructions for Atlas...')}
                             value={replyText}
                             onChange={(e) => setReplyText(e.target.value)}
                           />
@@ -1178,7 +1200,7 @@ export function SideDockWidget({
                               disabled={submitting}
                               onClick={() => handleTrackAction(selectedTrack.id, 'reply')}
                             >
-                              回复主控继续
+                              {tr('回复主控继续', 'Reply and continue')}
                             </button>
                           </div>
                         </div>
@@ -1203,14 +1225,14 @@ export function SideDockWidget({
                               disabled={submitting}
                               onClick={() => handleTrackAction(selectedTrack.id, 'reject')}
                             >
-                              打回修改
+                              {tr('打回修改', 'Request changes')}
                             </button>
                             <button
                               className="btn btn-emerald"
                               disabled={submitting}
                               onClick={() => handleTrackAction(selectedTrack.id, 'approve')}
                             >
-                              验收通过
+                              {tr('验收通过', 'Approve')}
                             </button>
                           </div>
                         </div>
@@ -1285,7 +1307,7 @@ export function SideDockWidget({
                                   style={{ padding: '2px 7px', fontSize: 11 }}
                                   onClick={() => onSelectTrack(lt.id)}
                                 >
-                                  查看
+                                  {tr('查看', 'View')}
                                 </button>
                               )}
                               {lt.status === 'superseded' && (
@@ -1294,7 +1316,7 @@ export function SideDockWidget({
                                   style={{ padding: '2px 7px', fontSize: 11 }}
                                   onClick={() => onRestoreTrack(lt.id)}
                                 >
-                                  <RotateCcw size={11} /> 恢复
+                                  <RotateCcw size={11} /> {tr('恢复', 'Restore')}
                                 </button>
                               )}
                             </div>
@@ -1335,7 +1357,7 @@ export function SideDockWidget({
                           return (
                             <div key={log.id} className="log-item">
                               <div className="log-meta">
-                                <span>{a ? `${a.name} (${a.model})` : '系统'}</span>
+                                <span>{a ? `${a.name} (${a.model})` : tr('系统', 'System')}</span>
                                 <span>{new Date(log.timestamp).toLocaleTimeString()}</span>
                               </div>
                               <div>{log.message}</div>
@@ -1353,7 +1375,7 @@ export function SideDockWidget({
                       onClick={() => onRestoreTrack(selectedTrack.id)}
                     >
                       <RotateCcw size={12} />
-                      恢复此旧条线
+                      {tr('恢复此旧条线', 'Restore this version')}
                     </button>
                   ) : (
                     <button
@@ -1361,7 +1383,7 @@ export function SideDockWidget({
                       onClick={() => onOpenFork(selectedTrack.id)}
                     >
                       <GitBranch size={12} />
-                      修改计划 / 分叉新条线
+                      {tr('修改计划 / 分叉新条线', 'Edit plan / fork a new version')}
                     </button>
                   )}
                 </div>
@@ -1393,17 +1415,18 @@ export function SideDockWidget({
                 </span>
                 <div className="chat-head-main">
                   <strong className="chat-head-title" title={currentPrimaryTrack?.title || master?.name}>
-                    {currentPrimaryTrack?.title || master?.name || '主控'}
+                    {currentPrimaryTrack?.title || master?.name || tr('主控', 'Main agent')}
                   </strong>
                   <span
                     className="chat-head-meta"
                     title={
                       activeThreadSession
-                        ? `已绑定会话 ${activeThreadSession.sessionId}${activeThreadSession.cwd ? ` (${activeThreadSession.cwd})` : ''}`
+                        ? tr(`已绑定会话 ${activeThreadSession.sessionId}`, `Linked session ${activeThreadSession.sessionId}`) +
+                          (activeThreadSession.cwd ? ` (${activeThreadSession.cwd})` : '')
                         : undefined
                     }
                   >
-                    {(master?.name || '主控').split(' · ')[0]}
+                    {(master?.name || tr('主控', 'Main agent')).split(' · ')[0]}
                     {master?.model ? ` · ${compactModelLabel(master.model)}` : ''}
                     {activeThreadSession ? ` · ${activeThreadSession.sessionId.replace(/^(codex|agy)-/, '').slice(0, 6)}` : ''}
                   </span>
@@ -1411,7 +1434,7 @@ export function SideDockWidget({
                 {master && nativeOpener(master) && (() => {
                   const opener = nativeOpener(master)!;
                   return (
-                    <button className="chat-head-btn" title="切到这个会话原来的窗口" onClick={opener.run}>
+                    <button className="chat-head-btn" title={tr('切到这个会话原来的窗口', 'Switch to this session’s own window')} onClick={opener.run}>
                       <ExternalLink size={11} /> {opener.label}
                     </button>
                   );
@@ -1421,25 +1444,28 @@ export function SideDockWidget({
                   disabled={submitting}
                   onClick={() =>
                     onMasterChat({
-                      message: '汇报一下当前进度',
+                      message: tr('汇报一下当前进度', 'Give me a quick progress update'),
                       ...(currentPrimaryTrack ? { trackId: currentPrimaryTrack.id } : {}),
                     })
                   }
                 >
-                  汇报进度
+                  {tr('汇报进度', 'Status update')}
                 </button>
-                <button className="chat-head-close" onClick={closePopover} title="关闭" aria-label="关闭">
+                <button className="chat-head-close" onClick={closePopover} title={tr('关闭', 'Close')} aria-label={tr('关闭', 'Close')}>
                   <X size={14} />
                 </button>
               </div>
 
               <div className="chat-fold-area">
             <button type="button" className="dock-fold-line" aria-expanded={showSteps} onClick={() => setShowSteps((v) => !v)}>
-              <span className="dock-section-title">当前进度</span>
+              <span className="dock-section-title">{tr('当前进度', 'Progress')}</span>
               {currentTasks.length > 0 && (
                 <>
                   <span className="dock-step-count">
-                    {currentTasks.filter((t) => t.status === 'done').length}/{currentTasks.length} 步
+                    {tr(
+                      `${currentTasks.filter((t) => t.status === 'done').length}/${currentTasks.length} 步`,
+                      `${currentTasks.filter((t) => t.status === 'done').length}/${currentTasks.length} steps`
+                    )}
                   </span>
                   <span className={`dock-current-meter tone-${headTone}`} aria-hidden="true">
                     <span style={{ width: `${overallProgress}%` }} />
@@ -1451,7 +1477,7 @@ export function SideDockWidget({
             </button>
             {showSteps && (selectedScope.mActiveTracks.length === 0 ? (
               <div className="dock-empty-plan">
-                这个会话没有列计划。
+                {tr('这个会话没有列计划。', 'This session has no plan.')}
               </div>
             ) : (() => {
               const unfinished = selectedScope.mActiveTracks.filter((tr) => tr.status !== 'done');
@@ -1459,26 +1485,26 @@ export function SideDockWidget({
               const primaryIds = new Set(primaryStages.map((tr) => tr.id));
               const historyStages = selectedScope.mActiveTracks.filter((tr) => !primaryIds.has(tr.id));
 
-              const renderStageCard = (tr: Track, isHistory: boolean) => {
+              const renderStageCard = (stage: Track, isHistory: boolean) => {
                 const stageTasks = tasks
-                  .filter((t) => t.trackId === tr.id && t.status !== 'cancelled')
+                  .filter((t) => t.trackId === stage.id && t.status !== 'cancelled')
                   .sort((a, b) => (a.order || 0) - (b.order || 0));
                 const stageDone = stageTasks.filter((t) => t.status === 'done').length;
-                const isRework = Boolean(tr.supersedesTrackId) && tr.status === 'running';
+                const isRework = Boolean(stage.supersedesTrackId) && stage.status === 'running';
                 // A stage marked done with steps still open is not done: say what is happening.
                 const stageStopped = Boolean(selectedMaster?.sessionId) && selectedMaster?.status !== 'working';
-                const openDone = tr.status === 'done' && stageDone < stageTasks.length;
-                const badgeKind = isRework ? 'rework' : openDone ? (stageStopped ? 'paused' : 'running') : tr.status;
+                const openDone = stage.status === 'done' && stageDone < stageTasks.length;
+                const badgeKind = isRework ? 'rework' : openDone ? (stageStopped ? 'paused' : 'running') : stage.status;
                 const badgeLabel = isRework
-                  ? '修订中'
+                  ? tr('修订中', 'Revising')
                   : openDone
-                  ? stageStopped ? '空闲' : '进行中'
-                  : TRACK_STATUS_LABEL[tr.status];
-                const isOpen = expandedTracks[tr.id] ?? !isHistory;
+                  ? stageStopped ? tr('空闲', 'Idle') : tr('进行中', 'In progress')
+                  : TRACK_STATUS_LABEL[stage.status];
+                const isOpen = expandedTracks[stage.id] ?? !isHistory;
 
                 return (
                   <div
-                    key={tr.id}
+                    key={stage.id}
                     className={`dock-stage-card ${isRework ? 'is-rework' : ''} ${
                       isHistory ? 'is-history' : ''
                     }`}
@@ -1487,9 +1513,9 @@ export function SideDockWidget({
                       className="dock-plan-drop-head"
                       aria-expanded={isOpen}
                       onClick={() =>
-                        setExpandedTracks((prev) => ({ ...prev, [tr.id]: !isOpen }))
+                        setExpandedTracks((prev) => ({ ...prev, [stage.id]: !isOpen }))
                       }
-                      title={`${tr.code} · ${tr.title}`}
+                      title={`${stage.code} · ${stage.title}`}
                     >
                       <div className="dock-plan-drop-left">
                         {isOpen ? (
@@ -1499,7 +1525,7 @@ export function SideDockWidget({
                         )}
                         <span className={`dock-stage-badge is-${badgeKind}`}>{badgeLabel}</span>
                         <span className="dock-plan-drop-title">
-                          {tr.code} · {tr.title}
+                          {stage.code} · {stage.title}
                         </span>
                       </div>
                       <span className="dock-plan-drop-meta">
@@ -1511,14 +1537,14 @@ export function SideDockWidget({
                       <div className="dock-task-subtree">
                         {stageTasks.map((task, idx) => renderTaskLeaf(task, idx))}
                         {stageTasks.length === 0 && (
-                          <div className="dock-task-empty">这个会话没有列计划。</div>
+                          <div className="dock-task-empty">{tr('这个会话没有列计划。', 'This session has no plan.')}</div>
                         )}
-                        {(tr.status === 'review_ready' || tr.status === 'needs_input') && (
+                        {(stage.status === 'review_ready' || stage.status === 'needs_input') && (
                           <button type="button" className="dock-stage-action" onClick={() => {
                             setDetailTab('plan');
-                            onSelectTrack(tr.id);
+                            onSelectTrack(stage.id);
                           }}>
-                            {tr.status === 'review_ready' ? '查看验收内容' : '查看待回复问题'}
+                            {stage.status === 'review_ready' ? tr('查看验收内容', 'Review the result') : tr('查看待回复问题', 'See the open question')}
                             <ChevronRight size={13} />
                           </button>
                         )}
@@ -1538,7 +1564,7 @@ export function SideDockWidget({
                         className="dock-history-stages-toggle"
                         onClick={() => setShowHistoryStages((v) => !v)}
                       >
-                        <span>已完成前置阶段（{historyStages.length}）</span>
+                        <span>{tr(`已完成前置阶段（${historyStages.length}）`, `Earlier stages (${historyStages.length})`)}</span>
                         {showHistoryStages ? (
                           <ChevronUp size={12} />
                         ) : (
@@ -1557,8 +1583,8 @@ export function SideDockWidget({
             })())}
 
             <button type="button" className="dock-fold-line" aria-expanded={showSubs} onClick={() => setShowSubs((v) => !v)}>
-              <span className="dock-section-title">子 Agent</span>
-              <span className="dock-step-count">{runningSubsCount ? `${runningSubsCount} 个运行中` : '暂无运行中任务'}</span>
+              <span className="dock-section-title">{tr('子 Agent', 'Subagents')}</span>
+              <span className="dock-step-count">{runningSubsCount ? tr(`${runningSubsCount} 个运行中`, `${runningSubsCount} running`) : tr('暂无运行中任务', 'None running')}</span>
               <ChevronRight size={12} className={`dock-quota-chevron ${showSubs ? 'is-open' : ''}`} />
             </button>
             {/* Dynamic Sub-Agents: ONLY show active/invoked/re-opened sub-agents for this Master/task */}
@@ -1589,12 +1615,12 @@ export function SideDockWidget({
               return (
                 <>
                   {!activeDynamicSubs.length && !closedSubs.length && (
-                    <div className="dock-task-empty">当前主线还没有子 Agent。</div>
+                    <div className="dock-task-empty">{tr('当前主线还没有子 Agent。', 'No subagents in this session yet.')}</div>
                   )}
                   {activeDynamicSubs.length > 0 && (
                     <div className="dock-subagents-section">
                       <div className="dock-subagents-head">
-                        <span>动态 Sub-Agent · {activeDynamicSubs.length}</span>
+                        <span>{tr('动态 Sub-Agent', 'Subagents')} · {activeDynamicSubs.length}</span>
                       </div>
 
                       <div className="dock-dept-branch">
@@ -1667,7 +1693,7 @@ export function SideDockWidget({
                                 ) : (
                                   <div className="dock-task-subtree">
                                     {memberTasks.length === 0 ? (
-                                      <div className="dock-task-empty">待命中</div>
+                                      <div className="dock-task-empty">{tr('待命中', 'Standing by')}</div>
                                     ) : (
                                       memberTasks.map((task) => renderTaskLeaf(task))
                                     )}
@@ -1687,7 +1713,7 @@ export function SideDockWidget({
                         className="dock-closed-subs-toggle"
                         onClick={() => setShowClosedSubs((v) => !v)}
                       >
-                        <span>已关闭的 Sub-Agent（{closedSubs.length}）</span>
+                        <span>{tr(`已关闭的 Sub-Agent（${closedSubs.length}）`, `Closed subagents (${closedSubs.length})`)}</span>
                         {showClosedSubs ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
                       </button>
                       {showClosedSubs && (
@@ -1696,7 +1722,7 @@ export function SideDockWidget({
                             <div key={sub.id} className="dock-closed-sub-row">
                               <span>{sub.name}</span>
                               <span style={{ color: 'var(--text-dim)', fontSize: 10 }}>
-                                已关闭 · 新任务调用后重现
+                                {tr('已关闭 · 新任务调用后重现', 'Closed · returns when called again')}
                               </span>
                             </div>
                           ))}
@@ -1718,7 +1744,10 @@ export function SideDockWidget({
               >
                 {scopedMasterMessages.length === 0 ? (
                   <div style={{ fontSize: 11.5, color: 'var(--text-muted)', padding: '12px 4px', textAlign: 'center' }}>
-                    此主线暂无对话记录，直接输入即可精准发送给 {master?.name || '当前主控'}。
+                    {tr(
+                      `此主线暂无对话记录，直接输入即可精准发送给 ${master?.name || '当前主控'}。`,
+                      `No messages yet. Type below to message ${master?.name || 'the main agent'}.`
+                    )}
                   </div>
                 ) : (<>
                 {olderRounds > 0 && (
@@ -1727,7 +1756,7 @@ export function SideDockWidget({
                     className="chat-older-rounds"
                     onClick={() => setShowOlderRounds((v) => !v)}
                   >
-                    {showOlderRounds ? '收起更早的对话' : `更早的 ${olderRounds} 轮对话`}
+                    {showOlderRounds ? tr('收起更早的对话', 'Hide earlier messages') : tr(`更早的 ${olderRounds} 轮对话`, `${olderRounds} earlier ${olderRounds === 1 ? 'round' : 'rounds'}`)}
                   </button>
                 )}
                 {visibleMessages.map((msg) => (
@@ -1744,7 +1773,7 @@ export function SideDockWidget({
                           {master?.model && <span className="chat-model">{compactModelLabel(master.model)}</span>}
                         </>
                       ) : (
-                        <span className="chat-name">你</span>
+                        <span className="chat-name">{tr('你', 'You')}</span>
                       )}
                       <span className="chat-time">
                         {new Date(msg.timestamp).toLocaleTimeString([], {
@@ -1795,13 +1824,13 @@ export function SideDockWidget({
                             disabled={submitting}
                             onClick={() =>
                               onMasterChat({
-                                message: '验收通过',
+                                message: tr('验收通过', 'Approved'),
                                 trackId: msg.relatedTrackId,
                                 action: 'approve',
                               })
                             }
                           >
-                            验收通过
+                            {tr('验收通过', 'Approve')}
                           </button>
                           <button
                             className="btn btn-blue"
@@ -1811,7 +1840,7 @@ export function SideDockWidget({
                               onSelectTrack(msg.relatedTrackId!);
                             }}
                           >
-                            查看计划
+                            {tr('查看计划', 'View plan')}
                           </button>
                         </div>
                       )}
@@ -1821,26 +1850,29 @@ export function SideDockWidget({
                 {master?.status === 'working' && master.activity?.text && !master.pendingQuestion && (
                   <div className="chat-activity" role="status" aria-live="polite">
                     <span className="chat-activity-dot" aria-hidden="true" />
-                    <span className="chat-activity-text">正在{master.activity.text}</span>
+                    <span className="chat-activity-text">{tr(`正在${master.activity.text}`, master.activity.text)}</span>
                   </div>
                 )}
                 <div ref={chatEndRef} />
               </div>
 
               {(master?.sessionFiles?.length ?? 0) > 0 && (
-                <div className="dock-files" aria-label="对话里的文件和图片">
+                <div className="dock-files" aria-label={tr('对话里的文件和图片', 'Files and images in this chat')}>
                   {master!.sessionFiles!.map((f) => (
                     <button
                       key={f.path}
                       type="button"
                       className={`dock-file ${f.image ? 'is-image' : ''}`}
-                      title={`${f.from === 'user' ? '你发的' : '它发的'}：${f.caption || f.name}\n点一下打开，按住 ⌥ 点在访达里显示`}
+                      title={tr(
+                        `${f.from === 'user' ? '你发的' : '它发的'}：${f.caption || f.name}\n点一下打开，按住 ⌥ 点在访达里显示`,
+                        `${f.from === 'user' ? 'From you' : 'From the agent'}: ${f.caption || f.name}\nClick to open, ⌥-click to show in Finder`
+                      )}
                       onClick={(e) => void api.openSessionFile(f.path, e.altKey).catch(() => undefined)}
                     >
                       {f.image ? (
                         <img src={api.sessionFileUrl(f.path)} alt={f.name} loading="lazy" />
                       ) : (
-                        <span className="dock-file-icon">{(f.name.split('.').pop() || '文件').slice(0, 4).toUpperCase()}</span>
+                        <span className="dock-file-icon">{(f.name.split('.').pop() || tr('文件', 'File')).slice(0, 4).toUpperCase()}</span>
                       )}
                       <span className="dock-file-name">{f.caption || f.name}</span>
                     </button>
@@ -1854,8 +1886,8 @@ export function SideDockWidget({
                 const opener = nativeOpener(master);
                 const appName = clientOf(master).name;
                 return (
-                  <div className="dock-next-step" role="status" aria-label="下一步">
-                    <button type="button" className="dock-next-close" aria-label="关闭下一步建议" title="关闭" onClick={close}>×</button>
+                  <div className="dock-next-step" role="status" aria-label={tr('下一步', 'Next step')}>
+                    <button type="button" className="dock-next-close" aria-label={tr('关闭下一步建议', 'Dismiss next step')} title={tr('关闭', 'Close')} onClick={close}>×</button>
                     <p className="dock-next-recap">{step.recap}</p>
                     {step.ask && <p className="dock-next-ask">{step.ask}</p>}
                     {(step.actions?.length ?? 0) > 0 && (
@@ -1867,14 +1899,14 @@ export function SideDockWidget({
                               key={i}
                               type="button"
                               className="ask-btn"
-                              title={`这个按钮要在 ${appName} 里点`}
+                              title={tr(`这个按钮要在 ${appName} 里点`, `Opens ${appName} to do this`)}
                               disabled={!opener}
                               onClick={() => {
                                 opener?.run();
                                 close();
                               }}
                             >
-                              {APP_ACTION_LABELS[a.action] || a.action} · 去 {appName}
+                              {APP_ACTION_LABELS[a.action] || a.action} · {tr(`去 ${appName}`, `in ${appName}`)}
                             </button>
                           ) : (
                             <button
@@ -1906,7 +1938,7 @@ export function SideDockWidget({
                 const ask = master.pendingApproval;
                 const opener = nativeOpener(master);
                 const appName = ask.provider === 'antigravity' ? 'Antigravity' : clientOf(master).name;
-                const toolLabel = TOOL_ACTION[ask.tool || ''] || (ask.tool?.startsWith('mcp__') ? '调用工具' : ask.tool ? `使用 ${ask.tool}` : '');
+                const toolLabel = TOOL_ACTION[ask.tool || ''] || (ask.tool?.startsWith('mcp__') ? tr('调用工具', 'use a tool') : ask.tool ? tr(`使用 ${ask.tool}`, `use ${ask.tool}`) : '');
                 const answer = (behavior: 'allow' | 'deny', always = false) => {
                   if (!ask.id) return;
                   setSubmitting(true);
@@ -1919,24 +1951,29 @@ export function SideDockWidget({
                 return (
                   <div className={`dock-approval ${ask.id ? 'is-actionable' : ''}`} role="status">
                     <span className="dock-approval-text">
-                      <strong>{appName} 想要{toolLabel || '执行一个操作'}，等你批准</strong>
+                      <strong>
+                        {tr(
+                          `${appName} 想要${toolLabel || '执行一个操作'}，等你批准`,
+                          `${appName} wants to ${toolLabel || 'take an action'}. Waiting for your approval`
+                        )}
+                      </strong>
                       {ask.detail && <code title={ask.detail}>{ask.detail}</code>}
-                      {sendError === `perm:${ask.id}` && <span role="alert" className="dock-send-error">没送到，可能已在 {appName} 里回答过了。</span>}
+                      {sendError === `perm:${ask.id}` && <span role="alert" className="dock-send-error">{tr(`没送到，可能已在 ${appName} 里回答过了。`, `Didn’t go through. It may already be answered in ${appName}.`)}</span>}
                     </span>
                     {ask.id ? (
                       <span className="dock-approval-actions">
-                        <button type="button" className="ask-btn" disabled={submitting} onClick={() => answer('deny')}>拒绝</button>
+                        <button type="button" className="ask-btn" disabled={submitting} onClick={() => answer('deny')}>{tr('拒绝', 'Deny')}</button>
                         {ask.canAlways && (
-                          <button type="button" className="ask-btn" disabled={submitting} onClick={() => answer('allow', true)} title="和 Claude 自己的「不再询问」选项一样">
-                            {ask.alwaysLabel || '以后都允许'}
+                          <button type="button" className="ask-btn" disabled={submitting} onClick={() => answer('allow', true)} title={tr('和 Claude 自己的「不再询问」选项一样', 'Same as Claude’s own “Don’t ask again”')}>
+                            {ask.alwaysLabel || tr('以后都允许', 'Always allow')}
                           </button>
                         )}
-                        <button type="button" className="ask-btn is-primary" disabled={submitting} onClick={() => answer('allow')}>允许</button>
+                        <button type="button" className="ask-btn is-primary" disabled={submitting} onClick={() => answer('allow')}>{tr('允许', 'Allow')}</button>
                       </span>
                     ) : (
                       opener && (
                         <button type="button" className="ask-btn is-primary" onClick={opener.run}>
-                          去 {appName} 批准
+                          {tr(`去 ${appName} 批准`, `Approve in ${appName}`)}
                         </button>
                       )
                     )}
@@ -1969,16 +2006,16 @@ export function SideDockWidget({
                         .finally(() => setSubmitting(false));
                     }}
                   />
-                  {sendError === draftKey && <span role="alert" className="dock-send-error">回答没送出去，请重试，或到原 app 里回答。</span>}
+                  {sendError === draftKey && <span role="alert" className="dock-send-error">{tr('回答没送出去，请重试，或到原 app 里回答。', 'Your answer didn’t go through. Try again, or answer in the app.')}</span>}
               </div>) : (
               <form className="dock-chat-composer" onSubmit={handleSendChat}>
-                {sendError === draftKey && <span role="alert" className="dock-send-error">发送失败，草稿已保留。请重试。</span>}
+                {sendError === draftKey && <span role="alert" className="dock-send-error">{tr('发送失败，草稿已保留。请重试。', 'Couldn’t send. Your draft is kept. Try again.')}</span>}
                 {voice.note && <span className={`dock-voice-note ${voice.on ? 'is-on' : ''}`} role="status">{voice.note}</span>}
                 <div className="composer-input-row">
                   <input
                     className="input"
-                    aria-label="给主控发消息"
-                    placeholder="给主控发消息…"
+                    aria-label={tr('给主控发消息', 'Message the agent')}
+                    placeholder={tr('给主控发消息…', 'Message the agent…')}
                     value={chatInput}
                     onChange={(e) => {
                       const value = e.target.value;
@@ -1990,9 +2027,9 @@ export function SideDockWidget({
                     <button
                       type="button"
                       className={`dock-voice-btn ${voice.on ? 'is-on' : ''}`}
-                      aria-label={voice.on ? '停止语音输入' : '语音输入'}
+                      aria-label={voice.on ? tr('停止语音输入', 'Stop dictation') : tr('语音输入', 'Dictate')}
                       aria-pressed={voice.on}
-                      title={voice.on ? '点一下结束' : '语音输入'}
+                      title={voice.on ? tr('点一下结束', 'Click to stop') : tr('语音输入', 'Dictate')}
                       onClick={toggleVoice}
                     >
                       <Mic size={15} strokeWidth={2.2} />
@@ -2000,7 +2037,7 @@ export function SideDockWidget({
                   )}
                   <button
                     type="submit"
-                    aria-label="发送消息"
+                    aria-label={tr('发送消息', 'Send')}
                     className="btn btn-primary"
                     disabled={submitting || !chatInput.trim()}
                   >
@@ -2042,12 +2079,12 @@ export function SideDockWidget({
                       </div>
                       <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                         {dept ? `${dept.name} · ` : ''}
-                        {superior ? `上级：${superior.name} · ` : ''}
+                        {superior ? tr(`上级：${superior.name} · `, `Reports to ${superior.name} · `) : ''}
                         {AGENT_STATUS_LABEL[agent.status]}
                       </div>
                     </div>
                   </div>
-                  <button className="btn btn-ghost" style={{ padding: 4 }} onClick={closePopover}>
+                  <button className="btn btn-ghost" style={{ padding: 4 }} onClick={closePopover} aria-label={tr('关闭', 'Close')}>
                     <X size={14} />
                   </button>
                 </div>
@@ -2055,14 +2092,14 @@ export function SideDockWidget({
                 {quota && (
                   <div className="agent-quota-bar">
                     <span>
-                      {quota.remainingLabel} · 过去1h：{Math.round((quota.usageLastHourTokens || 0) / 1000)}K tok
+                      {quota.remainingLabel} · {tr('过去1h：', 'Last hour: ')}{Math.round((quota.usageLastHourTokens || 0) / 1000)}K tok
                     </span>
                     {typeof quota.remainingPct === 'number' ? (
                       <strong style={{ color: quotaTone(quota.remainingPct) }}>
                         {quota.remainingPct}%
                       </strong>
                     ) : (
-                      <strong style={{ color: 'var(--text-muted)', fontSize: 11 }}>实测用量</strong>
+                      <strong style={{ color: 'var(--text-muted)', fontSize: 11 }}>{tr('实测用量', 'Measured usage')}</strong>
                     )}
                   </div>
                 )}
@@ -2070,7 +2107,10 @@ export function SideDockWidget({
                 <div className="popover-body">
                   {info.tasks.length === 0 ? (
                     <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '12px 0' }}>
-                      当前无待执行小计划，等待主控 {master?.name || '主控'} 调度。
+                      {tr(
+                        `当前无待执行小计划，等待主控 ${master?.name || '主控'} 调度。`,
+                        `Nothing queued. Waiting for ${master?.name || 'the main agent'} to assign work.`
+                      )}
                     </div>
                   ) : (
                     <div className="dock-plan-steps">
@@ -2158,26 +2198,29 @@ export function SideDockWidget({
           const approving = Boolean(m.pendingApproval);
           const tone = hasError ? 'error' : asking || approving || scope.mHasAlert ? 'alert' : isRunning ? 'running' : needsReview ? 'alert' : 'done';
           const statusText = hasError
-            ? '出错 / 卡住'
+            ? tr('出错 / 卡住', 'Error / stuck')
             : asking
-            ? '等你回答选择题'
+            ? tr('等你回答选择题', 'Waiting for your answer')
             : approving
             ? m.pendingApproval?.id
-              ? '等你批准（点开就能批）'
-              : '等你在原 app 批准'
+              ? tr('等你批准（点开就能批）', 'Waiting for your approval (open to approve)')
+              : tr('等你在原 app 批准', 'Waiting for your approval in the app')
             : scope.mHasAlert
-            ? '等你回复'
+            ? tr('等你回复', 'Waiting for your reply')
             : isRunning
-            ? '进行中'
+            ? tr('进行中', 'Working')
             : needsReview
-            ? '等你验收'
+            ? tr('等你验收', 'Ready for review')
             : isRunning
-            ? '进行中'
+            ? tr('进行中', 'Working')
             : totalTasks > 0 && doneTasks === totalTasks
-            ? '已完成'
+            ? tr('已完成', 'Done')
             : lastActive(m)
-            ? `空闲 · 最后活动 ${formatAgo(new Date(lastActive(m)).toISOString(), nowMs)}`
-            : '空闲';
+            ? tr(
+                `空闲 · 最后活动 ${formatAgo(new Date(lastActive(m)).toISOString(), nowMs)}`,
+                `Idle · active ${formatAgo(new Date(lastActive(m)).toISOString(), nowMs)}`
+              )
+            : tr('空闲', 'Idle');
           const runningSubs = scope.mSubs.filter(
             (sub) => sub.lifecycle !== 'closed' && sub.status === 'working'
           ).length;
@@ -2293,7 +2336,7 @@ export function SideDockWidget({
                 e.preventDefault();
                 setRailMenu((cur) => (cur === m.id ? null : m.id));
               }}
-              aria-label={`${rowTitle} · ${statusText}${pinnedAt >= 0 ? ' · 已固定' : ''}`}
+              aria-label={`${rowTitle} · ${statusText}${pinnedAt >= 0 ? tr(' · 已固定', ' · Pinned') : ''}`}
             >
               <span className="dock-tab-progress" aria-hidden="true">
                 <span style={{ width: `${scope.mProgress}%` }} />
@@ -2318,7 +2361,7 @@ export function SideDockWidget({
                   {' · '}
                   {compactModelLabel(m.model)}
                   {totalTasks > 0 ? ` · ${doneTasks}/${totalTasks}` : ''}
-                  {runningSubs > 0 ? ` · 子 Agent ${runningSubs}` : ''}
+                  {runningSubs > 0 ? tr(` · 子 Agent ${runningSubs}`, ` · ${runningSubs} subagent${runningSubs === 1 ? '' : 's'}`) : ''}
                 </span>
               </span>
               {isOut && totalTasks > 0 && <span className="dock-tab-pct">{scope.mProgress}%</span>}
@@ -2326,12 +2369,12 @@ export function SideDockWidget({
             {railMenu === m.id && (
               <div className="dock-tab-flyout dock-rail-menu" role="menu">
                 <button type="button" role="menuitem" onClick={() => { togglePin(m.id); setRailMenu(null); }}>
-                  {pinnedAt >= 0 ? '取消固定' : '固定在侧栏'}
+                  {pinnedAt >= 0 ? tr('取消固定', 'Unpin') : tr('固定在侧栏', 'Pin to rail')}
                 </button>
                 {pinnedAt >= 0 && (
                   <>
                     <button type="button" role="menuitem" disabled={pinnedAt === 0} onClick={() => movePinned(m.id, -1)}>
-                      上移
+                      {tr('上移', 'Move up')}
                     </button>
                     <button
                       type="button"
@@ -2339,12 +2382,12 @@ export function SideDockWidget({
                       disabled={pinnedAt === railPrefs.pinned.length - 1}
                       onClick={() => movePinned(m.id, 1)}
                     >
-                      下移
+                      {tr('下移', 'Move down')}
                     </button>
                   </>
                 )}
                 <button type="button" role="menuitem" onClick={() => { hideFromRail(m.id); setRailMenu(null); }}>
-                  从侧栏去掉
+                  {tr('从侧栏去掉', 'Remove from rail')}
                 </button>
               </div>
             )}
@@ -2365,7 +2408,7 @@ export function SideDockWidget({
                   className={`dock-side-slot at-${target}`}
                   style={{ top: rail.y, height: rail.height, width: rail.width }}
                 >
-                  <span>松手移到{target === 'left' ? '左' : '右'}侧</span>
+                  <span>{target === 'left' ? tr('松手移到左侧', 'Release to move left') : tr('松手移到右侧', 'Release to move right')}</span>
                 </div>
               )}
               <div
@@ -2389,22 +2432,25 @@ export function SideDockWidget({
               <div className="dock-tab-flyout">
                 <div className="dock-quota-footer">
                   <div className="dock-quota-head">
-                    <span>额度 · 剩余</span>
+                    <span>{tr('额度 · 剩余', 'Usage left')}</span>
                     {onToggleQuotaBalance && (
                       <button
                         className={`dock-balance-btn ${quotaBalanceEnabled ? 'is-on' : ''}`}
                         onClick={() => void onToggleQuotaBalance()}
-                        title="开启后，主控 Agent 将按各供应商剩余额度自动路由 Sub-Agent 以平衡配额并省 Token"
+                        title={tr(
+                          '开启后，主控 Agent 将按各供应商剩余额度自动路由 Sub-Agent 以平衡配额并省 Token',
+                          'When on, the main agent routes subagents by each vendor’s remaining quota to balance usage and save tokens'
+                        )}
                       >
                         <Scale size={11} />
-                        <span>{quotaBalanceEnabled ? '平衡额度 · 开' : '平衡额度'}</span>
+                        <span>{quotaBalanceEnabled ? tr('平衡额度 · 开', 'Balance · On') : tr('平衡额度', 'Balance')}</span>
                       </button>
                     )}
                   </div>
                   <div className="dock-q-cols" aria-hidden="true">
                     <span />
-                    <span>5 小时</span>
-                    <span>7 天</span>
+                    <span>{tr('5 小时', '5 hours')}</span>
+                    <span>{tr('7 天', '7 days')}</span>
                   </div>
                   {quotaLines.map((line) => (
                     <div key={line.key} className="dock-q-row">
@@ -2415,7 +2461,7 @@ export function SideDockWidget({
                         </span>
                         {line.scope && <span className="dock-q-meta">{line.scope}</span>}
                         <span className="dock-q-metarow">
-                          <span className="dock-q-meta">{line.observedAtMs ? `${formatReadingTime(line.observedAtMs)} 读数` : ''}</span>
+                          <span className="dock-q-meta">{line.observedAtMs ? tr(`${formatReadingTime(line.observedAtMs)} 读数`, `as of ${formatReadingTime(line.observedAtMs)}`) : ''}</span>
                           <button
                             type="button"
                             className={`dock-q-eye ${railPrefs.quotaHidden.includes(line.key) ? 'is-off' : ''}`}
@@ -2427,7 +2473,7 @@ export function SideDockWidget({
                                   : [...p.quotaHidden, line.key],
                               }))
                             }
-                            title={railPrefs.quotaHidden.includes(line.key) ? '侧栏不显示 · 点一下显示' : '侧栏显示中 · 点一下隐藏'}
+                            title={railPrefs.quotaHidden.includes(line.key) ? tr('侧栏不显示 · 点一下显示', 'Hidden on rail · click to show') : tr('侧栏显示中 · 点一下隐藏', 'Shown on rail · click to hide')}
                             aria-pressed={!railPrefs.quotaHidden.includes(line.key)}
                           >
                             {railPrefs.quotaHidden.includes(line.key) ? <EyeOff size={11} /> : <Eye size={11} />}
@@ -2435,7 +2481,7 @@ export function SideDockWidget({
                         </span>
                       </div>
                       {line.windows.length === 0 ? (
-                        <span className="dock-q-note">{line.note || '暂无读数'}</span>
+                        <span className="dock-q-note">{line.note || tr('暂无读数', 'No reading yet')}</span>
                       ) : (
                         (['5h', '7d'] as const).map((label) => {
                           const w = line.windows.find((x) => x.label === label);
@@ -2445,9 +2491,14 @@ export function SideDockWidget({
                             <span
                               key={label}
                               className={`dock-q-cell ${tone}`}
-                              title={`${label === '5h' ? '5 小时' : '7 天'}额度剩 ${w.remainingPct}%${
-                                w.resetsAtMs ? `，${formatUntil(w.resetsAtMs, nowMs)}后重置` : ''
-                              }`}
+                              title={tr(
+                                `${label === '5h' ? '5 小时' : '7 天'}额度剩 ${w.remainingPct}%${
+                                  w.resetsAtMs ? `，${formatUntil(w.resetsAtMs, nowMs)}后重置` : ''
+                                }`,
+                                `${label === '5h' ? '5-hour' : '7-day'} limit: ${w.remainingPct}% left${
+                                  w.resetsAtMs ? `, resets in ${formatUntil(w.resetsAtMs, nowMs)}` : ''
+                                }`
+                              )}
                             >
                               <span className="dock-q-pct">
                                 {w.remainingPct}
@@ -2456,7 +2507,7 @@ export function SideDockWidget({
                               <span className="dock-q-bar">
                                 <span className={quotaFillClass(w.remainingPct)} style={{ width: `${Math.max(2, w.remainingPct)}%` }} />
                               </span>
-                              <span className="dock-q-reset">{w.resetsAtMs ? `${formatUntilShort(w.resetsAtMs, nowMs)}后重置` : ' '}</span>
+                              <span className="dock-q-reset">{w.resetsAtMs ? tr(`${formatUntilShort(w.resetsAtMs, nowMs)}后重置`, `resets ${formatUntilShort(w.resetsAtMs, nowMs)}`) : ' '}</span>
                             </span>
                           );
                         })
@@ -2475,16 +2526,23 @@ export function SideDockWidget({
                     const w = line.windows.length
                       ? line.windows.reduce((low, x) => (x.remainingPct < low.remainingPct ? x : low))
                       : null;
-                    const span = w ? (w.label === '5h' ? '5 小时' : '7 天') : '';
+                    const span = w ? (w.label === '5h' ? tr('5 小时', '5-hour') : tr('7 天', '7-day')) : '';
                     return {
                       line,
                       pct: w ? w.remainingPct : null,
                       badge: line.key.startsWith('agy-') ? (line.scope?.startsWith('Gemini') ? 'G' : 'C') : '',
-                      title: `${line.name}${line.scope ? `（${line.scope}）` : ''}：${
-                        w
-                          ? `${span}剩 ${w.remainingPct}%${w.resetsAtMs ? `，${formatUntil(w.resetsAtMs, nowMs)}后重置` : ''}（先用完的那个）`
-                          : line.note || '暂无读数'
-                      }`,
+                      title: tr(
+                        `${line.name}${line.scope ? `（${line.scope}）` : ''}：${
+                          w
+                            ? `${span}剩 ${w.remainingPct}%${w.resetsAtMs ? `，${formatUntil(w.resetsAtMs, nowMs)}后重置` : ''}（先用完的那个）`
+                            : line.note || '暂无读数'
+                        }`,
+                        `${line.name}${line.scope ? ` (${line.scope})` : ''}: ${
+                          w
+                            ? `${span} limit: ${w.remainingPct}% left${w.resetsAtMs ? `, resets in ${formatUntil(w.resetsAtMs, nowMs)}` : ''} (runs out first)`
+                            : line.note || 'No reading yet'
+                        }`
+                      ),
                     };
                   });
                 const tone = (pct: number | null) => (pct == null ? 'is-unknown' : pct <= 15 ? 'is-low' : pct <= 35 ? 'is-warn' : 'is-ok');
@@ -2492,8 +2550,8 @@ export function SideDockWidget({
                   <span
                     className={`dock-card-meters dock-qh ${items.length ? '' : 'is-empty'}`}
                     onMouseEnter={() => setHoveredTab('quota')}
-                    aria-label="额度剩余"
-                    title={items.length ? undefined : '额度 · 侧栏未选任何一家，点开勾选'}
+                    aria-label={tr('额度剩余', 'Usage left')}
+                    title={items.length ? undefined : tr('额度 · 侧栏未选任何一家，点开勾选', 'Usage · none shown on the rail, open to pick')}
                   >
                     {items.length === 0 ? (
                       <Gauge size={12} />
@@ -2520,7 +2578,7 @@ export function SideDockWidget({
               data-tab="sessions"
               className={`dock-card-btn dock-tab-sessions-half ${hoveredTab === 'sessions' ? 'is-on' : ''}`}
               onMouseEnter={() => setHoveredTab('sessions')}
-              aria-label={offRailMasters.length ? `会话 · 另有 ${offRailMasters.length} 个` : '会话 · 都在侧栏上'}
+              aria-label={offRailMasters.length ? tr(`会话 · 另有 ${offRailMasters.length} 个`, `Sessions · ${offRailMasters.length} more`) : tr('会话 · 都在侧栏上', 'Sessions · all on the rail')}
             >
               <span className="dock-card-ico">
                 <List size={12} />
@@ -2528,8 +2586,8 @@ export function SideDockWidget({
               </span>
               {hoveredTab === 'sessions' && (
                 <div className="dock-tab-flyout dock-sessions-list">
-                  <div className="dock-quota-head"><span>{offRailMasters.length ? `会话 · 不在侧栏的 ${offRailMasters.length} 个` : '会话'}</span></div>
-                  {offRailMasters.length === 0 && <div className="dock-sessions-empty">所有会话都在侧栏上了</div>}
+                  <div className="dock-quota-head"><span>{offRailMasters.length ? tr(`会话 · 不在侧栏的 ${offRailMasters.length} 个`, `Sessions · ${offRailMasters.length} not on the rail`) : tr('会话', 'Sessions')}</span></div>
+                  {offRailMasters.length === 0 && <div className="dock-sessions-empty">{tr('所有会话都在侧栏上了', 'All sessions are on the rail')}</div>}
                   {offRailMasters.slice(0, 40).map((m) => {
                     const info = sessionInfo(m);
                     const client = clientOf(m);
@@ -2551,15 +2609,19 @@ export function SideDockWidget({
                         <span className="dock-sessions-meta">
                           {[
                             info.folder,
-                            m.status === 'working' ? '进行中' : info.at ? `${formatAgo(new Date(info.at).toISOString(), nowMs)}活动` : '',
-                            railPrefs.hidden.includes(m.id) ? '已从侧栏去掉' : '',
+                            m.status === 'working'
+                              ? tr('进行中', 'Working')
+                              : info.at
+                              ? tr(`${formatAgo(new Date(info.at).toISOString(), nowMs)}活动`, `active ${formatAgo(new Date(info.at).toISOString(), nowMs)}`)
+                              : '',
+                            railPrefs.hidden.includes(m.id) ? tr('已从侧栏去掉', 'Removed from rail') : '',
                           ]
                             .filter(Boolean)
                             .join(' · ')}
                         </span>
                       </button>
                       <button type="button" className="dock-sessions-restore" onClick={() => restoreToRail(m.id)}>
-                        放回侧栏
+                        {tr('放回侧栏', 'Add to rail')}
                       </button>
                     </div>
                     );
@@ -2568,16 +2630,67 @@ export function SideDockWidget({
               )}
             </div>
           )}
-          <button
-            type="button"
-            className="dock-card-btn dock-tone-btn"
-            onClick={cycleTone}
-            onMouseEnter={() => setHoveredTab(null)}
-            title={`${toneLabel}（点击切换）`}
-            aria-label={`${toneLabel}（点击切换）`}
+          {/* Appearance: a click cycles it as before; hovering opens the settings menu with
+              the appearance and language choices. */}
+          <div
+            data-tab="settings"
+            className={`dock-card-btn dock-settings-half ${hoveredTab === 'settings' ? 'is-on' : ''}`}
+            onMouseEnter={() => setHoveredTab('settings')}
           >
-            {toneChoice === 'auto' ? <SunMoon size={12} /> : toneChoice === 'dark' ? <Moon size={12} /> : <Sun size={12} />}
-          </button>
+            <button
+              type="button"
+              className="dock-card-btn dock-tone-btn"
+              onClick={cycleTone}
+              title={tr(`${toneLabel}（点击切换）`, `${toneLabel} (click to change)`)}
+              aria-label={tr(`${toneLabel}（点击切换）`, `${toneLabel} (click to change)`)}
+            >
+              {toneChoice === 'auto' ? <SunMoon size={12} /> : toneChoice === 'dark' ? <Moon size={12} /> : <Sun size={12} />}
+            </button>
+            {hoveredTab === 'settings' && (
+              <div className="dock-tab-flyout dock-settings-menu" role="menu">
+                <div className="dock-settings-head">{tr('外观', 'Appearance')}</div>
+                {(
+                  [
+                    ['auto', tr('跟随系统', 'System')],
+                    ['dark', tr('深色', 'Dark')],
+                    ['light', tr('白色', 'Light')],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={toneChoice === value}
+                    onClick={() => pickTone(value)}
+                  >
+                    <span>{label}</span>
+                    {toneChoice === value && <Check size={12} />}
+                  </button>
+                ))}
+                <div className="dock-settings-head">语言 / Language</div>
+                {(
+                  [
+                    ['auto', tr('跟随系统', 'System')],
+                    ['zh', '中文'],
+                    ['en', 'English'],
+                  ] as [LangSetting, string][]
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={currentLang === value}
+                    onClick={() => {
+                      if (value !== currentLang) setLang(value);
+                    }}
+                  >
+                    <span>{label}</span>
+                    {currentLang === value && <Check size={12} />}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           </div>
         </div>
       </div>

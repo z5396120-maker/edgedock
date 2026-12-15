@@ -236,9 +236,9 @@ pub fn poll_task_watchers(store: &mut Store, now_ms: Option<i64>) -> Value {
                 task.set("liveUnits", json!({ "done": num(done), "total": num(total) }));
                 task.set("liveEtaSeconds", num(js_round(eta_ms / 1000.0)));
                 let eta_label = if eta_ms > 0.0 {
-                    format!("预计余 {}", format_short_duration(eta_ms))
+                    format!("{}{}", crate::util::tr("预计余 ", "about "), format_short_duration(eta_ms)) + crate::util::tr("", " left")
                 } else {
-                    "即将完成".to_string()
+                    crate::util::tr("即将完成", "Almost done").to_string()
                 };
                 task.set(
                     "outputSummary",
@@ -257,7 +257,11 @@ pub fn poll_task_watchers(store: &mut Store, now_ms: Option<i64>) -> Value {
                 task.set("watchState", "exited");
                 task.set("liveEtaSeconds", 0);
                 let summary =
-                    format!("后台进程已结束（耗时 {}），待汇总", format_short_duration(elapsed_ms));
+                    if crate::util::is_en() {
+                        format!("Background process ended (took {}), awaiting summary", format_short_duration(elapsed_ms))
+                    } else {
+                        format!("后台进程已结束（耗时 {}），待汇总", format_short_duration(elapsed_ms))
+                    };
                 task.set("outputSummary", summary.clone());
                 let title = match task.get("title") {
                     Some(Value::String(s)) => s.clone(),
@@ -273,7 +277,7 @@ pub fn poll_task_watchers(store: &mut Store, now_ms: Option<i64>) -> Value {
                     }
                 }
                 notif.insert("kind".into(), Value::from("task_done"));
-                notif.insert("title".into(), Value::from(format!("{title} 后台进程已结束")));
+                notif.insert("title".into(), Value::from(if crate::util::is_en() { format!("{title}: background process ended") } else { format!("{title} 后台进程已结束") }));
                 notif.insert("message".into(), Value::from(summary));
                 notification = Some(Value::Object(notif));
             }

@@ -1,5 +1,6 @@
 import { AlertTriangle, CheckCircle2, GitBranch, X } from 'lucide-react';
 import type { NotificationItem } from '../types';
+import { tr } from '../i18n';
 
 interface ToastStackProps {
   toasts: NotificationItem[];
@@ -40,13 +41,13 @@ export function ToastStack({
               onDismiss(item.id);
             }}
           >
-            去处理
+            {tr('去处理', 'Open')}
           </button>
           <button
             className="btn-ghost"
             style={{ border: 'none', padding: 3, flexShrink: 0 }}
             onClick={() => onDismiss(item.id)}
-            aria-label="关闭提醒"
+            aria-label={tr('关闭提醒', 'Dismiss')}
           >
             <X size={13} />
           </button>

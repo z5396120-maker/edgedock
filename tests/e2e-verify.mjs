@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const EDGEDOCK_BIN = path.join(PROJECT_ROOT, 'backend/target/release/edgedock');
+// The backend speaks the machine's language; these checks expect its Chinese strings.
+process.env.EDGEDOCK_LANG = 'zh';
 const TEST_PORT = 3469;
 
 // Runs one backend collector in isolation (`edgedock debug <what>`): JSON in on stdin, JSON out.
@@ -191,6 +193,7 @@ describe('EdgeDock E2E Verification (Isolated Port 3469)', () => {
         EDGEDOCK_DATA_FILE: TMP_DATA_FILE,
         EDGEDOCK_PEERS_FILE: TMP_PEERS_FILE,
         EDGEDOCK_DISABLE_WAKE: '1',
+        EDGEDOCK_LANG: 'zh',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });

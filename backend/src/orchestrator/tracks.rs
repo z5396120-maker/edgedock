@@ -24,13 +24,13 @@ pub fn fork_track(store: &mut Store, track_id: &str, body: &Value) -> R {
         .arr("tracks")
         .iter()
         .position(|t| id_eq(t, "id", track_id))
-        .ok_or_else(|| "未找到目标计划条线".to_string())?;
+        .ok_or_else(|| crate::util::tr("未找到目标计划条线", "Plan track not found").to_string())?;
 
     let master = find_master(&store.state);
     let master_id = master.at("id").clone();
     let actor = match body.opt_s("modifiedBy") {
         Some(s) => s.to_string(),
-        None => format!("{} (主控 · {})", tpl(&master, "name"), tpl(&master, "model")),
+        None => crate::trf!("{} (主控 · {})", "{} (main · {})", tpl(&master, "name"), tpl(&master, "model")),
     };
     let now = now_iso();
 
@@ -59,7 +59,7 @@ pub fn fork_track(store: &mut Store, track_id: &str, body: &Value) -> R {
     let (old_v, next_v) = (num_str(old_version), num_str(next_version));
 
     let new_track_id = uid("track");
-    let reason_raw = or_str(body, "changeReason", "计划调整");
+    let reason_raw = or_str(body, "changeReason", crate::util::tr("计划调整", "Plan change"));
 
     // Mark the old track superseded and freeze its unfinished tasks.
     {
@@ -74,7 +74,7 @@ pub fn fork_track(store: &mut Store, track_id: &str, body: &Value) -> R {
             "timestamp": now,
             "agentId": master_id,
             "type": "fork",
-            "message": format!("条线已作废并分叉为 v{next_v}。原因：{reason_raw}"),
+            "message": crate::trf!("条线已作废并分叉为 v{next_v}。原因：{reason_raw}", "Track superseded and forked as v{next_v}. Reason: {reason_raw}"),
         }));
     }
 
@@ -86,7 +86,7 @@ pub fn fork_track(store: &mut Store, track_id: &str, body: &Value) -> R {
         if t.s("status") != "done" {
             t.set("status", "cancelled");
             if !t.t("outputSummary") {
-                t.set("outputSummary", format!("随 v{old_v} 条线作废而终止"));
+                t.set("outputSummary", crate::trf!("随 v{old_v} 条线作废而终止", "Stopped when track v{old_v} was superseded"));
             }
         }
         old_tasks.push(
@@ -110,7 +110,7 @@ pub fn fork_track(store: &mut Store, track_id: &str, body: &Value) -> R {
         _ => old_desc.trim().to_string(),
     };
     let change_reason =
-        or_str(body, "changeReason", "根据最新进展调整实施路径").trim().to_string();
+        or_str(body, "changeReason", crate::util::tr("根据最新进展调整实施路径", "Adjusted the approach based on recent progress")).trim().to_string();
 
     let new_track = Obj::new()
         .put("id", new_track_id.clone())
@@ -133,7 +133,7 @@ pub fn fork_track(store: &mut Store, track_id: &str, body: &Value) -> R {
                 "timestamp": now,
                 "agentId": master_id,
                 "type": "fork",
-                "message": format!("从 v{old_v} 分叉创建新条线 v{next_v}。变更原因：{reason_raw}"),
+                "message": crate::trf!("从 v{old_v} 分叉创建新条线 v{next_v}。变更原因：{reason_raw}", "Forked new track v{next_v} from v{old_v}. Reason: {reason_raw}"),
             }]),
         )
         .done();
@@ -151,7 +151,7 @@ pub fn fork_track(store: &mut Store, track_id: &str, body: &Value) -> R {
         let task = json!({
             "id": uid("task"),
             "trackId": new_track_id,
-            "title": or_str(nt, "title", &format!("步骤 {}", idx + 1)).trim(),
+            "title": or_str(nt, "title", &crate::trf!("步骤 {}", "Step {}", idx + 1)).trim(),
             "detail": or_str(nt, "detail", "").trim(),
             "assignedAgentId": assignee,
             "status": if idx == 0 { "running" } else { "todo" },
@@ -190,15 +190,16 @@ pub fn fork_track(store: &mut Store, track_id: &str, body: &Value) -> R {
         "trackId": new_track_id,
         "agentId": master_id,
         "kind": "plan_forked",
-        "title": format!("{master_name} 汇报：{old_code_str} 已分叉为 v{next_v}"),
-        "message": format!("旧条线 v{old_v} 已作废归档，新条线「{title}」已开始执行。"),
+        "title": crate::trf!("{master_name} 汇报：{old_code_str} 已分叉为 v{next_v}", "{master_name}: {old_code_str} forked as v{next_v}"),
+        "message": crate::trf!("旧条线 v{old_v} 已作废归档，新条线「{title}」已开始执行。", "Track v{old_v} archived as superseded; new track \"{title}\" has started."),
     }));
     store.push_master_message(json!({
         "role": "master",
         "kind": "fork",
         "relatedTrackId": new_track_id,
-        "content": format!(
-            "我已将 {old_code_str} 从 v{old_v} 分叉为 v{next_v}（「{title}」），旧条线已作废保留。变更原因：{change_reason}"
+        "content": crate::trf!(
+            "我已将 {old_code_str} 从 v{old_v} 分叉为 v{next_v}（「{title}」），旧条线已作废保留。变更原因：{change_reason}",
+            "I forked {old_code_str} from v{old_v} to v{next_v} (\"{title}\"); the old track is kept as superseded. Reason: {change_reason}"
         ),
     }));
 
@@ -213,7 +214,7 @@ pub fn restore_track(store: &mut Store, superseded_track_id: &str) -> R {
         .arr("tracks")
         .iter()
         .find(|t| id_eq(t, "id", superseded_track_id))
-        .ok_or_else(|| "未找到要恢复的历史条线".to_string())?;
+        .ok_or_else(|| crate::util::tr("未找到要恢复的历史条线", "Track to restore not found").to_string())?;
 
     // Currently active (non-superseded) track of the same lineage, if any.
     let active_in_lineage = state.arr("tracks").iter().find(|t| {
@@ -233,17 +234,17 @@ pub fn restore_track(store: &mut Store, superseded_track_id: &str) -> R {
         })
         .collect();
 
-    let suffix = Regex::new(r"\s*\(已恢复自 v[0-9]+\)$").map_err(|e| e.to_string())?;
+    let suffix = Regex::new(r"\s*\((已恢复自|restored from) v[0-9]+\)$").map_err(|e| e.to_string())?;
     let clean_title = suffix.replace(target.s("title"), "").to_string();
     let version = tpl(target, "version");
     let body = Obj::new()
-        .put("title", format!("{clean_title} (已恢复自 v{version})"))
+        .put("title", crate::trf!("{clean_title} (已恢复自 v{version})", "{clean_title} (restored from v{version})"))
         .opt("description", target.get("description").cloned())
         .put(
             "changeReason",
-            format!("人工决策：从历史作废条线 v{version} 恢复方案并重新激活执行。"),
+            crate::trf!("人工决策：从历史作废条线 v{version} 恢复方案并重新激活执行。", "Your call: restored the plan from superseded track v{version} and resumed it."),
         )
-        .put("modifiedBy", "人工恢复操作")
+        .put("modifiedBy", crate::util::tr("人工恢复操作", "Manual restore"))
         .put("tasks", tasks)
         .done();
     fork_track(store, &base_id, &body)
@@ -256,11 +257,11 @@ pub fn respond_to_track(store: &mut Store, track_id: &str, body: &Value) -> R {
         .arr("tracks")
         .iter()
         .position(|t| id_eq(t, "id", track_id))
-        .ok_or_else(|| "未找到计划条线".to_string())?;
+        .ok_or_else(|| crate::util::tr("未找到计划条线", "Plan track not found").to_string())?;
 
     let action = body.s("action");
     if !matches!(action, "reply" | "approve" | "reject") {
-        return Err(format!("未知操作: {}", tpl(body, "action")));
+        return Err(crate::trf!("未知操作: {}", "Unknown action: {}", tpl(body, "action")));
     }
 
     let master_id = find_master(&store.state).at("id").clone();
@@ -283,13 +284,13 @@ pub fn respond_to_track(store: &mut Store, track_id: &str, body: &Value) -> R {
         "reply" => {
             let parts: Vec<&str> = [selected, message].into_iter().flatten().collect();
             let decision = if parts.is_empty() {
-                "已确认继续执行".to_string()
+                crate::util::tr("已确认继续执行", "Confirmed, continue").to_string()
             } else {
                 parts.join(" — ")
             };
             let entry = log(
                 "decision",
-                format!("人工反馈已确认：「{decision}」。主控已通知相关 Sub-Agent 恢复执行。"),
+                crate::trf!("人工反馈已确认：「{decision}」。主控已通知相关 Sub-Agent 恢复执行。", "Your answer: \"{decision}\". The main agent told the sub-agents to resume."),
             );
             let track = &mut store.state.arr_mut("tracks")[track_idx];
             track.arr_mut("logs").push(entry);
@@ -324,10 +325,10 @@ pub fn respond_to_track(store: &mut Store, track_id: &str, body: &Value) -> R {
                 }
             }
             let note = match message {
-                Some(m) => format!("备注：{m}"),
-                None => "本条线已归档为已完成。".to_string(),
+                Some(m) => crate::trf!("备注：{m}", "Note: {m}"),
+                None => crate::util::tr("本条线已归档为已完成。", "Track archived as done.").to_string(),
             };
-            let entry = log("decision", format!("人工验收通过！{note}"));
+            let entry = log("decision", crate::trf!("人工验收通过！{note}", "Approved! {note}"));
             store.state.arr_mut("tracks")[track_idx].arr_mut("logs").push(entry);
         }
         _ => {
@@ -344,9 +345,10 @@ pub fn respond_to_track(store: &mut Store, track_id: &str, body: &Value) -> R {
             }
             let entry = log(
                 "warning",
-                format!(
+                crate::trf!(
                     "验收打回修改：{}",
-                    message.unwrap_or("请补充边界测试与交互细节后重新提交。")
+                    "Sent back for changes: {}",
+                    message.unwrap_or(crate::util::tr("请补充边界测试与交互细节后重新提交。", "Add edge-case tests and interaction details, then resubmit."))
                 ),
             );
             store.state.arr_mut("tracks")[track_idx].arr_mut("logs").push(entry);

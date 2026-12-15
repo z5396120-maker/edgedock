@@ -20,6 +20,7 @@ import {
   indexQuotasByModel,
 } from '../types';
 import { api } from '../api';
+import { tr } from '../i18n';
 
 interface OrgStructurePanelProps {
   agents: Agent[];
@@ -58,9 +59,9 @@ interface OrgStructurePanelProps {
 const DEPT_COLORS = ['#10b981', '#f59e0b', '#3b82f6', '#8b5cf6', '#ec4899'];
 
 const DEPT_KIND_LABEL: Record<Department['kind'], string> = {
-  execution: '办事',
-  review: '审查',
-  custom: '专项',
+  execution: tr('办事', 'Execution'),
+  review: tr('审查', 'Review'),
+  custom: tr('专项', 'Special'),
 };
 
 export function OrgStructurePanel({
@@ -137,9 +138,9 @@ export function OrgStructurePanel({
 
   const resolveNodeLabel = (id: string) => {
     const dept = departments.find((d) => d.id === id);
-    if (dept) return `${dept.name}（部门）`;
+    if (dept) return tr(`${dept.name}（部门）`, `${dept.name} (team)`);
     const ag = agents.find((a) => a.id === id);
-    if (ag) return `${ag.name}${ag.role === 'master' ? '（主控）' : ''}`;
+    if (ag) return `${ag.name}${ag.role === 'master' ? tr('（主控）', ' (lead)') : ''}`;
     return id;
   };
 
@@ -164,7 +165,7 @@ export function OrgStructurePanel({
       fromId,
       toId,
       direction,
-      rule: rule.trim() || '协同汇报与任务流转',
+      rule: rule.trim() || tr('协同汇报与任务流转', 'Report back and hand off tasks'),
     });
     setRule('');
   };
@@ -207,7 +208,7 @@ export function OrgStructurePanel({
             {quota && (
               <span className="quota-mini-tag">
                 {typeof quota.remainingPct === 'number'
-                  ? `余 ${quota.remainingPct}%`
+                  ? tr(`余 ${quota.remainingPct}%`, `${quota.remainingPct}% left`)
                   : quota.remainingLabel}
               </span>
             )}
@@ -229,9 +230,9 @@ export function OrgStructurePanel({
         {/* Top Toolbar */}
         <div className="org-toolbar">
           <div>
-            <h2 style={{ margin: 0, fontSize: 16 }}>组织架构图与沟通渠道</h2>
+            <h2 style={{ margin: 0, fontSize: 16 }}>{tr('组织架构图与沟通渠道', 'Org chart & channels')}</h2>
             <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
-              点击任意成员卡片可调整所属部门与直属上级；悬停下方沟通渠道可高亮对应节点流向。
+              {tr('点击任意成员卡片可调整所属部门与直属上级；悬停下方沟通渠道可高亮对应节点流向。', 'Click a member to change its team and manager. Hover a channel below to highlight who talks to whom.')}
             </div>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -240,9 +241,9 @@ export function OrgStructurePanel({
               onClick={() => setShowNewDept((v) => !v)}
             >
               <Plus size={13} />
-              新建部门
+              {tr('新建部门', 'New team')}
             </button>
-            <span className="org-sync-note">子 Agent 由主控会话自动同步</span>
+            <span className="org-sync-note">{tr('子 Agent 由主控会话自动同步', 'Sub-agents sync from the lead session')}</span>
           </div>
         </div>
 
@@ -252,7 +253,7 @@ export function OrgStructurePanel({
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 120px 1fr auto', gap: 8, alignItems: 'center' }}>
               <input
                 className="input"
-                placeholder="部门名称（如：安全审计部）"
+                placeholder={tr('部门名称（如：安全审计部）', 'Team name (e.g. Security audit)')}
                 value={deptName}
                 onChange={(e) => setDeptName(e.target.value)}
                 required
@@ -262,13 +263,13 @@ export function OrgStructurePanel({
                 value={deptKind}
                 onChange={(e) => setDeptKind(e.target.value as 'execution' | 'review' | 'custom')}
               >
-                <option value="execution">办事部门</option>
-                <option value="review">审查部门</option>
-                <option value="custom">专项部门</option>
+                <option value="execution">{tr('办事部门', 'Execution')}</option>
+                <option value="review">{tr('审查部门', 'Review')}</option>
+                <option value="custom">{tr('专项部门', 'Special')}</option>
               </select>
               <input
                 className="input"
-                placeholder="部门职责说明..."
+                placeholder={tr('部门职责说明...', 'What this team does…')}
                 value={deptDesc}
                 onChange={(e) => setDeptDesc(e.target.value)}
               />
@@ -290,7 +291,7 @@ export function OrgStructurePanel({
                   ))}
                 </div>
                 <button type="submit" className="btn btn-primary">
-                  创建
+                  {tr('创建', 'Create')}
                 </button>
                 <button type="button" className="btn btn-ghost" onClick={() => setShowNewDept(false)}>
                   <X size={14} />
@@ -320,7 +321,7 @@ export function OrgStructurePanel({
                         <div className="org-node-name">
                           {master.name}
                           <span className="solid-badge dark" style={{ marginLeft: 6 }}>
-                            总控
+                            {tr('总控', 'Lead')}
                           </span>
                         </div>
                         <div className="org-node-role">{master.title}</div>
@@ -328,11 +329,11 @@ export function OrgStructurePanel({
                     </div>
                     <div className="org-node-meta">
                       <span className="model-chip">{master.model}</span>
-                      <span className="tier-pill tier-flagship">旗舰统筹</span>
+                      <span className="tier-pill tier-flagship">{tr('旗舰统筹', 'Flagship')}</span>
                       {quotaMap.get(master.model) && (
                         <span className="quota-mini-tag">
                           {typeof quotaMap.get(master.model)!.remainingPct === 'number'
-                            ? `余 ${quotaMap.get(master.model)!.remainingPct}%`
+                            ? tr(`余 ${quotaMap.get(master.model)!.remainingPct}%`, `${quotaMap.get(master.model)!.remainingPct}% left`)
                             : quotaMap.get(master.model)!.remainingLabel}
                         </span>
                       )}
@@ -350,7 +351,7 @@ export function OrgStructurePanel({
                       textAlign: 'center',
                     }}
                   >
-                    当前由主控单独执行，暂无子部门或从属 Agent
+                    {tr('当前由主控单独执行，暂无子部门或从属 Agent', 'The lead is working alone. No teams or sub-agents yet.')}
                   </div>
                 ) : (
                   <ul>
@@ -379,7 +380,7 @@ export function OrgStructurePanel({
                                 className="dept-count-pill"
                                 style={{ background: `${dept.color}16`, color: dept.color }}
                               >
-                                {DEPT_KIND_LABEL[dept.kind]} · {deptMembers.length}人
+                                {DEPT_KIND_LABEL[dept.kind]} · {tr(`${deptMembers.length}人`, `${deptMembers.length}`)}
                               </span>
                             </div>
                             {dept.description && (
@@ -410,7 +411,7 @@ export function OrgStructurePanel({
           <div className="org-inspector-bar">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <span className="dot" style={{ background: editingAgent.avatarColor }} />
-              <strong>调整「{editingAgent.name}」组织关系：</strong>
+              <strong>{tr(`调整「${editingAgent.name}」组织关系：`, `Reassign "${editingAgent.name}":`)}</strong>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <select
@@ -423,7 +424,7 @@ export function OrgStructurePanel({
               >
                 {departments.map((d) => (
                   <option key={d.id} value={d.id}>
-                    所属部门：{d.name}
+                    {tr('所属部门：', 'Team: ')}{d.name}
                   </option>
                 ))}
               </select>
@@ -439,7 +440,7 @@ export function OrgStructurePanel({
                   .filter((other) => other.id !== editingAgent.id)
                   .map((other) => (
                     <option key={other.id} value={other.id}>
-                      直属上级：{other.name}
+                      {tr('直属上级：', 'Reports to: ')}{other.name}
                     </option>
                   ))}
               </select>
@@ -458,9 +459,9 @@ export function OrgStructurePanel({
         <section className="org-channels-panel bus-panel">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 10 }}>
             <div>
-              <strong style={{ fontSize: 13.5 }}>三方通信总线 · Claude ↔ Codex ↔ Gemini</strong>
+              <strong style={{ fontSize: 13.5 }}>{tr('三方通信总线', 'Cross-app bus')} · Claude ↔ Codex ↔ Gemini</strong>
               <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                三端通过统一 `edgedock_bus` MCP 互通消息；检测到独立 CLI 时支持主动唤醒
+                {tr('三端通过统一 `edgedock_bus` MCP 互通消息；检测到独立 CLI 时支持主动唤醒', 'All three talk through the shared `edgedock_bus` MCP; a standalone CLI can be woken up when found')}
               </div>
             </div>
             <div className="bus-peer-pills">
@@ -470,11 +471,11 @@ export function OrgStructurePanel({
                   <span
                     key={peer}
                     className={`bus-peer-pill ${cap?.installed ? 'is-wake' : ''}`}
-                    title={cap?.bin ? `Target: ${cap.bin}` : '通过 MCP 收件箱互通'}
+                    title={cap?.bin ? `Target: ${cap.bin}` : tr('通过 MCP 收件箱互通', 'Talks through the MCP inbox')}
                   >
                     <span className={`dot ${cap?.installed ? 'working' : 'idle'}`} />
                     <strong style={{ textTransform: 'capitalize' }}>{peer}</strong>
-                    <span>{cap?.installed ? 'MCP + 自动唤醒' : 'MCP 邮箱'}</span>
+                    <span>{cap?.installed ? tr('MCP + 自动唤醒', 'MCP + auto-wake') : tr('MCP 邮箱', 'MCP inbox')}</span>
                   </span>
                 );
               })}
@@ -484,7 +485,7 @@ export function OrgStructurePanel({
           <div className="bus-feed">
             {agentMessages.length === 0 ? (
               <div style={{ fontSize: 12, color: 'var(--text-dim)', padding: '8px 4px' }}>
-                暂无跨端通信记录；任意一端调用 `edgedock_bus` 或在下方发送即可互通。
+                {tr('暂无跨端通信记录；任意一端调用 `edgedock_bus` 或在下方发送即可互通。', 'No cross-app messages yet. Any app can call `edgedock_bus`, or send one below.')}
               </div>
             ) : (
               agentMessages.slice(-12).map((m) => (
@@ -512,7 +513,7 @@ export function OrgStructurePanel({
           {onSendBusMessage && (
             <form className="bus-composer" onSubmit={handleBusSubmit}>
               <select className="select" value={busFrom} onChange={(e) => setBusFrom(e.target.value)}>
-                <option value="human">我（Human）</option>
+                <option value="human">{tr('我（Human）', 'Me (Human)')}</option>
                 {(Object.keys(busCaps).length > 0 ? Object.keys(busCaps) : ['claude', 'codex', 'gemini']).map((peer) => (
                   <option key={peer} value={peer}>
                     @{peer}
@@ -526,21 +527,21 @@ export function OrgStructurePanel({
                     @{peer}
                   </option>
                 ))}
-                <option value="all">@all（广播）</option>
+                <option value="all">{tr('@all（广播）', '@all (broadcast)')}</option>
               </select>
               <input
                 className="input"
-                placeholder="发送跨端协作消息..."
+                placeholder={tr('发送跨端协作消息...', 'Message another app…')}
                 value={busContent}
                 onChange={(e) => setBusContent(e.target.value)}
               />
-              <label className="bus-wake-check" title="若目标已安装独立 CLI，立即拉起响应">
+              <label className="bus-wake-check" title={tr('若目标已安装独立 CLI，立即拉起响应', 'If the target has its CLI installed, start it right away to reply')}>
                 <input
                   type="checkbox"
                   checked={busWake}
                   onChange={(e) => setBusWake(e.target.checked)}
                 />
-                <span>自动唤醒</span>
+                <span>{tr('自动唤醒', 'Auto-wake')}</span>
               </label>
               <button
                 type="submit"
@@ -548,7 +549,7 @@ export function OrgStructurePanel({
                 disabled={busSending || !busContent.trim()}
                 style={{ whiteSpace: 'nowrap' }}
               >
-                <Send size={12} /> 发送
+                <Send size={12} /> {tr('发送', 'Send')}
               </button>
             </form>
           )}
@@ -558,9 +559,9 @@ export function OrgStructurePanel({
         <section className="org-channels-panel">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
             <div>
-              <strong style={{ fontSize: 13.5 }}>Agent 与部门间沟通渠道 ({commChannels.length})</strong>
+              <strong style={{ fontSize: 13.5 }}>{tr('Agent 与部门间沟通渠道', 'Channels between agents and teams')} ({commChannels.length})</strong>
               <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                鼠标悬停任意渠道卡片，上方组织架构图将自动高亮对应的通信双方
+                {tr('鼠标悬停任意渠道卡片，上方组织架构图将自动高亮对应的通信双方', 'Hover a channel to highlight both ends in the org chart above')}
               </div>
             </div>
           </div>
@@ -578,7 +579,7 @@ export function OrgStructurePanel({
               ))}
               {departments.map((d) => (
                 <option key={d.id} value={d.id}>
-                  {d.name}（部门）
+                  {d.name}{tr('（部门）', ' (team)')}
                 </option>
               ))}
             </select>
@@ -587,8 +588,8 @@ export function OrgStructurePanel({
               value={direction}
               onChange={(e) => setDirection(e.target.value as 'one_way' | 'two_way')}
             >
-              <option value="one_way">单向 →</option>
-              <option value="two_way">双向 ↔</option>
+              <option value="one_way">{tr('单向 →', 'One-way →')}</option>
+              <option value="two_way">{tr('双向 ↔', 'Two-way ↔')}</option>
             </select>
             <select
               className="select"
@@ -597,7 +598,7 @@ export function OrgStructurePanel({
             >
               {departments.map((d) => (
                 <option key={d.id} value={d.id}>
-                  {d.name}（部门）
+                  {d.name}{tr('（部门）', ' (team)')}
                 </option>
               ))}
               {agents.map((a) => (
@@ -608,12 +609,12 @@ export function OrgStructurePanel({
             </select>
             <input
               className="input"
-              placeholder="渠道流转规则说明（如：代码提交后自动送审查部门）"
+              placeholder={tr('渠道流转规则说明（如：代码提交后自动送审查部门）', 'Channel rule (e.g. send commits to the Review team)')}
               value={rule}
               onChange={(e) => setRule(e.target.value)}
             />
             <button type="submit" className="btn btn-glass-tinted" style={{ whiteSpace: 'nowrap' }}>
-              <Plus size={12} /> 添加渠道
+              <Plus size={12} /> {tr('添加渠道', 'Add channel')}
             </button>
           </form>
 
@@ -642,13 +643,13 @@ export function OrgStructurePanel({
                       style={{ padding: '2px 8px', fontSize: 11 }}
                       onClick={() => onToggleChannel(ch.id)}
                     >
-                      {ch.enabled ? '已启用' : '已停用'}
+                      {ch.enabled ? tr('已启用', 'On') : tr('已停用', 'Off')}
                     </button>
                     <button
                       className="btn btn-ghost"
                       style={{ padding: 3 }}
                       onClick={() => onDeleteChannel(ch.id)}
-                      title="删除渠道"
+                      title={tr('删除渠道', 'Delete channel')}
                     >
                       <Trash2 size={12} />
                     </button>

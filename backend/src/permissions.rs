@@ -46,13 +46,20 @@ fn always_label(suggestions: &Value) -> String {
     let list = suggestions.as_array().map(Vec::as_slice).unwrap_or(&[]);
     let session_only = list.iter().all(|s| s.s("destination") == "session");
     if list.iter().any(|s| s.s("type") == "setMode" && s.s("mode") == "acceptEdits") {
-        return "这个会话里改文件都允许".into();
+        return crate::util::tr("这个会话里改文件都允许", "Allow all edits in this session").into();
     }
     let rule = list
         .iter()
         .flat_map(|s| s.arr("rules").iter())
         .map(|r| if r.s("ruleContent").is_empty() { r.s("toolName").to_string() } else { r.s("ruleContent").to_string() })
         .next();
+    if crate::util::is_en() {
+        let scope = if session_only { " in this session" } else { " from now on" };
+        return match rule {
+            Some(r) => format!("Always allow \"{}\"{scope}", crate::util::take_chars(&r, 24)),
+            None => format!("Always allow{scope}"),
+        };
+    }
     let scope = if session_only { "这个会话里" } else { "以后" };
     match rule {
         Some(r) => format!("{scope}「{}」都允许", crate::util::take_chars(&r, 24)),
@@ -99,16 +106,16 @@ pub fn create(store: &mut Store, body: &Value) -> Value {
 pub fn decide(store: &mut Store, body: &Value) -> Result<Value, String> {
     let behavior = body.s("behavior");
     if behavior != "allow" && behavior != "deny" {
-        return Err("behavior 只能是 allow 或 deny".into());
+        return Err(crate::util::tr("behavior 只能是 allow 或 deny", "behavior must be allow or deny").into());
     }
     let id = body.s("id").to_string();
     let now = crate::util::now_ms();
     let req = requests(store)
         .iter_mut()
         .find(|r| r.s("id") == id)
-        .ok_or_else(|| "这个请求已经结束了".to_string())?;
+        .ok_or_else(|| crate::util::tr("这个请求已经结束了", "This request has already ended").to_string())?;
     if req.s("status") != "pending" {
-        return Err("这个请求已经在别处回答过了".into());
+        return Err(crate::util::tr("这个请求已经在别处回答过了", "This request was already answered elsewhere").into());
     }
     let always = behavior == "allow" && body.t("always") && req.t("canAlways");
     req.set("status", "decided");
@@ -217,7 +224,7 @@ pub fn clear_on_start(store: &mut Store) {
 fn hook_output(client: &str, decision: &Value, suggestions: &Value) -> Value {
     let mut d = json!({ "behavior": decision.s("behavior") });
     if decision.s("behavior") == "deny" {
-        d["message"] = json!("用户在 EdgeDock 看板上拒绝了这个操作。");
+        d["message"] = json!(crate::util::tr("用户在 EdgeDock 看板上拒绝了这个操作。", "The user denied this action on the EdgeDock board."));
     } else if client == "claude" && decision.t("always") && suggestions.is_array() {
         d["updatedPermissions"] = suggestions.clone();
     }

@@ -185,6 +185,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: bin)
         proc.arguments = check ? ["connect", "--json", "--check"] : ["connect", "--json"]
+        var env = ProcessInfo.processInfo.environment
+        env["EDGEDOCK_LANG"] = appLangIsEnglish() ? "en" : "zh"
+        proc.environment = env
         let out = Pipe()
         proc.standardOutput = out
         proc.standardError = FileHandle.nullDevice
@@ -201,39 +204,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     @objc private func connectTools() {
         NSApp.activate(ignoringOtherApps: true)
         guard let found = runConnect(check: true) else {
-            showAlert("接入 AI 编程工具", "找不到 EdgeDock 的后台程序，请重新安装 App。")
+            showAlert(L("接入 AI 编程工具", "Connect AI coding tools"), L("找不到 EdgeDock 的后台程序，请重新安装 App。", "EdgeDock's background helper is missing. Please reinstall the app."))
             return
         }
         let tools = (found["tools"] as? [[String: Any]]) ?? []
         let installed = tools.filter { ($0["installed"] as? Bool) == true }
         if let warning = found["warning"] as? String {
-            showAlert("接入 AI 编程工具", warning)
+            showAlert(L("接入 AI 编程工具", "Connect AI coding tools"), warning)
             return
         }
         if installed.isEmpty {
             UserDefaults.standard.set(true, forKey: connectOfferedKey)
-            showAlert("接入 AI 编程工具", "这台 Mac 上没找到 Claude Code、Codex 或 Antigravity。装好其中任意一个后，再从菜单栏的 EdgeDock 图标里选「接入 AI 编程工具…」。")
+            showAlert(L("接入 AI 编程工具", "Connect AI coding tools"), L("这台 Mac 上没找到 Claude Code、Codex 或 Antigravity。装好其中任意一个后，再从菜单栏的 EdgeDock 图标里选「接入 AI 编程工具…」。", "Claude Code, Codex and Antigravity aren't installed on this Mac. Install any of them, then choose “Connect AI Coding Tools…” from the EdgeDock menu bar icon."))
             return
         }
         let list = tools.map { t -> String in
             let name = (t["name"] as? String) ?? ""
-            return ((t["installed"] as? Bool) == true) ? "✓ \(name)" : "– \(name)（未安装，跳过）"
+            return ((t["installed"] as? Bool) == true) ? "✓ \(name)" : L("– \(name)（未安装，跳过）", "– \(name) (not installed, skipped)")
         }.joined(separator: "\n")
         let ask = NSAlert()
-        ask.messageText = "把看板接入你的 AI 编程工具？"
-        ask.informativeText = "\(list)\n\n会让这些工具把进度、提问和额度报到 EdgeDock，并同步协作规则。Claude 和 Codex 要你批准的操作，也能直接在侧栏点「允许 / 拒绝」（看板没开时照常在原 App 里问你）。改动前会先备份原来的设置，已有的设置不动。"
-        ask.addButton(withTitle: "一键接入")
-        ask.addButton(withTitle: "以后再说")
+        ask.messageText = L("把看板接入你的 AI 编程工具？", "Connect EdgeDock to your AI coding tools?")
+        ask.informativeText = L("\(list)\n\n会让这些工具把进度、提问和额度报到 EdgeDock，并同步协作规则。Claude 和 Codex 要你批准的操作，也能直接在侧栏点「允许 / 拒绝」（看板没开时照常在原 App 里问你）。改动前会先备份原来的设置，已有的设置不动。", "\(list)\n\nThese tools will report progress, questions and usage to EdgeDock, and share the collaboration rules. When Claude or Codex needs your approval, you can Allow or Deny right from the rail (if EdgeDock isn't open, they ask in their own app as usual). Your current settings are backed up first and left as they are.")
+        ask.addButton(withTitle: L("一键接入", "Connect"))
+        ask.addButton(withTitle: L("以后再说", "Not Now"))
         let answer = ask.runModal()
         UserDefaults.standard.set(true, forKey: connectOfferedKey)
         guard answer == .alertFirstButtonReturn else { return }
 
         guard let done = runConnect(check: false) else {
-            showAlert("接入失败", "后台程序没能运行，请重新安装 App 后再试。")
+            showAlert(L("接入失败", "Couldn't connect"), L("后台程序没能运行，请重新安装 App 后再试。", "The background helper didn't run. Please reinstall the app and try again."))
             return
         }
         if let error = done["error"] as? String {
-            showAlert("还不能接入", error)
+            showAlert(L("还不能接入", "Can't connect yet"), error)
             return
         }
         var lines: [String] = []
@@ -247,15 +250,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             }
         }
         lines.append("")
-        lines.append("请重新打开这些 AI 工具（或新开一个会话），接入才会生效。")
-        showAlert(failed ? "部分接入没成功" : "已接入", lines.joined(separator: "\n"))
+        lines.append(L("请重新打开这些 AI 工具（或新开一个会话），接入才会生效。", "Reopen these AI tools (or start a new session) for the connection to take effect."))
+        showAlert(failed ? L("部分接入没成功", "Some connections failed") : L("已接入", "Connected"), lines.joined(separator: "\n"))
     }
 
     private func showAlert(_ title: String, _ text: String) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = text
-        alert.addButton(withTitle: "好")
+        alert.addButton(withTitle: L("好", "OK"))
         alert.runModal()
     }
 
@@ -285,22 +288,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let appMenuItem = NSMenuItem()
         mainMenu.addItem(appMenuItem)
         let appMenu = NSMenu()
-        appMenu.addItem(NSMenuItem(title: "关于 EdgeDock", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: ""))
-        appMenu.addItem(NSMenuItem(title: "接入 AI 编程工具…", action: #selector(connectTools), keyEquivalent: ""))
+        appMenu.addItem(NSMenuItem(title: L("关于 EdgeDock", "About EdgeDock"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: ""))
+        appMenu.addItem(NSMenuItem(title: L("接入 AI 编程工具…", "Connect AI Coding Tools…"), action: #selector(connectTools), keyEquivalent: ""))
         appMenu.addItem(NSMenuItem.separator())
-        appMenu.addItem(NSMenuItem(title: "退出 EdgeDock", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        appMenu.addItem(NSMenuItem(title: L("退出 EdgeDock", "Quit EdgeDock"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         appMenuItem.submenu = appMenu
 
         let editMenuItem = NSMenuItem()
         mainMenu.addItem(editMenuItem)
-        let editMenu = NSMenu(title: "编辑")
-        editMenu.addItem(NSMenuItem(title: "撤销", action: Selector(("undo:")), keyEquivalent: "z"))
-        editMenu.addItem(NSMenuItem(title: "重做", action: Selector(("redo:")), keyEquivalent: "Z"))
+        let editMenu = NSMenu(title: L("编辑", "Edit"))
+        editMenu.addItem(NSMenuItem(title: L("撤销", "Undo"), action: Selector(("undo:")), keyEquivalent: "z"))
+        editMenu.addItem(NSMenuItem(title: L("重做", "Redo"), action: Selector(("redo:")), keyEquivalent: "Z"))
         editMenu.addItem(NSMenuItem.separator())
-        editMenu.addItem(NSMenuItem(title: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
-        editMenu.addItem(NSMenuItem(title: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
-        editMenu.addItem(NSMenuItem(title: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
-        editMenu.addItem(NSMenuItem(title: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        editMenu.addItem(NSMenuItem(title: L("剪切", "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
+        editMenu.addItem(NSMenuItem(title: L("拷贝", "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        editMenu.addItem(NSMenuItem(title: L("粘贴", "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        editMenu.addItem(NSMenuItem(title: L("全选", "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
         editMenuItem.submenu = editMenu
 
         NSApp.mainMenu = mainMenu
@@ -320,19 +323,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
 
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "显示 / 隐藏窗口", action: #selector(toggleVisibility), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: L("显示 / 隐藏窗口", "Show / Hide Window"), action: #selector(toggleVisibility), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "贴边悬浮窗", action: #selector(switchToDock), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "收起为极简竖条", action: #selector(switchToCollapsed), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "切换左右贴边", action: #selector(toggleDockSide), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: L("贴边悬浮窗", "Dock to Edge"), action: #selector(switchToDock), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: L("收起为极简竖条", "Collapse to Slim Bar"), action: #selector(switchToCollapsed), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: L("切换左右贴边", "Switch Side"), action: #selector(toggleDockSide), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         // The full-screen workbench is hidden for now (see SHOW_FULL_MODE in src/App.tsx).
         // menu.addItem(NSMenuItem(title: "全屏工作台 · 组织架构", action: #selector(switchToOrg), keyEquivalent: ""))
         // menu.addItem(NSMenuItem(title: "全屏工作台 · 路线图谱", action: #selector(switchToGraph), keyEquivalent: ""))
         // menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "在浏览器中打开", action: #selector(openInBrowser), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "接入 AI 编程工具…", action: #selector(connectTools), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "退出 EdgeDock", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: L("在浏览器中打开", "Open in Browser"), action: #selector(openInBrowser), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: L("接入 AI 编程工具…", "Connect AI Coding Tools…"), action: #selector(connectTools), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: L("退出 EdgeDock", "Quit EdgeDock"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
     }
 
@@ -528,6 +531,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     // MARK: - WKScriptMessageHandler
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "edgedock", let body = message.body as? [String: Any] else { return }
+        // The page's language (it follows the system unless picked in its menu).
+        if let lang = body["lang"] as? String {
+            UserDefaults.standard.set(lang, forKey: "edgedockLang")
+            return
+        }
         // Voice input for the chat box: start / stop / toggle, answered through __edgedockVoice.
         if let command = body["voice"] as? String {
             // Which agent is being talked to decides whose dictation service is used.
@@ -751,7 +759,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         view.slot = sideDragArmed
             ? NSRect(x: goingLeft ? 6 : area.width - rail.width - 6, y: y, width: rail.width, height: rail.height)
             : nil
-        view.slotLabel = goingLeft ? "松手移到左侧" : "松手移到右侧"
+        view.slotLabel = goingLeft ? L("松手移到左侧", "Release to move left") : L("松手移到右侧", "Release to move right")
         view.needsDisplay = true
     }
 
@@ -909,6 +917,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 var env = ProcessInfo.processInfo.environment
                 env["EDGEDOCK_ROOT"] = projectDir
                 env["EDGEDOCK_PARENT_PIPE"] = "1"
+                env["EDGEDOCK_LANG"] = appLangIsEnglish() ? "en" : "zh"
                 var dataDir = URL(fileURLWithPath: projectDir).appendingPathComponent("data")
                 if self.isBundled {
                     // The backend picks the port (the default one when it is free).
@@ -960,6 +969,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             }
         }
     }
+}
+
+/// Chinese or English: what the board's page last picked, else the system's language.
+func L(_ zh: String, _ en: String) -> String {
+    return appLangIsEnglish() ? en : zh
+}
+
+func appLangIsEnglish() -> Bool {
+    if let set = UserDefaults.standard.string(forKey: "edgedockLang") { return set == "en" }
+    return !(Locale.preferredLanguages.first ?? "en").lowercased().hasPrefix("zh")
 }
 
 @main

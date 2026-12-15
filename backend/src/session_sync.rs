@@ -800,7 +800,7 @@ fn steps_from_items(items: &[Value], primary: &str, secondary: &str) -> Vec<Step
         .map(|it| Step {
             title: clean_short_title(
                 &first_truthy_str(&[it.at(primary), it.at(secondary)]),
-                "执行步骤",
+                crate::util::tr("执行步骤", "Step"),
                 42,
             ),
             status: map_step_status_value(it.at("status")),
@@ -897,22 +897,22 @@ fn describe_tool_call(name: &str, input: &Value) -> Option<String> {
     let base = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
     let short = |t: &str| u16_prefix(js_trim(t.lines().next().unwrap_or("")), 60).to_string();
     let text = match name {
-        "Bash" => format!("运行：{}", short(input.opt_s("description").unwrap_or_else(|| input.s("command")))),
-        "Read" => format!("读取 {}", base(input.s("file_path"))),
-        "Edit" | "MultiEdit" => format!("修改 {}", base(input.s("file_path"))),
-        "Write" => format!("写入 {}", base(input.s("file_path"))),
-        "NotebookEdit" => format!("修改 {}", base(input.s("notebook_path"))),
-        "Grep" | "Glob" => format!("搜索 {}", short(input.s("pattern"))),
-        "WebSearch" => format!("搜索网页：{}", short(input.s("query"))),
-        "WebFetch" => "读取网页".to_string(),
-        "Agent" | "Task" => format!("派子代理：{}", short(input.s("description"))),
-        "AskUserQuestion" => "等你回答问题".to_string(),
+        "Bash" => crate::trf!("运行：{}", "Running: {}", short(input.opt_s("description").unwrap_or_else(|| input.s("command")))),
+        "Read" => crate::trf!("读取 {}", "Reading {}", base(input.s("file_path"))),
+        "Edit" | "MultiEdit" => crate::trf!("修改 {}", "Editing {}", base(input.s("file_path"))),
+        "Write" => crate::trf!("写入 {}", "Writing {}", base(input.s("file_path"))),
+        "NotebookEdit" => crate::trf!("修改 {}", "Editing {}", base(input.s("notebook_path"))),
+        "Grep" | "Glob" => crate::trf!("搜索 {}", "Searching {}", short(input.s("pattern"))),
+        "WebSearch" => crate::trf!("搜索网页：{}", "Searching the web: {}", short(input.s("query"))),
+        "WebFetch" => crate::util::tr("读取网页", "Reading a web page").to_string(),
+        "Agent" | "Task" => crate::trf!("派子代理：{}", "Sub-agent: {}", short(input.s("description"))),
+        "AskUserQuestion" => crate::util::tr("等你回答问题", "Waiting for your answer").to_string(),
         "ToolSearch" | "TodoWrite" | "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" => return None,
         n if n.contains("ccd_turn__") || n.contains("edgedock__") || n.contains("vibeplan__") || n.contains("ccd_session__mark_chapter") => return None,
-        n if n.contains("computer-use__") => "操作电脑上的 App".to_string(),
-        n if n.contains("Browser__") || n.contains("claude-in-chrome__") => "操作浏览器".to_string(),
-        n if n.starts_with("mcp__") => format!("调用 {}", n.rsplit("__").next().unwrap_or(n)),
-        n => format!("调用 {n}"),
+        n if n.contains("computer-use__") => crate::util::tr("操作电脑上的 App", "Using an app on this Mac").to_string(),
+        n if n.contains("Browser__") || n.contains("claude-in-chrome__") => crate::util::tr("操作浏览器", "Using the browser").to_string(),
+        n if n.starts_with("mcp__") => crate::trf!("调用 {}", "Calling {}", n.rsplit("__").next().unwrap_or(n)),
+        n => crate::trf!("调用 {n}", "Calling {n}"),
     };
     Some(text)
 }
@@ -1270,7 +1270,7 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
                     let step = Step {
                         title: clean_short_title(
                             &first_truthy_str(&[input.at("subject"), input.at("description")]),
-                            "执行步骤",
+                            crate::util::tr("执行步骤", "Step"),
                             42,
                         ),
                         status: "pending",
@@ -2042,8 +2042,8 @@ fn list_agy(brain_dir: Option<String>, max_age_ms: f64, max_sessions: f64, clock
             provider: "antigravity",
             session_id: format!("agy-{name}"),
             raw_conversation_id: Some(name.clone()),
-            name: Some(clean_short_title(focus_or_prompt, "Antigravity 对话", 22)),
-            title: Some(clean_short_title(title_raw, "Antigravity 当前任务", 26)),
+            name: Some(clean_short_title(focus_or_prompt, crate::util::tr("Antigravity 对话", "Antigravity chat"), 22)),
+            title: Some(clean_short_title(title_raw, crate::util::tr("Antigravity 当前任务", "Antigravity task"), 26)),
             model: Some(parsed.model.clone()),
             status: status.to_string(),
             alive,
@@ -2298,8 +2298,8 @@ fn codex_session(
         None => clean_short_title(&parsed.last_user_prompt, "Codex", 20),
     };
     let title_fallback = match &cwd_base {
-        Some(base) => format!("{base} 任务"),
-        None => "Codex 任务".to_string(),
+        Some(base) => crate::trf!("{base} 任务", "{base} task"),
+        None => crate::util::tr("Codex 任务", "Codex task").to_string(),
     };
     Some(Session {
         provider: "codex",
@@ -2555,7 +2555,7 @@ fn ensure_milestone_and_epic(state: &mut Value) -> Option<Value> {
         state.arr_mut("milestones").push(json!({
             "id": "ms-auto",
             "code": "M1",
-            "title": "自动同步主线",
+            "title": crate::util::tr("自动同步主线", "Auto-synced work"),
             "order": 1,
             "status": "active",
         }));
@@ -2568,7 +2568,7 @@ fn ensure_milestone_and_epic(state: &mut Value) -> Option<Value> {
             epic.insert("milestoneId".into(), ms_id);
         }
         epic.insert("code".into(), "E1".into());
-        epic.insert("title".into(), "多端并发会话".into());
+        epic.insert("title".into(), crate::util::tr("多端并发会话", "Concurrent sessions").into());
         epic.insert("order".into(), 1.into());
         state.arr_mut("epics").push(Value::Object(epic));
     }
@@ -2700,7 +2700,7 @@ fn sync_real_subagents(
                 agent.insert("id".into(), id.clone().into());
                 agent.insert("name".into(), sub.name.clone().into());
                 agent.insert("role".into(), "sub".into());
-                agent.insert("title".into(), "子代理 · 自动发现".into());
+                agent.insert("title".into(), crate::util::tr("子代理 · 自动发现", "Sub-agent · auto-detected").into());
                 agent.insert("model".into(), model.into());
                 agent.insert("tier".into(), "balanced".into());
                 agent.insert("status".into(), "working".into());
@@ -2780,7 +2780,7 @@ fn auto_upsert_passive_track(state: &mut Value, session: &Session, clock: &Clock
             master.insert("id".into(), id.clone().into());
             master.insert("name".into(), desired_name.clone().into());
             master.insert("role".into(), "master".into());
-            master.insert("title".into(), format!("{label} 自动同步主控").into());
+            master.insert("title".into(), crate::trf!("{label} 自动同步主控", "{label} · auto-synced main").into());
             master.insert("tier".into(), "architect".into());
             master.insert("model".into(), desired_model.into());
             master.insert("status".into(), if is_busy { "working" } else { "idle" }.into());
@@ -2822,7 +2822,7 @@ fn auto_upsert_passive_track(state: &mut Value, session: &Session, clock: &Clock
     track.insert("title".into(), track_title.clone().into());
     track.insert(
         "description".into(),
-        format!("自动发现的 {} 实时会话（无需手动调用 MCP）", session.provider).into(),
+        crate::trf!("自动发现的 {} 实时会话（无需手动调用 MCP）", "Live {} session, detected automatically (no MCP call needed)", session.provider).into(),
     );
     track.insert("status".into(), "running".into());
     if let Some(master_id) = &master_id {
@@ -2966,7 +2966,7 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
                 None => {
                     let fallback = match s.cwd.as_deref().filter(|c| !c.is_empty()) {
                         Some(cwd) => node_basename(cwd, None),
-                        None => "Claude 会话".to_string(),
+                        None => crate::util::tr("Claude 会话", "Claude session").to_string(),
                     };
                     clean_short_title(&tail.plan.last_user_prompt, &fallback, 34)
                 }
@@ -3617,7 +3617,7 @@ pub fn forward_chat_to_claude_session(harness_session: &Value, message: &str, op
     if matches!(live, Some(s) if s.status != "idle") {
         return json!({
             "mode": "busy",
-            "reason": format!("主控会话 {} 正在执行中，消息已转入通信总线防冲突", u16_prefix(&sid, 8)),
+            "reason": crate::trf!("主控会话 {} 正在执行中，消息已转入通信总线防冲突", "Session {} is busy; the message went to the bus so they don't collide", u16_prefix(&sid, 8)),
         });
     }
 
@@ -3784,7 +3784,7 @@ pub fn cli_session_forward_target(harness_session: &Value, options: &Value) -> O
         _ => return None,
     };
     if live.iter().any(|s| s.session_id == sid && s.status != "idle") {
-        return Some(Err(format!("{label} 会话正在执行中，没有打断它；等它停下来后再发一次")));
+        return Some(Err(crate::trf!("{label} 会话正在执行中，没有打断它；等它停下来后再发一次", "The {label} session is busy; didn't interrupt it. Send again once it stops.")));
     }
     bin.map(Ok)
 }
@@ -3960,7 +3960,7 @@ fn antigravity_live(home: &str) -> HashMap<String, (Value, Value)> {
 /// `answers[i]` = `{ selected: [option labels], other: text }` for question i.
 pub fn answer_antigravity_question(pending: &Value, answers: &Value, options: &Value) -> Result<(), String> {
     let Some((port, token)) = antigravity_hubs(&home_base(options)).into_iter().next() else {
-        return Err("Antigravity 没在运行".to_string());
+        return Err(crate::util::tr("Antigravity 没在运行", "Antigravity isn't running").to_string());
     };
     let responses: Vec<Value> = pending
         .arr("questions")
@@ -4024,27 +4024,30 @@ pub fn deliver_mid_task(harness_session: &Value, message: &str, options: &Value)
                 ],
             )
         });
-        let Some(bin) = bin else { return Err("这台电脑上没找到 Codex 的命令行".to_string()) };
+        let Some(bin) = bin else { return Err(crate::util::tr("这台电脑上没找到 Codex 的命令行", "No Codex command line on this Mac").to_string()) };
         let res = run_forward_cli(&bin, &["queue", "--thread", raw_id, "--message", message], None, 60_000);
         if res.s("mode") != "resumed" {
             return Err(res.s("error").to_string());
         }
         return Ok(match codex_follow_up_mode(&home).as_str() {
-            "queue" => "Codex 正在执行任务，已按它的设置排上队，这一步做完会接着处理。".to_string(),
-            _ => "Codex 的设置是在任务中补发，但它的会话只能在 Codex 自己的窗口里补发；从看板只能排队：已排上队，这一步做完会接着处理。"
-                .to_string(),
+            "queue" => crate::util::tr("Codex 正在执行任务，已按它的设置排上队，这一步做完会接着处理。", "Codex is busy; queued per its settings and it'll pick this up after the current step.").to_string(),
+            _ => crate::util::tr(
+                "Codex 的设置是在任务中补发，但它的会话只能在 Codex 自己的窗口里补发；从看板只能排队：已排上队，这一步做完会接着处理。",
+                "Codex is set to steer mid-task, but that only works from its own window; from the board it can only queue. Queued; it'll pick this up after the current step.",
+            )
+            .to_string(),
         });
     }
     let hubs = antigravity_hubs(&home);
     if hubs.is_empty() {
-        return Err("Antigravity 没在运行".to_string());
+        return Err(crate::util::tr("Antigravity 没在运行", "Antigravity isn't running").to_string());
     }
     let body = json!({ "cascadeId": raw_id, "items": [{ "text": message }] });
     let mut last = String::new();
     for (port, token) in hubs {
         let url = format!("http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage");
         match ureq::post(&url).set("x-codeium-csrf-token", &token).timeout(Duration::from_secs(20)).send_json(body.clone()) {
-            Ok(_) => return Ok("已交给 Antigravity，按它自己的设置处理（排队或在当前任务里补发）。".to_string()),
+            Ok(_) => return Ok(crate::util::tr("已交给 Antigravity，按它自己的设置处理（排队或在当前任务里补发）。", "Handed to Antigravity; it'll queue it or steer the current task per its own settings.").to_string()),
             Err(ureq::Error::Status(code, resp)) => {
                 last = format!("{code} {}", u16_prefix(&resp.into_string().unwrap_or_default(), 200));
             }

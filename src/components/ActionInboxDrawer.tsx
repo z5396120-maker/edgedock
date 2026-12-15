@@ -1,5 +1,6 @@
 import { AlertTriangle, CheckCircle2, X } from 'lucide-react';
 import type { Agent, NotificationItem, Track } from '../types';
+import { tr } from '../i18n';
 
 interface ActionInboxDrawerProps {
   open: boolean;
@@ -30,9 +31,9 @@ export function ActionInboxDrawer({
       <div className="drawer" onClick={(e) => e.stopPropagation()}>
         <div className="panel-header">
           <div>
-            <div style={{ fontWeight: 700, fontSize: 15 }}>待处理反馈收件箱</div>
+            <div style={{ fontWeight: 700, fontSize: 15 }}>{tr('待处理反馈收件箱', 'Inbox')}</div>
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              所有需要人工拍板或验收的任务条线都会汇总在这里
+              {tr('所有需要人工拍板或验收的任务条线都会汇总在这里', 'Everything waiting on your decision or review shows up here')}
             </div>
           </div>
           <button className="btn btn-ghost" onClick={onClose}>
@@ -41,10 +42,10 @@ export function ActionInboxDrawer({
         </div>
 
         <div className="panel-body">
-          <div className="sidebar-title">待你处理 ({pending.length})</div>
+          <div className="sidebar-title">{tr('待你处理', 'Waiting on you')} ({pending.length})</div>
           {pending.length === 0 ? (
             <div style={{ color: 'var(--text-muted)', fontSize: 12, padding: '12px 0' }}>
-              当前没有卡住或待验收的任务，所有 Agent 正在自主推进中。
+              {tr('当前没有卡住或待验收的任务，所有 Agent 正在自主推进中。', 'Nothing is blocked or waiting for review. All agents are working on their own.')}
             </div>
           ) : (
             pending.map((item) => {
@@ -83,7 +84,7 @@ export function ActionInboxDrawer({
                     }}
                   >
                     <span>
-                      发起者：{agent?.name || 'Agent'} · {agent?.model || ''}
+                      {tr('发起者：', 'From: ')}{agent?.name || 'Agent'} · {agent?.model || ''}
                       {track ? ` · ${track.code} v${track.version}` : ''}
                     </span>
                     <button
@@ -94,7 +95,7 @@ export function ActionInboxDrawer({
                         onClose();
                       }}
                     >
-                      立即处理
+                      {tr('立即处理', 'Open')}
                     </button>
                   </div>
                 </div>
@@ -105,7 +106,7 @@ export function ActionInboxDrawer({
           {resolved.length > 0 && (
             <>
               <div className="sidebar-title" style={{ marginTop: 10 }}>
-                近期已处理 ({resolved.length})
+                {tr('近期已处理', 'Recently handled')} ({resolved.length})
               </div>
               {resolved.map((item) => (
                 <div key={item.id} className="log-item" style={{ opacity: 0.7 }}>

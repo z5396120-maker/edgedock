@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { PendingQuestion } from '../types';
+import { tr } from '../i18n';
 
 const RECOMMENDED = /\s*[(（]\s*(recommended|推荐)\s*[)）]\s*/i;
 
@@ -51,15 +52,20 @@ export function QuestionCard({
   };
 
   const submit = () => {
-    const lines = qs.map((item, i) => `「${item.header || `问题 ${i + 1}`}」${item.question}\n→ ${answerOf(i).join('、') || '（未选）'}`);
+    const lines = qs.map((item, i) =>
+      tr(
+        `「${item.header || `问题 ${i + 1}`}」${item.question}\n→ ${answerOf(i).join('、') || '（未选）'}`,
+        `[${item.header || `Question ${i + 1}`}] ${item.question}\n→ ${answerOf(i).join(', ') || '(no answer)'}`
+      )
+    );
     onSubmit(
-      `我在 EdgeDock 里回答了你的选择题：\n${lines.join('\n')}`,
+      tr(`我在 EdgeDock 里回答了你的选择题：\n${lines.join('\n')}`, `I answered your questions in EdgeDock:\n${lines.join('\n')}`),
       qs.map((_, i) => ({ selected: picked[i], other: other[i].trim() }))
     );
   };
 
   return (
-    <section className="ask-card" aria-label="等你回答的选择题">
+    <section className="ask-card" aria-label={tr('等你回答的选择题', 'Questions waiting for your answer')}>
       {qs.length > 1 && (
         <div className="ask-tabs" role="tablist">
           {qs.map((item, i) => (
@@ -71,7 +77,7 @@ export function QuestionCard({
               className={`ask-tab ${i === at ? 'is-on' : ''} ${answerOf(i).length ? 'is-done' : ''}`}
               onClick={() => setAt(i)}
             >
-              {item.header || `问题 ${i + 1}`}
+              {item.header || tr(`问题 ${i + 1}`, `Question ${i + 1}`)}
             </button>
           ))}
         </div>
@@ -96,7 +102,7 @@ export function QuestionCard({
               <span className="ask-text">
                 <span className="ask-label">
                   {opt.label.replace(RECOMMENDED, '')}
-                  {recommended && <span className="ask-rec">推荐</span>}
+                  {recommended && <span className="ask-rec">{tr('推荐', 'Recommended')}</span>}
                 </span>
                 {opt.description && <span className="ask-desc">{opt.description}</span>}
               </span>
@@ -107,7 +113,7 @@ export function QuestionCard({
           <span className="ask-key">{q.options.length + 1}</span>
           <input
             value={other[at]}
-            placeholder="其他，直接写你的想法…"
+            placeholder={tr('其他，直接写你的想法…', 'Something else? Type your answer…')}
             onChange={(e) => {
               const v = e.target.value;
               setOther((all) => all.map((t, i) => (i === at ? v : t)));
@@ -124,42 +130,42 @@ export function QuestionCard({
             <button
               type="button"
               className="ask-other-send"
-              aria-label={last ? '发送回答' : '下一题'}
-              title={last ? '发送回答（回车）' : '下一题（回车）'}
+              aria-label={last ? tr('发送回答', 'Send answer') : tr('下一题', 'Next question')}
+              title={last ? tr('发送回答（回车）', 'Send answer (Return)') : tr('下一题（回车）', 'Next question (Return)')}
               disabled={disabled || (last && !allAnswered)}
               onClick={(e) => {
                 e.preventDefault();
                 advance();
               }}
             >
-              {last ? '发送' : '下一题'}
+              {last ? tr('发送', 'Send') : tr('下一题', 'Next')}
             </button>
           )}
         </label>}
       </div>
       {answerIn ? (
       <div className="ask-foot">
-        <span className="ask-hint">{answerIn.app} 的选择题只能在 {answerIn.app} 里点选，这里先看题</span>
+        <span className="ask-hint">{tr(`${answerIn.app} 的选择题只能在 ${answerIn.app} 里点选，这里先看题`, `${answerIn.app} questions can only be answered in ${answerIn.app}. You can read them here.`)}</span>
         {at > 0 && (
           <button type="button" className="ask-btn" onClick={() => setAt(at - 1)}>
-            上一题
+            {tr('上一题', 'Back')}
           </button>
         )}
         {!last && (
           <button type="button" className="ask-btn" onClick={() => setAt(at + 1)}>
-            下一题
+            {tr('下一题', 'Next')}
           </button>
         )}
         <button type="button" className="ask-btn is-primary" onClick={answerIn.open}>
-          去 {answerIn.app} 回答
+          {tr(`去 ${answerIn.app} 回答`, `Answer in ${answerIn.app}`)}
         </button>
       </div>
       ) : (
       <div className="ask-foot">
-        <span className="ask-hint">{q.multiSelect ? '可多选' : '单选'} · 回答会送回原会话</span>
+        <span className="ask-hint">{q.multiSelect ? tr('可多选', 'Pick any') : tr('单选', 'Pick one')} · {tr('回答会送回原会话', 'Your answer goes back to the session')}</span>
         {at > 0 && (
           <button type="button" className="ask-btn" onClick={() => setAt(at - 1)}>
-            上一题
+            {tr('上一题', 'Back')}
           </button>
         )}
         {last ? (
@@ -169,11 +175,11 @@ export function QuestionCard({
             disabled={disabled || !allAnswered}
             onClick={submit}
           >
-            提交
+            {tr('提交', 'Submit')}
           </button>
         ) : (
           <button type="button" className="ask-btn is-primary" disabled={!ready} onClick={() => setAt(at + 1)}>
-            下一题
+            {tr('下一题', 'Next')}
           </button>
         )}
       </div>

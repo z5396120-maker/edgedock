@@ -198,7 +198,7 @@ fn format_duration_ms(diff_ms: f64) -> String {
         return "NaNm".to_string();
     }
     if mins_left == 0.0 {
-        return "已重置".to_string();
+        return crate::util::tr("已重置", "reset").to_string();
     }
     let mins_left = mins_left.min(9.0e15) as i64;
     let days = mins_left / 1440;
@@ -215,13 +215,13 @@ fn format_duration_ms(diff_ms: f64) -> String {
 
 fn format_reset_countdown(resets_at_sec: &Value, now_ms: f64) -> String {
     if !truthy(resets_at_sec) || !to_num(resets_at_sec).is_finite() {
-        return "5h 滚动窗口".to_string();
+        return crate::util::tr("5h 滚动窗口", "5h rolling window").to_string();
     }
     let diff_ms = to_num(resets_at_sec) * 1000.0 - now_ms;
     if diff_ms <= 0.0 {
-        return "已重置".to_string();
+        return crate::util::tr("已重置", "reset").to_string();
     }
-    format!("{}后重置", format_duration_ms(diff_ms))
+    crate::trf!("{}后重置", "resets in {}", format_duration_ms(diff_ms))
 }
 
 fn format_tokens_compact(tokens: f64) -> String {
@@ -748,21 +748,22 @@ fn parse_codex_telemetry(codex_dir: Option<&Path>, now_ms: f64) -> CodexTelemetr
         .map(|m| match (official, primary_rem) {
             (Some(limits), Some(primary_rem)) => {
                 let remaining_label = match secondary_rem {
-                    Some(secondary_rem) => format!(
+                    Some(secondary_rem) => crate::trf!(
                         "5h 余 {}% · 7d 余 {}%",
+                        "5h {}% left · 7d {}% left",
                         fmt_num(primary_rem),
                         fmt_num(secondary_rem)
                     ),
-                    None => format!("5h 余 {}%", fmt_num(primary_rem)),
+                    None => crate::trf!("5h 余 {}%", "5h {}% left", fmt_num(primary_rem)),
                 };
                 let reset_label = if primary_expired {
-                    "5h 已重置".to_string()
+                    crate::util::tr("5h 已重置", "5h reset").to_string()
                 } else {
                     format_reset_countdown(&limits.primary_resets_at, now_ms)
                 };
                 let mut row = quota_row(
                     &m.model,
-                    "OpenAI Codex (实返)",
+                    crate::util::tr("OpenAI Codex (实返)", "OpenAI Codex (live)"),
                     "provider",
                     num(primary_rem),
                     remaining_label,
@@ -792,11 +793,11 @@ fn parse_codex_telemetry(codex_dir: Option<&Path>, now_ms: f64) -> CodexTelemetr
             }
             _ => quota_row(
                 &m.model,
-                "OpenAI Codex (仅实测用量)",
+                crate::util::tr("OpenAI Codex (仅实测用量)", "OpenAI Codex (measured usage only)"),
                 "usage_only",
                 Value::Null,
                 format!("5h {} tok", format_tokens_compact(m.tokens_5h)),
-                "未返回剩余%".to_string(),
+                crate::util::tr("未返回剩余%", "no % reported").to_string(),
                 m.usage_last_hour_tokens,
                 m.usage_last_hour_calls,
                 &m.hourly_buckets,
@@ -980,16 +981,16 @@ fn parse_antigravity_telemetry(brain_dir: &Path, now_ms: f64) -> AntigravityTele
             match live_pct {
                 Some(pct) => {
                     let reset_label = if m.quota_resets_at_ms != 0.0 {
-                        format!("{}后重置", format_duration_ms(m.quota_resets_at_ms - now_ms))
+                        crate::trf!("{}后重置", "resets in {}", format_duration_ms(m.quota_resets_at_ms - now_ms))
                     } else {
-                        "官方实返".to_string()
+                        crate::util::tr("官方实返", "official").to_string()
                     };
                     quota_row(
                         &m.model,
-                        "Google Antigravity (实返)",
+                        crate::util::tr("Google Antigravity (实返)", "Google Antigravity (live)"),
                         "provider",
                         num(pct),
-                        format!("官方余 {}% · {}", fmt_num(pct), reset_label),
+                        crate::trf!("官方余 {}% · {}", "{}% left (official) · {}", fmt_num(pct), reset_label),
                         reset_label,
                         m.usage_last_hour_tokens,
                         m.usage_last_hour_calls,
@@ -999,11 +1000,11 @@ fn parse_antigravity_telemetry(brain_dir: &Path, now_ms: f64) -> AntigravityTele
                 }
                 None => quota_row(
                     &m.model,
-                    "Google Antigravity (实测用量)",
+                    crate::util::tr("Google Antigravity (实测用量)", "Google Antigravity (measured usage)"),
                     "usage_only",
                     Value::Null,
                     format!("5h {} tok", format_tokens_compact(m.tokens_5h)),
-                    "未触发低额告警".to_string(),
+                    crate::util::tr("未触发低额告警", "no low-quota warning").to_string(),
                     m.usage_last_hour_tokens,
                     m.usage_last_hour_calls,
                     &m.hourly_buckets,
@@ -1152,24 +1153,24 @@ pub fn refresh_agy_usage(min_gap_ms: f64) {
 fn agy_usage_rows(usage: &AgyUsage, now_ms: f64) -> Vec<Value> {
     let live = |id: &str| usage.windows.iter().find(|w| w.id == id && w.resets_at_ms > now_ms);
     let mut rows = Vec::new();
-    for (prefix, model) in [("gemini", "Gemini 模型"), ("3p", "Claude / GPT 模型")] {
+    for (prefix, model) in [("gemini", crate::util::tr("Gemini 模型", "Gemini models")), ("3p", crate::util::tr("Claude / GPT 模型", "Claude / GPT models"))] {
         let five = live(&format!("{prefix}-5h"));
         let week = live(&format!("{prefix}-weekly"));
         let Some(main) = five.or(week) else { continue };
         let mut parts = Vec::new();
         if let Some(w) = five {
-            parts.push(format!("5h 余 {}%", fmt_num(w.remaining_pct)));
+            parts.push(crate::trf!("5h 余 {}%", "5h {}% left", fmt_num(w.remaining_pct)));
         }
         if let Some(w) = week {
-            parts.push(format!("7d 余 {}%", fmt_num(w.remaining_pct)));
+            parts.push(crate::trf!("7d 余 {}%", "7d {}% left", fmt_num(w.remaining_pct)));
         }
         let mut row = quota_row(
             model,
-            "Google Antigravity (官方 usage)",
+            crate::util::tr("Google Antigravity (官方 usage)", "Google Antigravity (official usage)"),
             "provider",
             num(main.remaining_pct),
             parts.join(" · "),
-            format!("{}后重置", format_duration_ms(main.resets_at_ms - now_ms)),
+            crate::trf!("{}后重置", "resets in {}", format_duration_ms(main.resets_at_ms - now_ms)),
             0.0,
             0.0,
             &[0.0; 6],
@@ -1422,10 +1423,10 @@ pub fn run_statusline() -> i32 {
     let now_ms = util::now_ms() as f64;
     let mut parts = Vec::new();
     if let Some((rem, _)) = live_window(limits.at("five_hour"), now_ms) {
-        parts.push(format!("5h 余 {}%", fmt_num(rem)));
+        parts.push(crate::trf!("5h 余 {}%", "5h {}% left", fmt_num(rem)));
     }
     if let Some((rem, _)) = live_window(limits.at("seven_day"), now_ms) {
-        parts.push(format!("7d 余 {}%", fmt_num(rem)));
+        parts.push(crate::trf!("7d 余 {}%", "7d {}% left", fmt_num(rem)));
     }
     if !parts.is_empty() {
         println!("{}", parts.join(" · "));
@@ -1530,11 +1531,11 @@ fn parse_claude_telemetry(claude_dir: Option<&Path>, limits_file: Option<&Path>,
     }
     let mut row = quota_row(
         &by_usage[0].model,
-        "Anthropic (实测用量 · 无官方%)",
+        crate::util::tr("Anthropic (实测用量 · 无官方%)", "Anthropic (measured usage · no official %)"),
         "usage_only",
         Value::Null,
-        format!("5h 已用 {}", format_tokens_compact(tokens_5h)),
-        "Anthropic 本地未下发%".to_string(),
+        crate::trf!("5h 已用 {}", "5h used {}", format_tokens_compact(tokens_5h)),
+        crate::util::tr("Anthropic 本地未下发%", "Anthropic sent no % locally").to_string(),
         usage_tokens,
         usage_calls,
         &buckets,
@@ -1552,7 +1553,7 @@ fn parse_claude_telemetry(claude_dir: Option<&Path>, limits_file: Option<&Path>,
     row.set("mergedModels", Value::Array(merged_models));
     if let Some(limits) = limits_file.and_then(|path| read_claude_rate_limits(path, now_ms)) {
         let reset_label = format_reset_countdown(&num(limits.five_hour_resets_at), now_ms);
-        row.set("provider", Value::from("Anthropic (实返)"));
+        row.set("provider", Value::from(crate::util::tr("Anthropic (实返)", "Anthropic (live)")));
         row.set("quotaKind", Value::from("provider"));
         row.set("remainingPct", num(limits.five_hour_rem));
         if limits.captured_at_ms > 0.0 {
@@ -1561,8 +1562,8 @@ fn parse_claude_telemetry(claude_dir: Option<&Path>, limits_file: Option<&Path>,
         row.set(
             "remainingLabel",
             Value::from(match limits.seven_day_rem {
-                Some(week) => format!("5h 余 {}% · 7d 余 {}%", fmt_num(limits.five_hour_rem), fmt_num(week)),
-                None => format!("5h 余 {}%", fmt_num(limits.five_hour_rem)),
+                Some(week) => crate::trf!("5h 余 {}% · 7d 余 {}%", "5h {}% left · 7d {}% left", fmt_num(limits.five_hour_rem), fmt_num(week)),
+                None => crate::trf!("5h 余 {}%", "5h {}% left", fmt_num(limits.five_hour_rem)),
             }),
         );
         row.set("resetLabel", Value::from(reset_label));

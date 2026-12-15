@@ -63,7 +63,7 @@ final class VoiceInput: NSObject, URLSessionDataDelegate {
         AVCaptureDevice.requestAccess(for: .audio) { granted in
             DispatchQueue.main.async {
                 guard granted else {
-                    self.emit("error", message: "没有麦克风权限：请在 系统设置 › 隐私与安全性 › 麦克风 里允许 EdgeDock")
+                    self.emit("error", message: L("没有麦克风权限：请在 系统设置 › 隐私与安全性 › 麦克风 里允许 EdgeDock", "No microphone access. Allow EdgeDock in System Settings › Privacy & Security › Microphone."))
                     return
                 }
                 self.begin(client: client)
@@ -105,18 +105,18 @@ final class VoiceInput: NSObject, URLSessionDataDelegate {
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0 else {
-            emit("error", message: "没有找到可用的麦克风")
+            emit("error", message: L("没有找到可用的麦克风", "No microphone found."))
             return
         }
         converter = AVAudioConverter(from: format, to: pcmFormat)
         var note = ""
         switch client.lowercased() {
         case "codex":
-            if let auth = Self.codexAuth() { connect(.codex) { self.openCodex(auth) } } else { note = "没找到 Codex 登录，已改用苹果本机识别"; useApple() }
+            if let auth = Self.codexAuth() { connect(.codex) { self.openCodex(auth) } } else { note = L("没找到 Codex 登录，已改用苹果本机识别", "Not signed in to Codex. Using Apple's on-device dictation instead."); useApple() }
         case "agy", "antigravity":
-            if let hub = Self.antigravityHub() { agy = hub; connect(.antigravity) { self.openAgy() } } else { note = "Antigravity 没在运行，已改用苹果本机识别"; useApple() }
+            if let hub = Self.antigravityHub() { agy = hub; connect(.antigravity) { self.openAgy() } } else { note = L("Antigravity 没在运行，已改用苹果本机识别", "Antigravity isn't running. Using Apple's on-device dictation instead."); useApple() }
         default:
-            if let token = Self.claudeToken() { connect(.claude) { self.openClaude(token: token) } } else { note = "没找到 Claude Code 登录，已改用苹果本机识别"; useApple() }
+            if let token = Self.claudeToken() { connect(.claude) { self.openClaude(token: token) } } else { note = L("没找到 Claude Code 登录，已改用苹果本机识别", "Not signed in to Claude Code. Using Apple's on-device dictation instead."); useApple() }
         }
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
             self?.feed(buffer)
@@ -125,7 +125,7 @@ final class VoiceInput: NSObject, URLSessionDataDelegate {
             engine.prepare()
             try engine.start()
         } catch {
-            emit("error", message: "麦克风启动失败：\(error.localizedDescription)")
+            emit("error", message: L("麦克风启动失败：\(error.localizedDescription)", "Couldn't start the microphone: \(error.localizedDescription)"))
             teardown()
             return
         }
@@ -237,7 +237,7 @@ final class VoiceInput: NSObject, URLSessionDataDelegate {
         let name = Self.names[provider] ?? ""
         closeLinks()
         useApple()
-        emit("listening", message: "\(name) 语音暂时连不上，已改用苹果本机识别")
+        emit("listening", message: L("\(name) 语音暂时连不上，已改用苹果本机识别", "Can't reach \(name) voice right now. Using Apple's on-device dictation instead."))
     }
 
     // MARK: - Claude dictation
@@ -531,13 +531,13 @@ final class VoiceInput: NSObject, URLSessionDataDelegate {
             DispatchQueue.main.async {
                 guard self.generation == gen else { return }
                 guard status == .authorized else {
-                    self.emit("error", message: "没有语音识别权限：请在 系统设置 › 隐私与安全性 › 语音识别 里允许 EdgeDock")
+                    self.emit("error", message: L("没有语音识别权限：请在 系统设置 › 隐私与安全性 › 语音识别 里允许 EdgeDock", "No speech recognition access. Allow EdgeDock in System Settings › Privacy & Security › Speech Recognition."))
                     self.teardown()
                     return
                 }
                 let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
                 guard let recognizer, recognizer.isAvailable else {
-                    self.emit("error", message: "本机语音识别不可用")
+                    self.emit("error", message: L("本机语音识别不可用", "On-device speech recognition isn't available."))
                     self.teardown()
                     return
                 }

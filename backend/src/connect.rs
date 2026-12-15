@@ -38,7 +38,7 @@ pub fn run(args: &[String]) -> i32 {
         for tool in report["tools"].as_array().into_iter().flatten() {
             let name = tool["name"].as_str().unwrap_or("");
             if !tool["installed"].as_bool().unwrap_or(false) {
-                println!("[SKIP] {name}: 未安装");
+                println!("[SKIP] {name}: {}", crate::util::tr("未安装", "not installed"));
                 continue;
             }
             for step in tool["steps"].as_array().into_iter().flatten() {
@@ -58,7 +58,7 @@ fn server_bin() -> Result<String, String> {
     // Opened straight from the disk image or the Downloads quarantine copy: that path is gone
     // after a restart, and every tool would point at nothing.
     if path.starts_with("/Volumes/") || path.contains("/AppTranslocation/") {
-        return Err("请先把 EdgeDock 拖进「应用程序」文件夹，从那里打开后再接入。".to_string());
+        return Err(crate::util::tr("请先把 EdgeDock 拖进「应用程序」文件夹，从那里打开后再接入。", "Move EdgeDock to the Applications folder, open it from there, then connect again.").to_string());
     }
     Ok(path)
 }
@@ -93,24 +93,24 @@ fn connect(home: &Path, check: bool) -> Value {
     };
     tool("claude", "Claude Code", claude, &|| {
         vec![
-            step("登记看板", register_claude(&home.join(".claude.json"), &bin)),
-            step("额度读数", claude_status_line(&home.join(".claude").join("settings.json"), &bin)),
-            step("在看板上批准操作", claude_permission_hook(&home.join(".claude").join("settings.json"), &bin)),
-            step("协作规则", sync_rules(&home.join(".claude").join("CLAUDE.md"))),
+            step(crate::util::tr("登记看板", "Register with board"), register_claude(&home.join(".claude.json"), &bin)),
+            step(crate::util::tr("额度读数", "Quota readout"), claude_status_line(&home.join(".claude").join("settings.json"), &bin)),
+            step(crate::util::tr("在看板上批准操作", "Approve actions on board"), claude_permission_hook(&home.join(".claude").join("settings.json"), &bin)),
+            step(crate::util::tr("协作规则", "Collaboration rules"), sync_rules(&home.join(".claude").join("CLAUDE.md"))),
         ]
     });
     tool("codex", "Codex", codex, &|| {
         vec![
-            step("登记看板", register_codex(&home.join(".codex").join("config.toml"), &bin)),
-            step("在看板上批准操作", codex_permission_hook(&home.join(".codex").join("config.toml"), &bin)),
-            step("信任批准钩子", trust_codex_hook(home)),
-            step("协作规则", sync_rules(&home.join(".codex").join("AGENTS.md"))),
+            step(crate::util::tr("登记看板", "Register with board"), register_codex(&home.join(".codex").join("config.toml"), &bin)),
+            step(crate::util::tr("在看板上批准操作", "Approve actions on board"), codex_permission_hook(&home.join(".codex").join("config.toml"), &bin)),
+            step(crate::util::tr("信任批准钩子", "Trust approval hook"), trust_codex_hook(home)),
+            step(crate::util::tr("协作规则", "Collaboration rules"), sync_rules(&home.join(".codex").join("AGENTS.md"))),
         ]
     });
     tool("antigravity", "Antigravity / Gemini", gemini, &|| {
         vec![
-            step("登记看板", register_gemini(&home.join(".gemini").join("config").join("mcp_config.json"), &bin)),
-            step("协作规则", sync_rules(&home.join(".gemini").join("GEMINI.md"))),
+            step(crate::util::tr("登记看板", "Register with board"), register_gemini(&home.join(".gemini").join("config").join("mcp_config.json"), &bin)),
+            step(crate::util::tr("协作规则", "Collaboration rules"), sync_rules(&home.join(".gemini").join("GEMINI.md"))),
         ]
     });
     out.insert("tools".into(), json!(tools));
@@ -138,7 +138,7 @@ fn backup_once(path: &Path) -> Result<(), String> {
     }
     let bak = PathBuf::from(format!("{}.edgedock.bak", path.display()));
     if !bak.exists() {
-        fs::copy(path, &bak).map_err(|e| format!("备份 {} 失败：{e}", path.display()))?;
+        fs::copy(path, &bak).map_err(|e| crate::trf!("备份 {} 失败：{e}", "Couldn't back up {}: {e}", path.display()))?;
     }
     Ok(())
 }
@@ -150,20 +150,20 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let path = real.as_path();
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("建不了 {}：{e}", dir.display()))?;
+        fs::create_dir_all(dir).map_err(|e| crate::trf!("建不了 {}：{e}", "Couldn't create {}: {e}", dir.display()))?;
     }
     if fs::read_to_string(path).ok().as_deref() == Some(text) {
         return Ok(());
     }
     backup_once(path)?;
     let tmp = PathBuf::from(format!("{}.edgedock-tmp{}", path.display(), std::process::id()));
-    fs::write(&tmp, text).map_err(|e| format!("写不了 {}：{e}", path.display()))?;
+    fs::write(&tmp, text).map_err(|e| crate::trf!("写不了 {}：{e}", "Couldn't write {}: {e}", path.display()))?;
     // Same permissions as before; a new settings file is private to the user.
     let mode = fs::metadata(path).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o600);
     let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("写不了 {}：{e}", path.display())
+        crate::trf!("写不了 {}：{e}", "Couldn't write {}: {e}", path.display())
     })
 }
 
@@ -173,14 +173,14 @@ fn read_json_object(path: &Path) -> Result<Map<String, Value>, String> {
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
-        Err(err) => return Err(format!("读不了 {}：{err}", path.display())),
+        Err(err) => return Err(crate::trf!("读不了 {}：{err}", "Couldn't read {}: {err}", path.display())),
     };
     if raw.trim().is_empty() {
         return Ok(Map::new());
     }
     match serde_json::from_str::<Value>(&raw) {
         Ok(Value::Object(map)) => Ok(map),
-        _ => Err(format!("{} 不是有效的设置文件，没有改动它", path.display())),
+        _ => Err(crate::trf!("{} 不是有效的设置文件，没有改动它", "{} isn't a valid settings file; left it unchanged", path.display())),
     }
 }
 
@@ -198,13 +198,13 @@ fn set_mcp_server(path: &Path, entry: Value) -> Result<String, String> {
     let mut map = read_json_object(path)?;
     let servers = map.entry("mcpServers").or_insert_with(|| json!({}));
     let Some(servers) = servers.as_object_mut() else {
-        return Err(format!("{} 里的 mcpServers 格式不对，没有改动它", path.display()));
+        return Err(crate::trf!("{} 里的 mcpServers 格式不对，没有改动它", "mcpServers in {} has an unexpected format; left it unchanged", path.display()));
     };
     servers.remove(LEGACY);
     let already = servers.get("edgedock") == Some(&entry);
     servers.insert("edgedock".into(), entry);
     write_json(path, map)?;
-    Ok(if already { "已接入".into() } else { "已接入看板".into() })
+    Ok(if already { crate::util::tr("已接入", "Connected").into() } else { crate::util::tr("已接入看板", "Connected to board").into() })
 }
 
 fn register_claude(path: &Path, bin: &str) -> Result<String, String> {
@@ -223,7 +223,7 @@ fn register_claude(path: &Path, bin: &str) -> Result<String, String> {
     if kept {
         Ok(done)
     } else {
-        Err("Claude Code 正在运行，把设置改回去了。请先完全退出 Claude Code，再点一次接入。".into())
+        Err(crate::util::tr("Claude Code 正在运行，把设置改回去了。请先完全退出 Claude Code，再点一次接入。", "Claude Code is running and reverted the settings. Quit Claude Code completely, then connect again.").into())
     }
 }
 
@@ -238,7 +238,7 @@ fn claude_status_line(path: &Path, bin: &str) -> Result<String, String> {
     if let Some(current) = map.get("statusLine") {
         let cmd = current.get("command").and_then(Value::as_str).unwrap_or("");
         if !cmd.contains("edgedock") && !cmd.contains(LEGACY) {
-            return Ok("你已有自己的状态栏，保留不动；Claude 额度只显示用量".into());
+            return Ok(crate::util::tr("你已有自己的状态栏，保留不动；Claude 额度只显示用量", "Kept your own status line; Claude quota will show usage only").into());
         }
     }
     map.insert(
@@ -246,7 +246,7 @@ fn claude_status_line(path: &Path, bin: &str) -> Result<String, String> {
         json!({ "type": "command", "command": format!("\"{bin}\" statusline"), "refreshInterval": 60 }),
     );
     write_json(path, map)?;
-    Ok("已开启官方额度读数".into())
+    Ok(crate::util::tr("已开启官方额度读数", "Official quota readout on").into())
 }
 
 /// Claude Code asks the board before showing its own permission prompt (PermissionRequest hook);
@@ -256,11 +256,11 @@ fn claude_permission_hook(path: &Path, bin: &str) -> Result<String, String> {
     let command = format!("\"{bin}\" permission-hook claude");
     let hooks = map.entry("hooks").or_insert_with(|| json!({}));
     let Some(hooks) = hooks.as_object_mut() else {
-        return Err(format!("{} 里的 hooks 不是常见写法，没有改动它", path.display()));
+        return Err(crate::trf!("{} 里的 hooks 不是常见写法，没有改动它", "hooks in {} use an unusual format; left it unchanged", path.display()));
     };
     let list = hooks.entry("PermissionRequest").or_insert_with(|| json!([]));
     let Some(list) = list.as_array_mut() else {
-        return Err(format!("{} 里的 PermissionRequest 不是常见写法，没有改动它", path.display()));
+        return Err(crate::trf!("{} 里的 PermissionRequest 不是常见写法，没有改动它", "PermissionRequest in {} uses an unusual format; left it unchanged", path.display()));
     };
     // Drop an older copy of ours (any install path), keep everything else.
     let is_ours = |h: &Value| h.get("command").and_then(Value::as_str).is_some_and(|c| c.contains("permission-hook claude") && (c.contains("edgedock") || c.contains(LEGACY)));
@@ -272,15 +272,15 @@ fn claude_permission_hook(path: &Path, bin: &str) -> Result<String, String> {
     list.retain(|g| g.get("hooks").and_then(Value::as_array).is_none_or(|a| !a.is_empty()));
     list.push(json!({ "hooks": [{ "type": "command", "command": command, "timeout": 600 }] }));
     write_json(path, map)?;
-    Ok("已开启：Claude 要你批准的操作，侧栏上也能点允许 / 拒绝".into())
+    Ok(crate::util::tr("已开启：Claude 要你批准的操作，侧栏上也能点允许 / 拒绝", "On: you can allow / deny Claude's permission requests from the rail").into())
 }
 
 /// Codex skips a hook until it is trusted; EdgeDock trusts its own one, as Codex's /hooks would.
 fn trust_codex_hook(home: &Path) -> Result<String, String> {
     match crate::codex_trust::ensure_trusted(&crate::codex_trust::codex_home(home)) {
-        Ok(true) => Ok("Codex 已信任 EdgeDock 的批准钩子，不用再去 Codex 里点".into()),
-        Ok(false) => Ok("Codex 里没找到这个钩子，跳过".into()),
-        Err(err) => Err(format!("{err}；请在 Codex 的「设置 → Hooks」（或命令行 /hooks）里点一次信任")),
+        Ok(true) => Ok(crate::util::tr("Codex 已信任 EdgeDock 的批准钩子，不用再去 Codex 里点", "Codex trusts EdgeDock's approval hook; nothing to click in Codex").into()),
+        Ok(false) => Ok(crate::util::tr("Codex 里没找到这个钩子，跳过", "Hook not found in Codex; skipped").into()),
+        Err(err) => Err(crate::trf!("{err}；请在 Codex 的「设置 → Hooks」（或命令行 /hooks）里点一次信任", "{err}. Trust it once in Codex under Settings → Hooks (or /hooks in the CLI)")),
     }
 }
 
@@ -292,7 +292,7 @@ fn codex_permission_hook(path: &Path, bin: &str) -> Result<String, String> {
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(format!("读不了 {}：{err}", path.display())),
+        Err(err) => return Err(crate::trf!("读不了 {}：{err}", "Couldn't read {}: {err}", path.display())),
     };
     // Take out older copies of our hook (with or without the marker lines around them).
     let lines: Vec<&str> = raw.lines().collect();
@@ -333,7 +333,7 @@ fn codex_permission_hook(path: &Path, bin: &str) -> Result<String, String> {
     // Hooks written another way (inline tables) cannot take an appended table safely.
     let inline = regex::Regex::new(r#"(?m)^\s*(hooks\s*=|hooks\s*\.\s*PermissionRequest\s*=|PermissionRequest\s*=)"#).unwrap();
     if inline.is_match(&rest) {
-        return Err(format!("{} 里的 hooks 用了别的写法，没有改动它", path.display()));
+        return Err(crate::trf!("{} 里的 hooks 用了别的写法，没有改动它", "hooks in {} are written another way; left it unchanged", path.display()));
     }
     let mut text = rest.trim_end().to_string();
     if !text.is_empty() {
@@ -341,13 +341,13 @@ fn codex_permission_hook(path: &Path, bin: &str) -> Result<String, String> {
     }
     let command = format!("\"{bin}\" permission-hook codex");
     if command.contains('\'') {
-        return Err("安装路径里有单引号，没法写进 Codex 设置".into());
+        return Err(crate::util::tr("安装路径里有单引号，没法写进 Codex 设置", "The install path has a single quote and can't be written to Codex settings").into());
     }
     text.push_str(&format!(
         "{CODEX_HOOK_START}\n[[hooks.PermissionRequest]]\n[[hooks.PermissionRequest.hooks]]\ntype = \"command\"\ncommand = '{command}'\ntimeout = 600\n{CODEX_HOOK_END}\n"
     ));
     write_atomic(path, &text)?;
-    Ok("已开启：Codex 要你批准的操作，侧栏上也能点允许 / 拒绝".into())
+    Ok(crate::util::tr("已开启：Codex 要你批准的操作，侧栏上也能点允许 / 拒绝", "On: you can allow / deny Codex's permission requests from the rail").into())
 }
 
 /// Replaces any `[mcp_servers.edgedock]` table (and its sub-tables) at the end of the file.
@@ -355,7 +355,7 @@ fn register_codex(path: &Path, bin: &str) -> Result<String, String> {
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(format!("读不了 {}：{err}", path.display())),
+        Err(err) => return Err(crate::trf!("读不了 {}：{err}", "Couldn't read {}: {err}", path.display())),
     };
     let ours = regex::Regex::new(r#"^\s*\[\s*mcp_servers\s*\.\s*"?(edgedock|vibeplan)"?\s*(\]|\.)"#).unwrap();
     let header = regex::Regex::new(r#"^\s*\[\[?\s*[A-Za-z0-9_"'.\- ]+\]\]?\s*(#.*)?$"#).unwrap();
@@ -377,7 +377,7 @@ fn register_codex(path: &Path, bin: &str) -> Result<String, String> {
         {
             // `edgedock = { ... }` or `mcp_servers.edgedock.command = ...`: editing that by line
             // could break the file, so leave it to the user.
-            return Err(format!("{} 里已用别的写法配置了 edgedock，没有改动它", path.display()));
+            return Err(crate::trf!("{} 里已用别的写法配置了 edgedock，没有改动它", "{} already configures edgedock another way; left it unchanged", path.display()));
         }
         if !skipping {
             out.push(line);
@@ -393,7 +393,7 @@ fn register_codex(path: &Path, bin: &str) -> Result<String, String> {
     let quoted = serde_json::to_string(bin).map_err(|e| e.to_string())?;
     text.push_str(&format!("[mcp_servers.edgedock]\ncommand = {quoted}\nargs = [\"mcp\"]\n"));
     write_atomic(path, &text)?;
-    Ok("已接入看板".into())
+    Ok(crate::util::tr("已接入看板", "Connected to board").into())
 }
 
 /// Puts the rules block in the file, replacing an older copy between the markers.
@@ -402,7 +402,7 @@ fn sync_rules(path: &Path) -> Result<String, String> {
     let existing = match fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(format!("读不了 {}：{err}", path.display())),
+        Err(err) => return Err(crate::trf!("读不了 {}：{err}", "Couldn't read {}: {err}", path.display())),
     };
     // The block an older version wrote under the earlier name goes.
     let existing = match (existing.find(LEGACY_RULES_START), existing.find(LEGACY_RULES_END)) {
@@ -425,7 +425,7 @@ fn sync_rules(path: &Path) -> Result<String, String> {
         }
     };
     write_atomic(path, &next)?;
-    Ok("已同步".into())
+    Ok(crate::util::tr("已同步", "Synced").into())
 }
 
 #[cfg(test)]

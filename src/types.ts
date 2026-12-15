@@ -1,3 +1,5 @@
+import { tr } from './i18n';
+
 export type ModelTier = 'flagship' | 'balanced' | 'fast';
 
 export type AgentStatus = 'idle' | 'planning' | 'working' | 'waiting_human' | 'reviewing';
@@ -348,26 +350,26 @@ export interface WorkspaceState {
 }
 
 export const TIER_LABEL: Record<ModelTier, string> = {
-  flagship: '旗舰统筹',
-  balanced: '均衡主力',
-  fast: '轻量高速',
+  flagship: tr('旗舰统筹', 'Flagship'),
+  balanced: tr('均衡主力', 'Balanced'),
+  fast: tr('轻量高速', 'Fast'),
 };
 
 export const AGENT_STATUS_LABEL: Record<AgentStatus, string> = {
-  idle: '空闲待命',
-  planning: '全局规划中',
-  working: '执行中',
-  waiting_human: '等待人工交互',
-  reviewing: '提交验收中',
+  idle: tr('空闲待命', 'Idle'),
+  planning: tr('全局规划中', 'Planning'),
+  working: tr('执行中', 'Working'),
+  waiting_human: tr('等待人工交互', 'Waiting for you'),
+  reviewing: tr('提交验收中', 'In review'),
 };
 
 export const TRACK_STATUS_LABEL: Record<TrackStatus, string> = {
-  pending: '待启动',
-  running: '进行中',
-  needs_input: '需你交互',
-  review_ready: '待验收',
-  done: '已完成',
-  superseded: '已作废',
+  pending: tr('待启动', 'Not started'),
+  running: tr('进行中', 'In progress'),
+  needs_input: tr('需你交互', 'Needs input'),
+  review_ready: tr('待验收', 'Ready for review'),
+  done: tr('已完成', 'Done'),
+  superseded: tr('已作废', 'Superseded'),
 };
 
 export interface PendingQuestion {

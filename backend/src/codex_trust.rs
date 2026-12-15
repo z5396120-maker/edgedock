@@ -53,9 +53,9 @@ fn our_hooks(codex: &str, codex_home: &Path) -> Result<Vec<Value>, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("打不开 Codex：{e}"))?;
-    let mut stdin = child.stdin.take().ok_or("打不开 Codex")?;
-    let stdout = child.stdout.take().ok_or("打不开 Codex")?;
+        .map_err(|e| format!("{}{e}", crate::util::tr("打不开 Codex：", "Couldn't open Codex: ")))?;
+    let mut stdin = child.stdin.take().ok_or(crate::util::tr("打不开 Codex", "Couldn't open Codex"))?;
+    let stdout = child.stdout.take().ok_or(crate::util::tr("打不开 Codex", "Couldn't open Codex"))?;
     let (tx, rx) = mpsc::channel::<Value>();
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -80,9 +80,9 @@ fn our_hooks(codex: &str, codex_home: &Path) -> Result<Vec<Value>, String> {
     drop(stdin);
     let _ = child.kill();
     let _ = child.wait();
-    let reply = reply.map_err(|_| "Codex 没有回应（版本可能太旧）".to_string())?;
+    let reply = reply.map_err(|_| crate::util::tr("Codex 没有回应（版本可能太旧）", "Codex didn't respond (it may be too old)").to_string())?;
     if reply.at("error").is_object() {
-        return Err(format!("Codex 不支持自动信任：{}", reply.at("error").s("message")));
+        return Err(format!("{}{}", crate::util::tr("Codex 不支持自动信任：", "Codex can't be trusted automatically: "), reply.at("error").s("message")));
     }
     Ok(reply
         .at("result")
@@ -97,7 +97,7 @@ fn our_hooks(codex: &str, codex_home: &Path) -> Result<Vec<Value>, String> {
 /// Writes `trusted_hash` for each `(key, hash)`: into a table Codex already has for that key,
 /// otherwise into EdgeDock's own block at the end of the file.
 fn write_trust(path: &Path, trusts: &[(String, String)]) -> Result<(), String> {
-    let raw = std::fs::read_to_string(path).map_err(|e| format!("读不了 {}：{e}", path.display()))?;
+    let raw = std::fs::read_to_string(path).map_err(|e| if crate::util::is_en() { format!("Couldn't read {}: {e}", path.display()) } else { format!("读不了 {}：{e}", path.display()) })?;
     let mut lines: Vec<String> = Vec::new();
     let mut inside = false;
     for line in raw.lines() {
@@ -127,7 +127,7 @@ fn write_trust(path: &Path, trusts: &[(String, String)]) -> Result<(), String> {
                 None => lines.insert(at + 1, hash_line),
             }
         } else if raw.contains(&format!("{quoted} =")) || raw.contains(&format!("{quoted}=")) {
-            return Err(format!("{} 里的钩子信任记录用了别的写法，没有改动它", path.display()));
+            return Err(if crate::util::is_en() { format!("The hook trust entry in {} uses a different format; left it unchanged", path.display()) } else { format!("{} 里的钩子信任记录用了别的写法，没有改动它", path.display()) });
         } else {
             block.push(header);
             block.push(hash_line);
@@ -146,7 +146,7 @@ fn write_trust(path: &Path, trusts: &[(String, String)]) -> Result<(), String> {
 
 /// Makes sure Codex trusts EdgeDock's permission hook. `Ok(false)` when there is none.
 pub fn ensure_trusted(codex_home: &Path) -> Result<bool, String> {
-    let codex = codex_bin().ok_or("没找到 Codex")?;
+    let codex = codex_bin().ok_or(crate::util::tr("没找到 Codex", "Codex not found"))?;
     let hooks = our_hooks(&codex, codex_home)?;
     if hooks.is_empty() {
         return Ok(false);
@@ -165,7 +165,7 @@ pub fn ensure_trusted(codex_home: &Path) -> Result<bool, String> {
     if after.iter().all(|h| h.s("trustStatus") == "trusted") {
         Ok(true)
     } else {
-        Err("Codex 没认这条信任记录".into())
+        Err(crate::util::tr("Codex 没认这条信任记录", "Codex didn't accept the trust entry").into())
     }
 }
 
@@ -185,8 +185,8 @@ pub fn watch(shared: crate::store::Shared) {
                     let mut store = crate::http::lock(&shared);
                     store.push_notification(json!({
                         "kind": "needs_input",
-                        "title": "Codex 还没信任 EdgeDock 的批准钩子",
-                        "message": format!("在 Codex 的「设置 → Hooks」（或命令行 /hooks）里点一次信任，侧栏才能批准 Codex 的操作。（{err}）"),
+                        "title": crate::util::tr("Codex 还没信任 EdgeDock 的批准钩子", "Codex doesn't trust EdgeDock's approval hook yet"),
+                        "message": if crate::util::is_en() { format!("Trust it once in Codex under Settings → Hooks (or /hooks in the CLI) so the rail can approve Codex actions. ({err})") } else { format!("在 Codex 的「设置 → Hooks」（或命令行 /hooks）里点一次信任，侧栏才能批准 Codex 的操作。（{err}）") },
                     }));
                     store.broadcast_state();
                 }

@@ -6,6 +6,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { AGENT_STATUS_LABEL, TIER_LABEL, type Agent } from '../types';
+import { tr } from '../i18n';
 
 export type ViewMode = 'org' | 'graph';
 
@@ -32,8 +33,8 @@ export function AgentRoster({
   const subAgents = agents.filter((a) => a.role === 'sub');
 
   const navItems: Array<{ id: ViewMode; label: string; icon: typeof GitFork }> = [
-    { id: 'org', label: '组织架构', icon: Building2 },
-    { id: 'graph', label: '路线图谱', icon: GitFork },
+    { id: 'org', label: tr('组织架构', 'Organization'), icon: Building2 },
+    { id: 'graph', label: tr('路线图谱', 'Roadmap'), icon: GitFork },
   ];
 
   const renderAgentRow = (agent: Agent) => {
@@ -88,7 +89,7 @@ export function AgentRoster({
 
       <nav className="rail-nav">
         <div className="sidebar-title" style={{ padding: '0 8px', marginBottom: 4 }}>
-          视图
+          {tr('视图', 'Views')}
         </div>
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -109,7 +110,7 @@ export function AgentRoster({
 
       <div className="rail-roster">
         <div className="sidebar-section-header" style={{ padding: '0 4px' }}>
-          <span className="sidebar-title">实时成员 · {agents.length}</span>
+          <span className="sidebar-title">{tr('实时成员', 'Live agents')} · {agents.length}</span>
         </div>
 
         <div className="rail-agent-list">
@@ -122,7 +123,7 @@ export function AgentRoster({
         <button className="rail-nav-item" onClick={onOpenSettings}>
           <span className="rail-nav-left">
             <Settings size={14} />
-            <span>模型配置与重置</span>
+            <span>{tr('模型配置与重置', 'Models & reset')}</span>
           </span>
         </button>
       </div>

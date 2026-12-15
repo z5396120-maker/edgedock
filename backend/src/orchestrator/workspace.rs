@@ -25,17 +25,17 @@ fn array_field(payload: &Value, key: &str) -> Result<Vec<Value>, String> {
     match payload.get(key) {
         None => Ok(Vec::new()),
         Some(Value::Array(items)) => Ok(items.clone()),
-        Some(_) => Err(format!("字段 {key} 必须为数组")),
+        Some(_) => Err(crate::trf!("字段 {key} 必须为数组", "Field {key} must be an array")),
     }
 }
 
 pub fn init_workspace(store: &mut Store, payload: &Value) -> R {
     if !payload.is_object() {
-        return Err("初始化载荷必须为 JSON 对象".to_string());
+        return Err(crate::util::tr("初始化载荷必须为 JSON 对象", "Init payload must be a JSON object").to_string());
     }
     let project_name = payload.s("projectName").trim().to_string();
     if project_name.is_empty() {
-        return Err("缺少有效的 projectName".to_string());
+        return Err(crate::util::tr("缺少有效的 projectName", "Missing a valid projectName").to_string());
     }
 
     let prev = &store.state;
@@ -109,9 +109,9 @@ pub fn clear_workspace(store: &mut Store) -> R {
         }
         None => json!({
             "id": "agent-master",
-            "name": "主控 Agent",
+            "name": crate::util::tr("主控 Agent", "Main agent"),
             "role": "master",
-            "title": "主控 · 规划与调度",
+            "title": crate::util::tr("主控 · 规划与调度", "Main · planning & dispatch"),
             "model": prev
                 .arr("modelQuotas")
                 .first()
@@ -125,7 +125,7 @@ pub fn clear_workspace(store: &mut Store) -> R {
     };
 
     store.state = Obj::new()
-        .put("projectName", "等待主控同步当前计划")
+        .put("projectName", crate::util::tr("等待主控同步当前计划", "Waiting for the main agent to sync a plan"))
         .opt("llmConfig", prev.get("llmConfig").cloned())
         .put("modelQuotas", prev.arr("modelQuotas").to_vec())
         .put("agents", vec![clean_master])
@@ -148,19 +148,19 @@ pub fn clear_workspace(store: &mut Store) -> R {
 pub fn report_task_progress(store: &mut Store, task_id: &str, payload: &Value) -> R {
     let payload = &default_object(payload);
     if !payload.is_object() {
-        return Err("任务进度载荷必须为 JSON 对象".to_string());
+        return Err(crate::util::tr("任务进度载荷必须为 JSON 对象", "Progress payload must be a JSON object").to_string());
     }
     let task_idx = store
         .state
         .arr("tasks")
         .iter()
         .position(|t| id_eq(t, "id", task_id))
-        .ok_or_else(|| format!("未找到任务: {task_id}"))?;
+        .ok_or_else(|| crate::trf!("未找到任务: {task_id}", "Task not found: {task_id}"))?;
 
     let mut next_status = store.state.arr("tasks")[task_idx].at("status").clone();
     if let Some(status) = payload.get("status") {
         if !status.as_str().map(|s| ALLOWED_TASK_STATUSES.contains(&s)).unwrap_or(false) {
-            return Err(format!("无效的任务状态: {}", js_str(Some(status))));
+            return Err(crate::trf!("无效的任务状态: {}", "Invalid task status: {}", js_str(Some(status))));
         }
         next_status = status.clone();
     }
@@ -171,7 +171,7 @@ pub fn report_task_progress(store: &mut Store, task_id: &str, payload: &Value) -
         let value = progress
             .as_f64()
             .filter(|f| progress.is_number() && f.is_finite())
-            .ok_or_else(|| "progress 必须为数字".to_string())?;
+            .ok_or_else(|| crate::util::tr("progress 必须为数字", "progress must be a number").to_string())?;
         next_progress = clamp_pct(value);
     }
     if next_status == "done" && payload.get("progress").is_none() {
@@ -216,7 +216,7 @@ pub fn report_task_progress(store: &mut Store, task_id: &str, payload: &Value) -
         let task = &mut store.state.arr_mut("tasks")[task_idx];
         if let Some(summary) = payload.get("outputSummary") {
             if !summary.is_string() {
-                return Err("outputSummary 必须为字符串".to_string());
+                return Err(crate::util::tr("outputSummary 必须为字符串", "outputSummary must be a string").to_string());
             }
             task.set("outputSummary", summary.clone());
         }
@@ -228,7 +228,7 @@ pub fn report_task_progress(store: &mut Store, task_id: &str, payload: &Value) -
         tokens_used = tokens
             .as_f64()
             .filter(|f| f.is_finite() && *f >= 0.0)
-            .ok_or_else(|| "tokensUsed 必须为非负数字".to_string())?;
+            .ok_or_else(|| crate::util::tr("tokensUsed 必须为非负数字", "tokensUsed must be a non-negative number").to_string())?;
     }
 
     let task = store.state.arr("tasks")[task_idx].clone();
@@ -282,9 +282,9 @@ pub fn report_task_progress(store: &mut Store, task_id: &str, payload: &Value) -
                     .put("id", uid("prompt"))
                     .opt("agentId", master.get("id").cloned())
                     .put("kind", "review")
-                    .put("title", format!("验收确认：{}", js_str(title.as_ref())))
-                    .put("message", "所有子任务已交付，请确认是否验收通过。")
-                    .put("options", json!(["确认验收通过", "退回继续修改"]))
+                    .put("title", crate::trf!("验收确认：{}", "Review: {}", js_str(title.as_ref())))
+                    .put("message", crate::util::tr("所有子任务已交付，请确认是否验收通过。", "All steps are delivered. Approve?"))
+                    .put("options", json!([crate::util::tr("确认验收通过", "Approve"), crate::util::tr("退回继续修改", "Send back for changes")]))
                     .done();
                 store.state.arr_mut("tracks")[ti].set("pendingPrompt", prompt);
                 store.push_notification(
@@ -292,7 +292,7 @@ pub fn report_task_progress(store: &mut Store, task_id: &str, payload: &Value) -
                         .put("kind", "review_ready")
                         .put(
                             "title",
-                            format!("{} 汇报：{code} 已完成待验收", or_str(&master, "name", "主控")),
+                            crate::trf!("{} 汇报：{code} 已完成待验收", "{}: {code} is done and ready for review", or_str(&master, "name", crate::util::tr("主控", "Main"))),
                         )
                         .opt("message", title)
                         .put("trackId", task_track_id.clone())
@@ -309,7 +309,7 @@ pub fn report_task_progress(store: &mut Store, task_id: &str, payload: &Value) -
                 store.push_notification(
                     Obj::new()
                         .put("kind", "needs_input")
-                        .put("title", format!("{code} 需要人工介入"))
+                        .put("title", crate::trf!("{code} 需要人工介入", "{code} needs your input"))
                         .opt("message", message)
                         .put("trackId", task_track_id.clone())
                         .done(),
@@ -333,17 +333,17 @@ pub fn report_task_progress(store: &mut Store, task_id: &str, payload: &Value) -
 pub fn post_master_report(store: &mut Store, payload: &Value) -> R {
     let payload = &default_object(payload);
     if !payload.is_object() {
-        return Err("汇报载荷必须为 JSON 对象".to_string());
+        return Err(crate::util::tr("汇报载荷必须为 JSON 对象", "Report payload must be a JSON object").to_string());
     }
     let content = payload.s("content").trim().to_string();
     if content.is_empty() {
-        return Err("汇报内容 content 不能为空".to_string());
+        return Err(crate::util::tr("汇报内容 content 不能为空", "Report content can't be empty").to_string());
     }
     // `payload.kind || 'report'`, which must then be one of the allowed strings.
     let kind = or_str(payload, "kind", "report");
     let kind_is_string = !payload.t("kind") || payload.at("kind").is_string();
     if !kind_is_string || !ALLOWED_REPORT_KINDS.contains(&kind.as_str()) {
-        return Err(format!("无效的汇报类型: {kind}"));
+        return Err(crate::trf!("无效的汇报类型: {kind}", "Invalid report kind: {kind}"));
     }
 
     let options: Option<Value> = match payload.get("options") {
@@ -351,7 +351,7 @@ pub fn post_master_report(store: &mut Store, payload: &Value) -> R {
         Some(Value::Array(items)) if items.iter().all(Value::is_string) => {
             Some(Value::Array(items.clone()))
         }
-        Some(_) => return Err("options 必须为字符串数组".to_string()),
+        Some(_) => return Err(crate::util::tr("options 必须为字符串数组", "options must be an array of strings").to_string()),
     };
     let related: Option<Value> = payload.get("relatedTrackId").filter(|v| truthy(v)).cloned();
 
@@ -367,14 +367,14 @@ pub fn post_master_report(store: &mut Store, payload: &Value) -> R {
     );
 
     if payload.t("pushToast") {
-        let label = or_str(&find_master(&store.state), "name", "主控");
+        let label = or_str(&find_master(&store.state), "name", crate::util::tr("主控", "Main"));
         let decision = kind == "decision";
         store.push_notification(
             Obj::new()
                 .put("kind", if decision { "needs_input" } else { "info" })
                 .put(
                     "title",
-                    if decision { format!("{label} 请求决策") } else { format!("{label} 进度汇报") },
+                    if decision { crate::trf!("{label} 请求决策", "{label} needs a decision") } else { crate::trf!("{label} 进度汇报", "{label} progress update") },
                 )
                 .put("message", take_chars(&content, 120))
                 .opt("trackId", related)
@@ -411,8 +411,9 @@ pub fn export_workspace_markdown(state: &Value) -> String {
     };
 
     let agent_line = |a: &Value, fallback_title: &str| -> String {
-        format!(
+        crate::trf!(
             "{}（{}）· 模型 `{}` · 状态 `{}`",
+            "{} ({}) · model `{}` · status `{}`",
             tpl(a, "name"),
             or_str(a, "title", fallback_title),
             or_str(a, "model", "-"),
@@ -423,18 +424,19 @@ pub fn export_workspace_markdown(state: &Value) -> String {
     let mut lines: Vec<String> = Vec::new();
     lines.push(format!("# {}", or_str(state, "projectName", "EdgeDock Workspace")));
     lines.push(String::new());
-    lines.push(format!(
+    lines.push(crate::trf!(
         "- 整体进度：**{}%**（有效子任务 {} 个）",
+        "- Overall progress: **{}%** ({} active steps)",
         num_str(overall_pct),
         active_tasks.len()
     ));
-    lines.push(format!("- 导出时间：{}", now_iso()));
+    lines.push(crate::trf!("- 导出时间：{}", "- Exported: {}", now_iso()));
     lines.push(String::new());
 
-    lines.push("## 组织架构与 Agent".to_string());
+    lines.push(crate::util::tr("## 组织架构与 Agent", "## Organization & agents").to_string());
     lines.push(String::new());
     for m in agents.iter().filter(|a| a.s("role") == "master") {
-        lines.push(format!("- **Master**: {}", agent_line(m, "总控")));
+        lines.push(format!("- **Master**: {}", agent_line(m, crate::util::tr("总控", "Main"))));
     }
     for dept in departments {
         let description = if dept.t("description") {
@@ -442,8 +444,9 @@ pub fn export_workspace_markdown(state: &Value) -> String {
         } else {
             String::new()
         };
-        lines.push(format!(
+        lines.push(crate::trf!(
             "- **部门：{}**（{}）{}",
+            "- **Department: {}** ({}){}",
             tpl(dept, "name"),
             or_str(dept, "kind", "custom"),
             description
@@ -452,7 +455,7 @@ pub fn export_workspace_markdown(state: &Value) -> String {
             .iter()
             .filter(|a| a.get("departmentId").is_some() && a.get("departmentId") == dept.get("id"))
         {
-            lines.push(format!("  - {}", agent_line(member, "执行体")));
+            lines.push(format!("  - {}", agent_line(member, crate::util::tr("执行体", "Worker"))));
         }
     }
     for a in agents.iter().filter(|a| {
@@ -460,11 +463,11 @@ pub fn export_workspace_markdown(state: &Value) -> String {
             && (!a.t("departmentId")
                 || !departments.iter().any(|d| d.get("id") == a.get("departmentId")))
     }) {
-        lines.push(format!("- **未编组 Agent**: {}", agent_line(a, "执行体")));
+        lines.push(crate::trf!("- **未编组 Agent**: {}", "- **Unassigned agent**: {}", agent_line(a, crate::util::tr("执行体", "Worker"))));
     }
     lines.push(String::new());
 
-    lines.push("## 路线图与任务明细".to_string());
+    lines.push(crate::util::tr("## 路线图与任务明细", "## Roadmap & tasks").to_string());
     lines.push(String::new());
     let mut milestones: Vec<&Value> = state.arr("milestones").iter().collect();
     milestones.sort_by(by_order);
@@ -486,7 +489,7 @@ pub fn export_workspace_markdown(state: &Value) -> String {
                 format!("#### {} {}", or_str(epic, "code", ""), tpl(epic, "title")).trim().to_string(),
             );
             if epic.t("goal") {
-                lines.push(format!("目标：{}", tpl(epic, "goal")));
+                lines.push(crate::trf!("目标：{}", "Goal: {}", tpl(epic, "goal")));
             }
             lines.push(String::new());
 
@@ -495,10 +498,11 @@ pub fn export_workspace_markdown(state: &Value) -> String {
                 .filter(|tr| tr.get("epicId").is_some() && tr.get("epicId") == epic.get("id"))
             {
                 let superseded_note = if tr.s("status") == "superseded" {
-                    format!(
+                    crate::trf!(
                         " *(已作废{})*",
+                        " *(superseded{})*",
                         if tr.t("supersededByTrackId") {
-                            format!("，替代条线: {}", tpl(tr, "supersededByTrackId"))
+                            crate::trf!("，替代条线: {}", ", replaced by: {}", tpl(tr, "supersededByTrackId"))
                         } else {
                             String::new()
                         }
@@ -518,7 +522,7 @@ pub fn export_workspace_markdown(state: &Value) -> String {
                     .to_string(),
                 );
                 if tr.t("description") {
-                    lines.push(format!("  - 说明：{}", tpl(tr, "description")));
+                    lines.push(crate::trf!("  - 说明：{}", "  - Description: {}", tpl(tr, "description")));
                 }
                 let track_id = tr.s("id");
                 for i in sorted_task_idxs(state, |t| id_eq(t, "trackId", track_id)) {
@@ -528,7 +532,7 @@ pub fn export_workspace_markdown(state: &Value) -> String {
                         .find(|a| a.get("id").is_some() && a.get("id") == t.get("assignedAgentId"))
                         .filter(|a| a.t("name"))
                         .map(|a| tpl(a, "name"))
-                        .unwrap_or_else(|| or_str(t, "assignedAgentId", "未指派"));
+                        .unwrap_or_else(|| or_str(t, "assignedAgentId", crate::util::tr("未指派", "unassigned")));
                     let summary = if t.t("outputSummary") {
                         format!(" — {}", tpl(t, "outputSummary"))
                     } else {
@@ -552,13 +556,13 @@ pub fn export_workspace_markdown(state: &Value) -> String {
         }
     }
 
-    lines.push("## 模型额度与近 1 小时用量".to_string());
+    lines.push(crate::util::tr("## 模型额度与近 1 小时用量", "## Model quotas & last-hour usage").to_string());
     lines.push(String::new());
     let quotas = state.arr("modelQuotas");
     if quotas.is_empty() {
-        lines.push("- 暂无模型额度数据".to_string());
+        lines.push(crate::util::tr("- 暂无模型额度数据", "- No model quota data yet").to_string());
     } else {
-        lines.push("| 模型 | 提供商 | 剩余额度 | 近 1 小时 Tokens | 近 1 小时调用数 | 重置策略 |".to_string());
+        lines.push(crate::util::tr("| 模型 | 提供商 | 剩余额度 | 近 1 小时 Tokens | 近 1 小时调用数 | 重置策略 |", "| Model | Provider | Remaining | Tokens (1h) | Calls (1h) | Reset |").to_string());
         lines.push("| --- | --- | --- | --- | --- | --- |".to_string());
         // `value ?? fallback`
         let nullish = |q: &Value, key: &str, fallback: &str| match q.get(key) {

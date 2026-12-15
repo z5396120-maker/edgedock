@@ -7,6 +7,7 @@ import {
   type Task,
   type Track,
 } from '../types';
+import { tr } from '../i18n';
 
 interface TrackDetailDrawerProps {
   track: Track | null;
@@ -98,19 +99,19 @@ export function TrackDetailDrawer({
             className={`tab-btn ${tab === 'tasks' ? 'active' : ''}`}
             onClick={() => setTab('tasks')}
           >
-            任务与交互 ({trackTasks.length})
+            {tr('任务与交互', 'Tasks')} ({trackTasks.length})
           </button>
           <button
             className={`tab-btn ${tab === 'lineage' ? 'active' : ''}`}
             onClick={() => setTab('lineage')}
           >
-            版本演化 & 旧条线 ({lineageTracks.length})
+            {tr('版本演化 & 旧条线', 'Versions')} ({lineageTracks.length})
           </button>
           <button
             className={`tab-btn ${tab === 'logs' ? 'active' : ''}`}
             onClick={() => setTab('logs')}
           >
-            执行日志 ({track.logs.length})
+            {tr('执行日志', 'Logs')} ({track.logs.length})
           </button>
         </div>
 
@@ -163,7 +164,7 @@ export function TrackDetailDrawer({
                   <textarea
                     className="textarea"
                     rows={2}
-                    placeholder="补充给 Sub-Agent 的指令或备注（可选）..."
+                    placeholder={tr('补充给 Sub-Agent 的指令或备注（可选）...', 'Instructions or notes for the sub-agent (optional)…')}
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
                   />
@@ -173,14 +174,14 @@ export function TrackDetailDrawer({
                       onClick={() => onOpenFork(track.id)}
                     >
                       <GitBranch size={13} />
-                      直接改计划分叉
+                      {tr('直接改计划分叉', 'Edit plan and fork')}
                     </button>
                     <button
                       className="btn btn-amber"
                       disabled={submitting}
                       onClick={() => handleAction('reply')}
                     >
-                      确认决策并继续执行
+                      {tr('确认决策并继续执行', 'Confirm and continue')}
                     </button>
                   </div>
                 </div>
@@ -198,7 +199,7 @@ export function TrackDetailDrawer({
                   <textarea
                     className="textarea"
                     rows={2}
-                    placeholder="验收意见或打回修改说明..."
+                    placeholder={tr('验收意见或打回修改说明...', 'Review notes or what to change…')}
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
                   />
@@ -208,14 +209,14 @@ export function TrackDetailDrawer({
                       disabled={submitting}
                       onClick={() => handleAction('reject')}
                     >
-                      打回修改
+                      {tr('打回修改', 'Request changes')}
                     </button>
                     <button
                       className="btn btn-emerald"
                       disabled={submitting}
                       onClick={() => handleAction('approve')}
                     >
-                      验收通过
+                      {tr('验收通过', 'Approve')}
                     </button>
                   </div>
                 </div>
@@ -251,7 +252,7 @@ export function TrackDetailDrawer({
           {tab === 'lineage' && (
             <>
               <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                同一条线每次修改都会保留旧版本为只读快照，可随时切换查看旧条线的子任务与日志，或一键恢复。
+                {tr('同一条线每次修改都会保留旧版本为只读快照，可随时切换查看旧条线的子任务与日志，或一键恢复。', 'Each edit keeps the old version as a read-only snapshot. Switch to it any time to see its steps and logs, or restore it.')}
               </div>
               {lineageTracks.map((lt) => {
                 const isCurrent = lt.id === track.id;
@@ -276,7 +277,7 @@ export function TrackDetailDrawer({
                             style={{ padding: '3px 8px' }}
                             onClick={() => onSelectTrack(lt.id)}
                           >
-                            查看此版本
+                            {tr('查看此版本', 'View version')}
                           </button>
                         )}
                         {lt.status === 'superseded' && (
@@ -286,14 +287,14 @@ export function TrackDetailDrawer({
                             onClick={() => onRestoreTrack(lt.id)}
                           >
                             <RotateCcw size={12} />
-                            恢复此旧条线
+                            {tr('恢复此旧条线', 'Restore')}
                           </button>
                         )}
                       </div>
                     </div>
                     {lt.changeReason && (
                       <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
-                        变更原因：{lt.changeReason}
+                        {tr('变更原因：', 'Reason: ')}{lt.changeReason}
                       </div>
                     )}
                   </div>
@@ -303,7 +304,7 @@ export function TrackDetailDrawer({
               {lineageRevisions.length > 0 && (
                 <>
                   <div className="sidebar-title" style={{ marginTop: 6 }}>
-                    分叉 Diff 明细
+                    {tr('分叉 Diff 明细', 'Fork diff')}
                   </div>
                   {lineageRevisions.map((rev) => (
                     <div key={rev.id} className="lineage-card">
@@ -316,17 +317,17 @@ export function TrackDetailDrawer({
                       <div className="diff-grid">
                         {rev.addedTasks.map((t) => (
                           <div key={`a-${t}`} className="diff-add">
-                            + 新增：{t}
+                            + {tr('新增：', 'Added: ')}{t}
                           </div>
                         ))}
                         {rev.removedTasks.map((t) => (
                           <div key={`r-${t}`} className="diff-del">
-                            - 移除：{t}
+                            - {tr('移除：', 'Removed: ')}{t}
                           </div>
                         ))}
                         {rev.keptTasks.map((t) => (
                           <div key={`k-${t}`} className="diff-keep">
-                            = 保留：{t}
+                            = {tr('保留：', 'Kept: ')}{t}
                           </div>
                         ))}
                       </div>
@@ -348,7 +349,7 @@ export function TrackDetailDrawer({
                     <div key={log.id} className="log-item">
                       <div className="log-meta">
                         <span>
-                          {agent ? `${agent.name} (${agent.model})` : '系统'} · {log.type}
+                          {agent ? `${agent.name} (${agent.model})` : tr('系统', 'System')} · {log.type}
                         </span>
                         <span>{new Date(log.timestamp).toLocaleTimeString()}</span>
                       </div>
@@ -364,12 +365,12 @@ export function TrackDetailDrawer({
           {track.status === 'superseded' ? (
             <button className="btn btn-amber" onClick={() => onRestoreTrack(track.id)}>
               <RotateCcw size={13} />
-              从该旧条线恢复为新版本
+              {tr('从该旧条线恢复为新版本', 'Restore as a new version')}
             </button>
           ) : (
             <button className="btn btn-primary" onClick={() => onOpenFork(track.id)}>
               <GitBranch size={13} />
-              修改计划并分叉新条线
+              {tr('修改计划并分叉新条线', 'Edit plan and fork')}
             </button>
           )}
         </div>

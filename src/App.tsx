@@ -17,9 +17,14 @@ import { SettingsModal } from './components/SettingsModal';
 import { ToastStack } from './components/ToastStack';
 import { SideDockWidget, type DockSide, type DockState } from './components/SideDockWidget';
 import { OrgStructurePanel } from './components/OrgStructurePanel';
+import { tr } from './i18n';
 
 /** The full-screen workbench (组织架构 / 路线图谱) is hidden for now; flip to bring it back. */
 const SHOW_FULL_MODE = false;
+
+if (typeof document !== 'undefined') {
+  document.title = tr('EdgeDock · 多智能体工程计划看板', 'EdgeDock · Multi-agent plan board');
+}
 
 export default function App() {
   const [state, setState] = useState<WorkspaceState | null>(null);
@@ -220,7 +225,7 @@ export default function App() {
   if (error) {
     return (
       <div style={{ padding: 32, color: 'var(--rose)' }}>
-        加载失败：{error}（请确认后端服务已在端口 3456 运行）
+        {tr(`加载失败：${error}（请确认后端服务已在端口 3456 运行）`, `Couldn't load: ${error} (make sure the backend is running on port 3456)`)}
       </div>
     );
   }
@@ -228,7 +233,7 @@ export default function App() {
   if (!state) {
     return (
       <div style={{ padding: 32, color: 'var(--text-muted)' }}>
-        正在连接 EdgeDock 调度中心...
+        {tr('正在连接 EdgeDock 调度中心...', 'Connecting to EdgeDock…')}
       </div>
     );
   }
@@ -274,7 +279,7 @@ export default function App() {
                 }}
               >
                 <Building2 size={12} />
-                组织架构
+                {tr('组织架构', 'Organization')}
               </button>
               <button
                 className="btn btn-glass"
@@ -285,17 +290,17 @@ export default function App() {
                 }}
               >
                 <GitFork size={12} />
-                路线图谱
+                {tr('路线图谱', 'Roadmap')}
               </button>
               </>)}
               <button
                 className="btn btn-glass"
                 style={{ padding: '4px 10px', fontSize: 11.5 }}
                 onClick={toggleUiSkin}
-                title="切换界面皮肤（玻璃 ↔ Orca 极简哑光）"
+                title={tr('切换界面皮肤（玻璃 ↔ Orca 极简哑光）', 'Switch theme (Glass ↔ Orca matte)')}
               >
                 <Palette size={12} />
-                {uiSkin === 'orca' ? 'Orca' : '玻璃'}
+                {uiSkin === 'orca' ? 'Orca' : tr('玻璃', 'Glass')}
               </button>
             </div>
           )}

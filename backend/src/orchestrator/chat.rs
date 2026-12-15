@@ -56,7 +56,7 @@ pub fn capture_provider_rate_limit_headers(
     let remaining_pct = js_round(rem / limit * 100.0).min(100.0).max(0.0);
     let next_entry = json!({
         "model": model_name,
-        "provider": "API 供应商实返",
+        "provider": crate::util::tr("API 供应商实返", "Reported by API provider"),
         "quotaKind": "provider",
         "remainingPct": num(remaining_pct),
         "remainingLabel": format!(
@@ -67,7 +67,7 @@ pub fn capture_provider_rate_limit_headers(
         "resetLabel": if truthy(&reset_raw) {
             js_str(Some(&reset_raw))
         } else {
-            "按供应商窗口重置".to_string()
+            crate::util::tr("按供应商窗口重置", "Resets on the provider's window").to_string()
         },
         "usageLastHourTokens": 0,
         "usageLastHourCalls": 0,
@@ -188,31 +188,32 @@ fn build_local_feature_plan(prompt: &str) -> Value {
         if p.chars().count() > 26 { "…" } else { "" }
     );
     json!({
-        "epicTitle": if short_title.is_empty() { "新功能模块规划".to_string() } else { short_title.clone() },
-        "epicGoal": format!("围绕「{p}」完成设计、前后端联调与自动化验证"),
-        "trackTitle": format!("方案 v1：{short_title} 标准实现路线"),
-        "trackDescription": format!(
-            "主控 Atlas 基于需求「{p}」拆解的初始执行条线，按架构设计 → 核心实现 → 前端集成 → 回归验证推进。"
+        "epicTitle": if short_title.is_empty() { crate::util::tr("新功能模块规划", "New feature plan").to_string() } else { short_title.clone() },
+        "epicGoal": crate::trf!("围绕「{p}」完成设计、前后端联调与自动化验证", "Design, wire up and test \"{p}\" end to end"),
+        "trackTitle": crate::trf!("方案 v1：{short_title} 标准实现路线", "Plan v1: {short_title}, standard approach"),
+        "trackDescription": crate::trf!(
+            "主控 Atlas 基于需求「{p}」拆解的初始执行条线，按架构设计 → 核心实现 → 前端集成 → 回归验证推进。",
+            "First track the main agent broke out of \"{p}\": design → core build → UI integration → regression checks."
         ),
         "tasks": [
             {
-                "title": "核心数据模型与接口契约设计",
-                "detail": format!("梳理「{short_title}」的实体关系、边界条件与 API Schema"),
+                "title": crate::util::tr("核心数据模型与接口契约设计", "Design the data model and API contract"),
+                "detail": crate::trf!("梳理「{short_title}」的实体关系、边界条件与 API Schema", "Map out entities, edge cases and the API schema for \"{short_title}\""),
                 "tier": "balanced",
             },
             {
-                "title": "服务端核心逻辑与状态流转实现",
-                "detail": "完成业务服务层编码、异常兜底与关键日志埋点",
+                "title": crate::util::tr("服务端核心逻辑与状态流转实现", "Build the server logic and state flow"),
+                "detail": crate::util::tr("完成业务服务层编码、异常兜底与关键日志埋点", "Write the service layer, error handling and key logging"),
                 "tier": "balanced",
             },
             {
-                "title": "交互界面联调与状态反馈接入",
-                "detail": "接入接口数据、加载态/错误态提示与响应式布局",
+                "title": crate::util::tr("交互界面联调与状态反馈接入", "Wire up the UI and status feedback"),
+                "detail": crate::util::tr("接入接口数据、加载态/错误态提示与响应式布局", "Hook up API data, loading/error states and responsive layout"),
                 "tier": "balanced",
             },
             {
-                "title": "边界用例测试与文档更新",
-                "detail": "补充单元/冒烟测试并更新接口说明文档",
+                "title": crate::util::tr("边界用例测试与文档更新", "Edge-case tests and docs"),
+                "detail": crate::util::tr("补充单元/冒烟测试并更新接口说明文档", "Add unit/smoke tests and update the API docs"),
                 "tier": "fast",
             },
         ],
@@ -224,7 +225,7 @@ fn build_local_feature_plan(prompt: &str) -> Value {
 pub(crate) fn create_feature_plan(shared: &Shared, prompt: &str) -> R {
     let clean = prompt.trim();
     if clean.is_empty() {
-        return Err("请输入功能需求描述".to_string());
+        return Err(crate::util::tr("请输入功能需求描述", "Describe the feature you want").to_string());
     }
 
     let (llm_config, agents) = {
@@ -257,7 +258,7 @@ pub(crate) fn create_feature_plan(shared: &Shared, prompt: &str) -> R {
         let milestone = Obj::new()
             .put("id", uid("ms"))
             .put("code", "M1")
-            .put("title", or_str(&plan, "epicTitle", "新功能模块规划"))
+            .put("title", or_str(&plan, "epicTitle", crate::util::tr("新功能模块规划", "New feature plan")))
             .opt("summary", plan.get("epicGoal").cloned())
             .put("order", 1)
             .done();
@@ -303,7 +304,7 @@ pub(crate) fn create_feature_plan(shared: &Shared, prompt: &str) -> R {
         .put("version", 1)
         .put("lineageId", uid("lineage"))
         .put("status", "running")
-        .put("modifiedBy", format!("{} (主控)", tpl(&master, "name")))
+        .put("modifiedBy", crate::trf!("{} (主控)", "{} (main)", tpl(&master, "name")))
         .put("createdAt", now.clone())
         .put("updatedAt", now.clone())
         .put(
@@ -313,14 +314,25 @@ pub(crate) fn create_feature_plan(shared: &Shared, prompt: &str) -> R {
                 "timestamp": now,
                 "agentId": master_id,
                 "type": "supervisor",
-                "message": format!(
-                    "{} ({}) {}需求拆解，生成大计划 {} 与执行条线 v1，共分配 {} 个小计划。",
-                    tpl(&master, "name"),
-                    tpl(&master, "model"),
-                    if used_llm { "通过大模型" } else { "已完成" },
-                    epic_code,
-                    plan.arr("tasks").len()
-                ),
+                "message": if crate::util::is_en() {
+                    format!(
+                        "{} ({}) broke down the request{}: epic {} and track v1, {} steps assigned.",
+                        tpl(&master, "name"),
+                        tpl(&master, "model"),
+                        if used_llm { " with the LLM" } else { "" },
+                        epic_code,
+                        plan.arr("tasks").len()
+                    )
+                } else {
+                    format!(
+                        "{} ({}) {}需求拆解，生成大计划 {} 与执行条线 v1，共分配 {} 个小计划。",
+                        tpl(&master, "name"),
+                        tpl(&master, "model"),
+                        if used_llm { "通过大模型" } else { "已完成" },
+                        epic_code,
+                        plan.arr("tasks").len()
+                    )
+                },
             }]),
         )
         .done();
@@ -340,7 +352,7 @@ pub(crate) fn create_feature_plan(shared: &Shared, prompt: &str) -> R {
         }
         let title = match t.get("title") {
             Some(v) if truthy(v) => v.clone(),
-            _ => Value::from(format!("子任务 {}", idx + 1)),
+            _ => Value::from(crate::trf!("子任务 {}", "Step {}", idx + 1)),
         };
         let detail = match t.get("detail") {
             Some(v) if truthy(v) => v.clone(),
@@ -363,8 +375,9 @@ pub(crate) fn create_feature_plan(shared: &Shared, prompt: &str) -> R {
         "role": "master",
         "kind": "brief",
         "relatedTrackId": track_id,
-        "content": format!(
+        "content": crate::trf!(
             "已拆解新需求「{}」（{} · {} v1），共 {} 步，已分派给对应 Sub-Agent 开始执行。",
+            "Broke down \"{}\" ({} · {} v1) into {} steps and handed them to the sub-agents.",
             tpl(&new_epic, "title"),
             epic_code,
             track_code,
@@ -404,22 +417,25 @@ fn build_master_status_report(state: &Value) -> String {
             let worker = current.and_then(|c| {
                 state.arr("agents").iter().find(|a| a.get("id") == c.get("assignedAgentId"))
             });
-            let step_info = format!(
+            let step_info = crate::trf!(
                 "第 {}/{} 步 · {}%",
+                "step {}/{} · {}%",
                 (done + usize::from(current.is_some())).min(t_tasks.len()),
                 t_tasks.len(),
                 num_str(pct)
             );
             let (code, title) = (tpl(tr, "code"), tpl(tr, "title"));
             match tr.s("status") {
-                "needs_input" => format!(
+                "needs_input" => crate::trf!(
                     "• {code}「{title}」（{step_info}）：【需你拍板】{}",
+                    "• {code} \"{title}\" ({step_info}): [needs your call] {}",
                     or_str(tr.at("pendingPrompt"), "title", "")
                 ),
-                "review_ready" => format!("• {code}「{title}」（100%）：【待验收】全部步骤已完成"),
-                "done" => format!("• {code}「{title}」：已完成"),
-                _ => format!(
+                "review_ready" => crate::trf!("• {code}「{title}」（100%）：【待验收】全部步骤已完成", "• {code} \"{title}\" (100%): [ready for review] all steps done"),
+                "done" => crate::trf!("• {code}「{title}」：已完成", "• {code} \"{title}\": done"),
+                _ => crate::trf!(
                     "• {code}「{title}」（{step_info}）：{} 正在做「{}」",
+                    "• {code} \"{title}\" ({step_info}): {} is on \"{}\"",
                     worker.map(|w| or_str(w, "name", "Sub-Agent")).unwrap_or_else(|| "Sub-Agent".into()),
                     current.map(|c| or_str(c, "title", "")).unwrap_or_default()
                 ),
@@ -428,8 +444,9 @@ fn build_master_status_report(state: &Value) -> String {
         .collect();
 
     let superseded = tracks.len() - active.len();
-    format!(
+    crate::trf!(
         "当前共 {} 条生效计划（另有 {} 条已作废归档）：\n{}",
+        "{} active plans ({} superseded and archived):\n{}",
         active.len(),
         superseded,
         lines.join("\n")
@@ -446,12 +463,25 @@ fn build_alignment_draft(raw_prompt: &str) -> Result<(String, Vec<String>), Stri
     let without_lead = lead.replace(raw, "").to_string();
     let cleaned = tail.replace(&without_lead, "").trim().to_string();
     let goal = if cleaned.is_empty() { raw.to_string() } else { cleaned };
-    let restatement =
-        format!("你的目标是让系统支持「{goal}」，用起来顺手直观，并且不影响现有功能的正常使用。");
+    let restatement = crate::trf!(
+        "你的目标是让系统支持「{goal}」，用起来顺手直观，并且不影响现有功能的正常使用。",
+        "You want the system to support \"{goal}\", easy to use and without breaking anything that works today."
+    );
     let questions = vec![
-        format!("触发方式与使用场景：你希望在什么入口或时机触发「{goal}」？（推荐：先提供明确的操作入口，同时支持按需自动触发）"),
-        "异常与边界处理：遇到空数据、重复操作或执行失败时，希望如何提示和兜底？（推荐：保留原状不破坏数据，并给出清晰可读的提示）".to_string(),
-        "验收标准与兼容范围：做到什么效果算达标？是否需要完全兼容现有历史数据与流程？（推荐：核心路径跑通且完全兼容现有流程）".to_string(),
+        crate::trf!(
+            "触发方式与使用场景：你希望在什么入口或时机触发「{goal}」？（推荐：先提供明确的操作入口，同时支持按需自动触发）",
+            "Trigger and use: where or when should \"{goal}\" kick in? (Recommended: a clear entry point first, plus automatic triggering when needed)"
+        ),
+        crate::util::tr(
+            "异常与边界处理：遇到空数据、重复操作或执行失败时，希望如何提示和兜底？（推荐：保留原状不破坏数据，并给出清晰可读的提示）",
+            "Errors and edge cases: what should happen with empty data, repeats or failures? (Recommended: leave data untouched and show a clear message)",
+        )
+        .to_string(),
+        crate::util::tr(
+            "验收标准与兼容范围：做到什么效果算达标？是否需要完全兼容现有历史数据与流程？（推荐：核心路径跑通且完全兼容现有流程）",
+            "Done criteria and compatibility: what counts as done? Must it stay fully compatible with existing data and flows? (Recommended: the core path works and nothing existing breaks)",
+        )
+        .to_string(),
     ];
     Ok((restatement, questions))
 }
@@ -479,7 +509,7 @@ fn enriched_prompt(pending: &Value) -> String {
     if lines.is_empty() {
         raw
     } else {
-        format!("{raw}\n已确认需求细节：\n{}", lines.join("\n"))
+        crate::trf!("{raw}\n已确认需求细节：\n{}", "{raw}\nConfirmed details:\n{}", lines.join("\n"))
     }
 }
 
@@ -514,7 +544,7 @@ pub fn answer_question(shared: &Shared, body: &Value) -> R {
     };
     if pending.s("provider") == "antigravity" {
         crate::session_sync::answer_antigravity_question(&pending, body.at("answers"), &json!({}))
-            .map_err(|e| format!("没能把回答交给 Antigravity：{e}"))?;
+            .map_err(|e| crate::trf!("没能把回答交给 Antigravity：{e}", "Couldn't pass the answer to Antigravity: {e}"))?;
         let mut guard = lock(shared);
         if let Some(agent) = guard.state.arr_mut("agents").iter_mut().find(|a| a.at("id") == body.at("agentId")) {
             if let Some(o) = agent.as_object_mut() {
@@ -545,7 +575,7 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
     let clean_text = message.or(selected).unwrap_or("").trim().to_string();
 
     if clean_text.is_empty() && track_id.is_none() {
-        return Err("请输入与主控交流的内容".to_string());
+        return Err(crate::util::tr("请输入与主控交流的内容", "Type a message for the main agent").to_string());
     }
 
     let user_display = match (selected, message) {
@@ -573,12 +603,13 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
             let updated = respond_to_track(&mut guard, tid, &request)?;
             let (code, title) = (tpl(&updated, "code"), tpl(&updated, "title"));
             let reply = match act {
-                "approve" => format!("收到，{code}「{title}」已验收通过并归档。"),
+                "approve" => crate::trf!("收到，{code}「{title}」已验收通过并归档。", "Got it. {code} \"{title}\" is approved and archived."),
                 "reject" => {
-                    format!("明白，我已将 {code}「{title}」打回并通知执行体按你的意见补充修改。")
+                    crate::trf!("明白，我已将 {code}「{title}」打回并通知执行体按你的意见补充修改。", "Understood. I sent {code} \"{title}\" back and asked the workers to make your changes.")
                 }
-                _ => format!(
+                _ => crate::trf!(
                     "收到，我已安排团队按「{}」继续推进 {code}，有进展再向你汇报。",
+                    "Got it. The team will continue {code} with \"{}\"; I'll report back on progress.",
                     match selected {
                         Some(s) => s.to_string(),
                         None => tpl(body, "message"),
@@ -601,12 +632,12 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
         let mut pending = guard.state.at("pendingAlignment").clone();
         resolve_pending_alignment_messages(&mut guard.state);
 
-        if re("(取消|算了|重来|不用做了)")?.is_match(&clean_text) {
+        if re(r"(取消|算了|重来|不用做了|(?i)\bcancel\b|never ?mind)")?.is_match(&clean_text) {
             guard.state.set("pendingAlignment", Value::Null);
             guard.push_master_message(json!({
                 "role": "master",
                 "kind": "reply",
-                "content": "好的，已取消本次需求对齐与建单。有新想法随时告诉我。",
+                "content": crate::util::tr("好的，已取消本次需求对齐与建单。有新想法随时告诉我。", "OK, canceled this request. Tell me whenever you have a new idea."),
             }));
             guard.broadcast_state();
             return Ok(json!({
@@ -615,13 +646,13 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
             }));
         }
 
-        if re("(跳过追问|直接开始|全部明确|都明确了|确认开始|开始做)")?.is_match(&clean_text) {
+        if re("(跳过追问|直接开始|全部明确|都明确了|确认开始|开始做|(?i)start now)")?.is_match(&clean_text) {
             let prompt = enriched_prompt(&pending);
             guard.state.set("pendingAlignment", Value::Null);
             guard.push_master_message(json!({
                 "role": "master",
                 "kind": "brief",
-                "content": "需求已全部明确，现在按确认后的效果开始制定计划并执行。",
+                "content": crate::util::tr("需求已全部明确，现在按确认后的效果开始制定计划并执行。", "Everything's clear. Planning and starting now."),
             }));
             drop(guard);
             return confirm_alignment(shared, &prompt);
@@ -634,7 +665,7 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
             .get(idx)
             .filter(|q| truthy(q))
             .cloned()
-            .unwrap_or_else(|| Value::from("补充细节"));
+            .unwrap_or_else(|| Value::from(crate::util::tr("补充细节", "More details")));
         pending.arr_mut("answers").push(json!({ "q": current_q, "a": clean_text }));
         let next_idx = idx + 1;
         pending.set("currentQuestionIdx", next_idx);
@@ -646,9 +677,10 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
                 "role": "master",
                 "kind": "decision",
                 "resolved": false,
-                "options": ["按推荐方案", "全部明确，直接开始"],
-                "content": format!(
+                "options": [crate::util::tr("按推荐方案", "Use the recommendation"), crate::util::tr("全部明确，直接开始", "All clear, start now")],
+                "content": crate::trf!(
                     "收到（已确认 {next_idx}/{total}）。\n接下来确认第 {}/{total} 个不明确点：\n{next_q}",
+                    "Got it ({next_idx}/{total} confirmed).\nNext, question {}/{total}:\n{next_q}",
                     next_idx + 1
                 ),
             }));
@@ -664,8 +696,9 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
         guard.push_master_message(json!({
             "role": "master",
             "kind": "brief",
-            "content": format!(
-                "需求细节已全部明确（共 {total} 项），现在按确认后的效果开始制定计划并执行。"
+            "content": crate::trf!(
+                "需求细节已全部明确（共 {total} 项），现在按确认后的效果开始制定计划并执行。",
+                "All {total} details are clear. Planning and starting now."
             ),
         }));
         drop(guard);
@@ -695,15 +728,19 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
     let pending_review = first_with_status(&guard.state, "review_ready");
     let pending_decision = first_with_status(&guard.state, "needs_input");
 
-    if let Some(review) = pending_review.filter(|_| clean_text.contains("通过") || clean_text.contains("验收") || clean_text.contains("同意")) {
+    if let Some(review) = pending_review.filter(|_| clean_text.contains("通过") || clean_text.contains("验收") || clean_text.contains("同意") || {
+        let low = clean_text.to_lowercase();
+        low.contains("approve") || low.contains("lgtm")
+    }) {
         let rid = review.s("id").to_string();
         respond_to_track(&mut guard, &rid, &json!({ "action": "approve", "message": clean_text }))?;
         guard.push_master_message(json!({
             "role": "master",
             "kind": "reply",
             "relatedTrackId": rid,
-            "content": format!(
+            "content": crate::trf!(
                 "收到，{}「{}」已验收通过。",
+                "Got it. {} \"{}\" is approved.",
                 tpl(&review, "code"),
                 tpl(&review, "title")
             ),
@@ -735,8 +772,9 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
             "role": "master",
             "kind": "reply",
             "relatedTrackId": did,
-            "content": format!(
+            "content": crate::trf!(
                 "收到，我已按「{matched}」安排恢复执行 {}。",
+                "Got it. Resuming {} with \"{matched}\".",
                 tpl(&decision, "code")
             ),
         }));
@@ -750,12 +788,12 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
             guard.state.arr("tracks").iter().find(|t| t.s("status") != "superseded").cloned()
         });
         if let Some(target) = target {
-            let base_title = re("方案 v[0-9]+：")?.replace(target.s("title"), "").to_string();
+            let base_title = re("(方案 v[0-9]+：|Plan v[0-9]+: )")?.replace(target.s("title"), "").to_string();
             let request = Obj::new()
-                .put("title", format!("{base_title}（优化版）"))
+                .put("title", crate::trf!("{base_title}（优化版）", "{base_title} (revised)"))
                 .opt("description", target.get("description").cloned())
                 .put("changeReason", clean_text.clone())
-                .put("modifiedBy", format!("{} (主控 · 响应你的指令)", tpl(&master, "name")))
+                .put("modifiedBy", crate::trf!("{} (主控 · 响应你的指令)", "{} (main · per your request)", tpl(&master, "name")))
                 .done();
             let forked = fork_track(&mut guard, target.s("id"), &request)?;
             guard.broadcast_state();
@@ -811,7 +849,10 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
                     .opt("relatedTrackId", chat_track_id.clone())
                     .put(
                         "content",
-                        "这条消息没有送进去：这个 Claude 会话开着「跳过所有权限确认」，Claude 为了安全不接收看板等外部程序发来的消息。请点上方「回到 Claude」在原窗口里发；想以后从看板发，可以在 Claude 里把这个会话的权限模式改成「自动」或普通模式。",
+                        crate::util::tr(
+                            "这条消息没有送进去：这个 Claude 会话开着「跳过所有权限确认」，Claude 为了安全不接收看板等外部程序发来的消息。请点上方「回到 Claude」在原窗口里发；想以后从看板发，可以在 Claude 里把这个会话的权限模式改成「自动」或普通模式。",
+                            "Not delivered: this Claude session skips all permission prompts, so for safety Claude won't take messages from outside apps like the board. Use \"Back to Claude\" above to send it there. To send from the board later, switch the session's permission mode to Auto or default in Claude.",
+                        ),
                     )
                     .done(),
             );
@@ -839,7 +880,10 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
                         .opt("relatedTrackId", track)
                         .put(
                             "content",
-                            "消息已经送进这个 Claude 会话，但它 20 秒内没有开始处理。Claude 有时会先把这类消息留着，等你回到它的窗口再处理：请点上方「回到 Claude」在原窗口里看一下，必要时在那里再发一次。",
+                            crate::util::tr(
+                                "消息已经送进这个 Claude 会话，但它 20 秒内没有开始处理。Claude 有时会先把这类消息留着，等你回到它的窗口再处理：请点上方「回到 Claude」在原窗口里看一下，必要时在那里再发一次。",
+                                "The message reached this Claude session, but it didn't start within 20 seconds. Claude sometimes holds such messages until you return to its window: use \"Back to Claude\" above to check, and resend there if needed.",
+                            ),
                         )
                         .done(),
                 );
@@ -931,7 +975,7 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
                 // say what it will do with it (Codex: its queue; Antigravity: its own default).
                 let text = match crate::session_sync::deliver_mid_task(&harness_session, &clean_text, &json!({})) {
                     Ok(note) => note,
-                    Err(error) => format!("没能把消息送进 {label} 会话：{error}"),
+                    Err(error) => crate::trf!("没能把消息送进 {label} 会话：{error}", "Couldn't deliver the message to the {label} session: {error}"),
                 };
                 let mut guard = lock(shared);
                 note(&mut guard, text);
@@ -958,7 +1002,7 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
                         }
                         fwd.s("reply").to_string()
                     } else {
-                        format!("没能把消息送进 {label} 会话：{}", fwd.s("error"))
+                        crate::trf!("没能把消息送进 {label} 会话：{}", "Couldn't deliver the message to the {label} session: {}", fwd.s("error"))
                     };
                     guard.push_master_message(
                         Obj::new()
@@ -977,7 +1021,7 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
             }
             None => {
                 let mut guard = lock(shared);
-                note(&mut guard, format!("这台电脑上没找到 {label} 的命令行，消息没能送进它的会话。"));
+                note(&mut guard, crate::trf!("这台电脑上没找到 {label} 的命令行，消息没能送进它的会话。", "No {label} command line on this Mac, so the message couldn't reach its session."));
                 return Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "unavailable" }));
             }
         }
@@ -997,15 +1041,15 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
             "createdAt": now_iso(),
         });
         guard.state.set("pendingAlignment", pending.clone());
+        let (n, first) = (questions.len(), &questions[0]);
         guard.push_master_message(json!({
             "role": "master",
             "kind": "decision",
             "resolved": false,
-            "options": ["按推荐方案", "跳过追问，直接开始"],
-            "content": format!(
+            "options": [crate::util::tr("按推荐方案", "Use the recommendation"), crate::util::tr("跳过追问，直接开始", "Skip questions, start now")],
+            "content": crate::trf!(
                 "我先用通俗的话复述一下你想达到的效果：\n{restatement}\n\n在动手前有 {n} 个细节想挨个和你确认，全部明确后再开始做。\n先确认第 1/{n} 个问题：\n{first}",
-                n = questions.len(),
-                first = questions[0]
+                "Here's what I understand you want:\n{restatement}\n\nBefore starting I'd like to confirm {n} details, one at a time.\nQuestion 1/{n}:\n{first}"
             ),
         }));
         guard.broadcast_state();

@@ -30,7 +30,7 @@ pub fn update_settings(store: &mut Store, llm_config: &Value) -> R {
 pub fn create_department(store: &mut Store, body: &Value) -> R {
     let name = body.s("name").trim();
     if name.is_empty() {
-        return Err("请输入部门名称".to_string());
+        return Err(crate::util::tr("请输入部门名称", "Enter a department name").to_string());
     }
     let kind = body.s("kind");
     let dept = json!({
@@ -55,7 +55,7 @@ pub fn update_agent_org(store: &mut Store, agent_id: &str, body: &Value) -> R {
         .arr("agents")
         .iter()
         .position(|a| id_eq(a, "id", agent_id))
-        .ok_or_else(|| "未找到目标 Agent".to_string())?;
+        .ok_or_else(|| crate::util::tr("未找到目标 Agent", "Agent not found").to_string())?;
 
     if let Some(dept_id) = body.get("departmentId") {
         let dept_color = dept_id.as_str().filter(|s| !s.is_empty()).and_then(|id| {
@@ -109,14 +109,14 @@ pub fn update_agent_org(store: &mut Store, agent_id: &str, body: &Value) -> R {
 /// Body: `{ fromId, toId, direction, rule }`.
 pub fn create_comm_channel(store: &mut Store, body: &Value) -> R {
     if !body.t("fromId") || !body.t("toId") {
-        return Err("请选择源节点与目标节点".to_string());
+        return Err(crate::util::tr("请选择源节点与目标节点", "Pick a source and a target").to_string());
     }
     let channel = json!({
         "id": uid("ch"),
         "fromId": body.at("fromId"),
         "toId": body.at("toId"),
         "direction": if body.s("direction") == "two_way" { "two_way" } else { "one_way" },
-        "rule": or_str(body, "rule", "协同汇报与结果流转").trim(),
+        "rule": or_str(body, "rule", crate::util::tr("协同汇报与结果流转", "Reports and results flow")).trim(),
         "enabled": true,
     });
     store.state.arr_mut("commChannels").push(channel.clone());
@@ -130,7 +130,7 @@ pub fn toggle_comm_channel(store: &mut Store, channel_id: &str) -> R {
         .arr_mut("commChannels")
         .iter_mut()
         .find(|c| id_eq(c, "id", channel_id))
-        .ok_or_else(|| "未找到沟通渠道".to_string())?;
+        .ok_or_else(|| crate::util::tr("未找到沟通渠道", "Channel not found").to_string())?;
     let enabled = !channel.t("enabled");
     channel.set("enabled", enabled);
     let out = channel.clone();
@@ -193,8 +193,8 @@ pub fn update_sub_agent_lifecycle(store: &mut Store, payload: &Value) -> R {
                 let is_review = dept_hint == "review"
                     || Regex::new("(?i)审|review|qa").map(|r| r.is_match(&dept_hint)).unwrap_or(false);
                 let dept_name = match dept_hint.as_str() {
-                    "review" => "复审验收".to_string(),
-                    "execution" => "执行协作".to_string(),
+                    "review" => crate::util::tr("复审验收", "Review").to_string(),
+                    "execution" => crate::util::tr("执行协作", "Execution").to_string(),
                     other => other.to_string(),
                 };
                 let existing_dept = store
@@ -211,16 +211,17 @@ pub fn update_sub_agent_lifecycle(store: &mut Store, payload: &Value) -> R {
                             "name": dept_name,
                             "kind": if is_review { "review" } else { "execution" },
                             "color": if is_review { "#f59e0b" } else { "#10b981" },
-                            "description": format!(
+                            "description": crate::trf!(
                                 "{dept_name}（由 {} 实时调度）",
-                                master.as_ref().map(|m| or_str(m, "name", "主控")).unwrap_or_else(|| "主控".into())
+                                "{dept_name} (dispatched live by {})",
+                                master.as_ref().map(|m| or_str(m, "name", crate::util::tr("主控", "Main"))).unwrap_or_else(|| crate::util::tr("主控", "Main").into())
                             ),
                         });
                         store.state.arr_mut("departments").push(d.clone());
                         d
                     }
                 };
-                let default_title = if is_review { "协作成员 · 复审" } else { "协作成员 · 执行" };
+                let default_title = if is_review { crate::util::tr("协作成员 · 复审", "Member · review") } else { crate::util::tr("协作成员 · 执行", "Member · execution") };
                 let model = match add.get("model") {
                     Some(m) if truthy(m) => m.clone(),
                     _ => Value::from(infer_model_for_client(&name, store.state.arr("modelQuotas"))),

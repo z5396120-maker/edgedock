@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
 import type { Agent, Task, Track } from '../types';
+import { tr } from '../i18n';
 
 interface ForkTrackModalProps {
   track: Track | null;
@@ -54,7 +55,7 @@ export function ForkTrackModal({
     setSubmitting(true);
     try {
       await onSubmit(track.id, {
-        title: title.trim() || `${track.title} (修订)`,
+        title: title.trim() || tr(`${track.title} (修订)`, `${track.title} (revised)`),
         description,
         changeReason: changeReason.trim(),
         tasks: draftTasks.filter((t) => t.title.trim()),
@@ -71,10 +72,10 @@ export function ForkTrackModal({
         <div className="panel-header">
           <div>
             <div style={{ fontWeight: 700, fontSize: 15 }}>
-              修改计划并分叉新条线（{track.code} v{track.version} → v{track.version + 1}）
+              {tr(`修改计划并分叉新条线（${track.code} v${track.version} → v${track.version + 1}）`, `Edit plan and fork a new track (${track.code} v${track.version} → v${track.version + 1})`)}
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              提交后将保留当前 v{track.version} 作为已作废历史快照，并生成新的条线继续执行
+              {tr(`提交后将保留当前 v${track.version} 作为已作废历史快照，并生成新的条线继续执行`, `v${track.version} is kept as a superseded snapshot, and a new track carries on the work`)}
             </div>
           </div>
           <button type="button" className="btn btn-ghost" onClick={onClose}>
@@ -84,7 +85,7 @@ export function ForkTrackModal({
 
         <div className="panel-body">
           <div className="form-field">
-            <label className="form-label">新条线标题</label>
+            <label className="form-label">{tr('新条线标题', 'New track title')}</label>
             <input
               className="input"
               value={title}
@@ -94,10 +95,10 @@ export function ForkTrackModal({
           </div>
 
           <div className="form-field">
-            <label className="form-label">变更原因（将写入历史溯源记录）*</label>
+            <label className="form-label">{tr('变更原因（将写入历史溯源记录）*', 'Reason for the change (saved to history) *')}</label>
             <input
               className="input"
-              placeholder="例如：原方案性能不足 / 需求调整为支持多租户隔离"
+              placeholder={tr('例如：原方案性能不足 / 需求调整为支持多租户隔离', 'e.g. the old approach was too slow / requirements now include multi-tenant isolation')}
               value={changeReason}
               onChange={(e) => setChangeReason(e.target.value)}
               required
@@ -105,7 +106,7 @@ export function ForkTrackModal({
           </div>
 
           <div className="form-field">
-            <label className="form-label">新条线说明</label>
+            <label className="form-label">{tr('新条线说明', 'New track description')}</label>
             <textarea
               className="textarea"
               rows={2}
@@ -116,7 +117,7 @@ export function ForkTrackModal({
 
           <div className="form-field">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <label className="form-label">小计划拆解与 Sub-Agent 分配</label>
+              <label className="form-label">{tr('小计划拆解与 Sub-Agent 分配', 'Steps and sub-agent assignments')}</label>
               <button
                 type="button"
                 className="btn"
@@ -125,7 +126,7 @@ export function ForkTrackModal({
                   setDraftTasks([
                     ...draftTasks,
                     {
-                      title: '新增子任务',
+                      title: tr('新增子任务', 'New step'),
                       detail: '',
                       assignedAgentId: subAgents[0]?.id || agents[0]?.id || '',
                     },
@@ -133,7 +134,7 @@ export function ForkTrackModal({
                 }
               >
                 <Plus size={12} />
-                添加小计划
+                {tr('添加小计划', 'Add step')}
               </button>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -155,7 +156,7 @@ export function ForkTrackModal({
                       next[idx] = { ...next[idx], title: e.target.value };
                       setDraftTasks(next);
                     }}
-                    placeholder="小计划标题"
+                    placeholder={tr('小计划标题', 'Step title')}
                   />
                   <select
                     className="select"
@@ -190,10 +191,10 @@ export function ForkTrackModal({
 
         <div className="panel-footer">
           <button type="button" className="btn" onClick={onClose}>
-            取消
+            {tr('取消', 'Cancel')}
           </button>
           <button type="submit" className="btn btn-primary" disabled={submitting}>
-            {submitting ? '分叉中...' : '确认作废旧线并生成新条线'}
+            {submitting ? tr('分叉中...', 'Forking…') : tr('确认作废旧线并生成新条线', 'Supersede old track and fork')}
           </button>
         </div>
       </form>

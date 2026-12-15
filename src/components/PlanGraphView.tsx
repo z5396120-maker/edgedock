@@ -19,6 +19,7 @@ import {
   type Track,
 } from '../types';
 import { ProgressRing } from './ProgressRing';
+import { tr } from '../i18n';
 
 interface PlanGraphViewProps {
   milestones: Milestone[];
@@ -96,11 +97,11 @@ export function PlanGraphView({
         {selectedAgent && (
           <div className="filter-banner">
             <span>
-              已高亮筛选：<strong>{selectedAgent.name}</strong>（{selectedAgent.title} ·{' '}
-              {selectedAgent.model}）
+              {tr('已高亮筛选：', 'Highlighting: ')}<strong>{selectedAgent.name}</strong>{tr('（', ' (')}{selectedAgent.title} ·{' '}
+              {selectedAgent.model}{tr('）', ')')}
             </span>
             <button className="btn" onClick={onClearAgentFilter}>
-              清除筛选
+              {tr('清除筛选', 'Clear filter')}
             </button>
           </div>
         )}
@@ -115,14 +116,14 @@ export function PlanGraphView({
               <div>
                 <div className="master-hub-title">
                   <span>{master.name}</span>
-                  <span className="solid-badge dark">总控统筹</span>
+                  <span className="solid-badge dark">{tr('总控统筹', 'Lead')}</span>
                   <span className="model-chip">{master.model}</span>
                   <span className={`tier-pill tier-${master.tier}`}>
                     {TIER_LABEL[master.tier]}
                   </span>
                 </div>
                 <div className="master-hub-sub">
-                  {AGENT_STATUS_LABEL[master.status]} · 详细计划总览、版本分叉与全局进度
+                  {AGENT_STATUS_LABEL[master.status]} · {tr('详细计划总览、版本分叉与全局进度', 'Plan overview, forks and overall progress')}
                 </div>
               </div>
             </div>
@@ -132,30 +133,30 @@ export function PlanGraphView({
                 <ProgressRing progress={overallPct} size={30} strokeWidth={3} />
                 <div>
                   <strong style={{ fontSize: 15 }}>{overallPct}%</strong>
-                  <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>总进度</div>
+                  <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>{tr('总进度', 'Overall')}</div>
                 </div>
               </div>
               <div className="hub-stat">
                 <strong>
                   {milestones.length} / {epics.length}
                 </strong>
-                <span>大标题 / 大计划</span>
+                <span>{tr('大标题 / 大计划', 'Milestones / epics')}</span>
               </div>
               <div className="hub-stat">
                 <strong>
                   {doneSubTasks} / {activeSubTasks.length}
                 </strong>
-                <span>已完成小计划</span>
+                <span>{tr('已完成小计划', 'Steps done')}</span>
               </div>
               <div className="hub-stat">
                 <strong style={{ color: attentionCount > 0 ? 'var(--amber)' : undefined }}>
                   {attentionCount}
                 </strong>
-                <span>待拍板 / 验收</span>
+                <span>{tr('待拍板 / 验收', 'To decide / review')}</span>
               </div>
               <div className="hub-stat">
                 <strong>{supersededTotal}</strong>
-                <span>已作废旧线</span>
+                <span>{tr('已作废旧线', 'Superseded')}</span>
               </div>
             </div>
           </div>
@@ -309,10 +310,10 @@ export function PlanGraphView({
                                           e.stopPropagation();
                                           onOpenTrack(track.id, 'lineage');
                                         }}
-                                        title="查看被替代的旧条线与变更原因"
+                                        title={tr('查看被替代的旧条线与变更原因', 'See replaced tracks and why they changed')}
                                       >
                                         <History size={10} />
-                                        替代 {supersededTracks.length} 条旧线
+                                        {tr(`替代 ${supersededTracks.length} 条旧线`, `Replaces ${supersededTracks.length}`)}
                                       </button>
                                     )}
                                   </div>
@@ -323,14 +324,14 @@ export function PlanGraphView({
 
                                 {track.changeReason && (
                                   <div className="graph-reason-note">
-                                    变更：{track.changeReason}
+                                    {tr('变更：', 'Change: ')}{track.changeReason}
                                   </div>
                                 )}
 
                                 <div className="track-linear-progress">
                                   <div className="track-linear-meta">
                                     <span>
-                                      {tTasks.filter((t) => t.status === 'done').length}/{tTasks.length} 步
+                                      {tTasks.filter((t) => t.status === 'done').length}/{tTasks.length}{tr(' 步', ' steps')}
                                     </span>
                                     <span>{pct}%</span>
                                   </div>
@@ -345,14 +346,14 @@ export function PlanGraphView({
                                 {track.status === 'needs_input' && (
                                   <div className="graph-action-strip needs_input">
                                     <AlertTriangle size={12} color="var(--amber)" />
-                                    <span>需你拍板 · 点击处理</span>
+                                    <span>{tr('需你拍板 · 点击处理', 'Needs your call · click to open')}</span>
                                   </div>
                                 )}
 
                                 {track.status === 'review_ready' && (
                                   <div className="graph-action-strip review_ready">
                                     <CheckCircle2 size={12} color="var(--emerald)" />
-                                    <span>已完成 · 点击验收</span>
+                                    <span>{tr('已完成 · 点击验收', 'Done · click to review')}</span>
                                   </div>
                                 )}
 
@@ -366,7 +367,7 @@ export function PlanGraphView({
                                     }}
                                   >
                                     <GitBranch size={11} />
-                                    分叉改计划
+                                    {tr('分叉改计划', 'Fork plan')}
                                   </button>
                                 </div>
                               </div>
@@ -385,7 +386,7 @@ export function PlanGraphView({
                                     <span className="version-pill">
                                       {old.code} · v{old.version}
                                     </span>
-                                    <span className="status-pill pill-superseded">已作废</span>
+                                    <span className="status-pill pill-superseded">{tr('已作废', 'Superseded')}</span>
                                   </div>
                                   <button
                                     className="btn"
@@ -396,11 +397,11 @@ export function PlanGraphView({
                                     }}
                                   >
                                     <RotateCcw size={11} />
-                                    恢复
+                                    {tr('恢复', 'Restore')}
                                   </button>
                                 </div>
                                 <div className="node-title superseded-strike">{old.title}</div>
-                                <div className="node-sub">点击查看历史冻结进度与日志</div>
+                                <div className="node-sub">{tr('点击查看历史冻结进度与日志', 'Click to see its frozen progress and logs')}</div>
                               </div>
                             ))}
 
@@ -410,7 +411,7 @@ export function PlanGraphView({
                               onClick={onToggleSuperseded}
                             >
                               <GitBranch size={11} />
-                              有 {supersededTracks.length} 条已作废分支（点击展开对比）
+                              {tr(`有 ${supersededTracks.length} 条已作废分支（点击展开对比）`, `${supersededTracks.length} superseded branches (click to compare)`)}
                             </button>
                           )}
                         </div>

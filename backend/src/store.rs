@@ -22,7 +22,7 @@ pub struct Store {
 /// from real sessions (auto-sync) or from MCP/CLI calls.
 pub fn create_seed_state() -> Value {
     json!({
-        "projectName": "等待主控同步当前计划",
+        "projectName": crate::util::tr("等待主控同步当前计划", "Waiting for the main agent to sync a plan"),
         "quotaBalanceEnabled": false,
         "harnessSession": null,
         "harnessSessions": [],
@@ -37,9 +37,9 @@ pub fn create_seed_state() -> Value {
         "modelQuotas": [],
         "agents": [{
             "id": "agent-master",
-            "name": "主控 Agent",
+            "name": crate::util::tr("主控 Agent", "Main agent"),
             "role": "master",
-            "title": "主控 · 规划与调度",
+            "title": crate::util::tr("主控 · 规划与调度", "Main · planning & dispatch"),
             "model": "unknown",
             "tier": "flagship",
             "status": "idle",

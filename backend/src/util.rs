@@ -214,6 +214,58 @@ pub fn bundled_dist_dir() -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
+static LANG_EN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LANG_SET: std::sync::Once = std::sync::Once::new();
+
+/// English when the board's page or the Mac app says so (`EDGEDOCK_LANG`), else when the
+/// system's first language is not Chinese.
+fn init_lang() {
+    LANG_SET.call_once(|| {
+        let en = match std::env::var("EDGEDOCK_LANG").ok().as_deref() {
+            Some("en") => true,
+            Some("zh") => false,
+            _ => {
+                let first = std::process::Command::new("defaults")
+                    .args(["read", "-g", "AppleLanguages"])
+                    .output()
+                    .ok()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                    .and_then(|t| t.lines().nth(1).map(|l| l.trim().trim_matches(|c| c == '"' || c == ',').to_string()))
+                    .or_else(|| std::env::var("LANG").ok())
+                    .unwrap_or_default();
+                !first.to_lowercase().starts_with("zh")
+            }
+        };
+        LANG_EN.store(en, std::sync::atomic::Ordering::Relaxed);
+    });
+}
+
+pub fn set_lang_en(en: bool) {
+    init_lang();
+    LANG_EN.store(en, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn is_en() -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    init_lang();
+    LANG_EN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A formatted string in the board's language: `trf!("读不了 {}", "Couldn't read {}", path)`.
+#[macro_export]
+macro_rules! trf {
+    ($zh:literal, $en:literal $(, $arg:expr)* $(,)?) => {
+        if $crate::util::is_en() { format!($en $(, $arg)*) } else { format!($zh $(, $arg)*) }
+    };
+}
+
+/// The text in the board's language: `tr("中文", "English")`.
+pub fn tr<'a>(zh: &'a str, en: &'a str) -> &'a str {
+    if is_en() { en } else { zh }
+}
+
 pub fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)

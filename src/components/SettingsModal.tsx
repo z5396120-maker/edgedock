@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { RotateCcw, X } from 'lucide-react';
 import type { LLMConfig } from '../types';
+import { tr } from '../i18n';
 
 interface SettingsModalProps {
   open: boolean;
@@ -38,9 +39,9 @@ export function SettingsModal({
       <form className="modal" style={{ width: 'min(520px, 95vw)' }} onClick={(e) => e.stopPropagation()} onSubmit={handleSubmit}>
         <div className="panel-header">
           <div>
-            <div style={{ fontWeight: 700, fontSize: 15 }}>模型配置与工作区管理</div>
+            <div style={{ fontWeight: 700, fontSize: 15 }}>{tr('模型配置与工作区管理', 'Models & workspace')}</div>
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              默认使用内置模拟编排器即可零门槛体验；也可接入 OpenAI 兼容接口让主控真实拆解任务
+              {tr('默认使用内置模拟编排器即可零门槛体验；也可接入 OpenAI 兼容接口让主控真实拆解任务', 'Works out of the box with the built-in simulated planner, or connect an OpenAI-compatible API so the lead agent really splits up tasks')}
             </div>
           </div>
           <button type="button" className="btn btn-ghost" onClick={onClose}>
@@ -55,7 +56,7 @@ export function SettingsModal({
               checked={draft.enabled}
               onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })}
             />
-            启用真实大模型拆解「主控出新功能」（失败时自动回退本地规划器）
+            {tr('启用真实大模型拆解「主控出新功能」（失败时自动回退本地规划器）', 'Use a real model to plan new features (falls back to the local planner on failure)')}
           </label>
 
           <div className="form-field">
@@ -81,7 +82,7 @@ export function SettingsModal({
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
             <div className="form-field">
-              <label className="form-label">旗舰推理模型</label>
+              <label className="form-label">{tr('旗舰推理模型', 'Flagship model')}</label>
               <input
                 className="input"
                 value={draft.models.flagship}
@@ -91,7 +92,7 @@ export function SettingsModal({
               />
             </div>
             <div className="form-field">
-              <label className="form-label">均衡主力模型</label>
+              <label className="form-label">{tr('均衡主力模型', 'Balanced model')}</label>
               <input
                 className="input"
                 value={draft.models.balanced}
@@ -101,7 +102,7 @@ export function SettingsModal({
               />
             </div>
             <div className="form-field">
-              <label className="form-label">轻量高速模型</label>
+              <label className="form-label">{tr('轻量高速模型', 'Fast model')}</label>
               <input
                 className="input"
                 value={draft.models.fast}
@@ -123,7 +124,7 @@ export function SettingsModal({
             }}
           >
             <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              重置为初始示例工程数据（星辰工单协作平台 2.0）
+              {tr('重置为初始示例工程数据（星辰工单协作平台 2.0）', 'Reset to the sample project data')}
             </span>
             <button
               type="button"
@@ -134,17 +135,17 @@ export function SettingsModal({
               }}
             >
               <RotateCcw size={13} />
-              重置示例数据
+              {tr('重置示例数据', 'Reset sample data')}
             </button>
           </div>
         </div>
 
         <div className="panel-footer">
           <button type="button" className="btn" onClick={onClose}>
-            取消
+            {tr('取消', 'Cancel')}
           </button>
           <button type="submit" className="btn btn-primary" disabled={saving}>
-            {saving ? '保存中...' : '保存配置'}
+            {saving ? tr('保存中...', 'Saving…') : tr('保存配置', 'Save')}
           </button>
         </div>
       </form>

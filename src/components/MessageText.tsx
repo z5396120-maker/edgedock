@@ -1,4 +1,5 @@
 import { Fragment, useState, type ReactNode } from 'react';
+import { tr } from '../i18n';
 
 /** A message laid out the way the agent apps show it: paragraphs, lists, headings, quotes,
  * code and tables from its Markdown, built as elements (never as HTML). Long messages fold. */
@@ -171,7 +172,7 @@ export function MessageText({ text, markdown }: { text: string; markdown: boolea
       <div className={long && !open ? 'chat-text-fold' : undefined}>{markdown ? blocks(text) : text}</div>
       {long && (
         <button type="button" className="chat-fold-btn" onClick={() => setOpen((v) => !v)}>
-          {open ? '收起' : '展开全文'}
+          {open ? tr('收起', 'Show less') : tr('展开全文', 'Show more')}
         </button>
       )}
     </div>

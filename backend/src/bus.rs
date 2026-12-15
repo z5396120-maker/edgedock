@@ -129,7 +129,7 @@ pub fn load_custom_peers() -> Vec<Value> {
 
 fn save_custom_peers_to(target: &Path, peers: &Value) -> Result<(), String> {
     let Some(list) = peers.as_array() else {
-        return Err("peers 必须为数组".to_string());
+        return Err(crate::util::tr("peers 必须为数组", "peers must be an array").to_string());
     };
     let normalized: Vec<Value> = list
         .iter()
@@ -154,15 +154,15 @@ fn save_custom_peers_to(target: &Path, peers: &Value) -> Result<(), String> {
         .collect();
 
     if let Some(dir) = target.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("无法创建目录 {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(dir).map_err(|e| crate::trf!("无法创建目录 {}: {e}", "Couldn't create folder {}: {e}", dir.display()))?;
     }
     let tmp = PathBuf::from(format!("{}.{}.tmp", target.display(), std::process::id()));
     let body = serde_json::to_string_pretty(&json!({ "peers": normalized }))
-        .map_err(|e| format!("无法序列化 peers: {e}"))?;
-    std::fs::write(&tmp, format!("{body}\n")).map_err(|e| format!("无法写入 {}: {e}", tmp.display()))?;
+        .map_err(|e| crate::trf!("无法序列化 peers: {e}", "Couldn't serialize peers: {e}"))?;
+    std::fs::write(&tmp, format!("{body}\n")).map_err(|e| crate::trf!("无法写入 {}: {e}", "Couldn't write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, target).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        format!("无法写入 {}: {e}", target.display())
+        crate::trf!("无法写入 {}: {e}", "Couldn't write {}: {e}", target.display())
     })
 }
 
@@ -498,23 +498,23 @@ fn send_result(msg: &Value, reply: Option<Value>) -> Value {
 
 fn send_with_env(shared: &Shared, payload: &Value, env: &BusEnv) -> Result<Value, String> {
     if !payload.is_object() {
-        return Err("Bus 消息载荷必须为 JSON 对象".to_string());
+        return Err(crate::util::tr("Bus 消息载荷必须为 JSON 对象", "Bus message payload must be a JSON object").to_string());
     }
     let from = normalize_peer(&js_string_or_empty(payload.at("from")));
     let to = normalize_peer(&js_string_or_empty(payload.at("to")));
     let content = payload.at("content").as_str().map(str::trim).unwrap_or("").to_string();
 
     if from.is_empty() {
-        return Err("from 不能为空".to_string());
+        return Err(crate::util::tr("from 不能为空", "from can't be empty").to_string());
     }
     if to.is_empty() {
-        return Err("to 不能为空".to_string());
+        return Err(crate::util::tr("to 不能为空", "to can't be empty").to_string());
     }
     if content.is_empty() {
-        return Err("content 不能为空".to_string());
+        return Err(crate::util::tr("content 不能为空", "content can't be empty").to_string());
     }
     if content.encode_utf16().count() > 8000 {
-        return Err("content 不能超过 8000 字符".to_string());
+        return Err(crate::util::tr("content 不能超过 8000 字符", "content can't exceed 8000 characters").to_string());
     }
 
     let kind = payload.at("kind").as_str().filter(|k| ALLOWED_BUS_KINDS.contains(k)).unwrap_or("chat").to_string();
@@ -588,7 +588,7 @@ fn send_with_env(shared: &Shared, payload: &Value, env: &BusEnv) -> Result<Value
     };
 
     if to == "all" || to == "human" {
-        return Ok(unavailable(&mut msg, format!("目标 {to} 不支持 CLI 唤醒，消息已入队")));
+        return Ok(unavailable(&mut msg, crate::trf!("目标 {to} 不支持 CLI 唤醒，消息已入队", "{to} can't be woken by CLI; message queued")));
     }
 
     let custom_peers = load_custom_peers_from(&env.peers_file);
@@ -600,7 +600,7 @@ fn send_with_env(shared: &Shared, payload: &Value, env: &BusEnv) -> Result<Value
     if !cap.t("installed") || (env.disable_cli_wake && (custom_peer.is_none() || custom_type == "cli")) {
         return Ok(unavailable(
             &mut msg,
-            format!("{to} 未检测到独立 CLI，消息已入队，请在对应会话读取收件箱"),
+            crate::trf!("{to} 未检测到独立 CLI，消息已入队，请在对应会话读取收件箱", "No CLI found for {to}; message queued, read the inbox in that session"),
         ));
     }
 

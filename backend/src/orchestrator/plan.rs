@@ -72,7 +72,7 @@ fn master_channel(master_id: &str, dept_id: &str) -> Value {
         "fromId": master_id,
         "toId": dept_id,
         "direction": "two_way",
-        "rule": "计划调度与结果回传",
+        "rule": crate::util::tr("计划调度与结果回传", "Plan dispatch & results"),
         "enabled": true,
     })
 }
@@ -89,8 +89,8 @@ fn build_real_org_for_plan(payload: &Value, quotas: &[Value]) -> RealOrg {
     let spec = payload.at("master");
     let master_name = trimmed(spec, "name")
         .or_else(|| trimmed(payload, "sourceClient"))
-        .unwrap_or_else(|| "主控 Agent".to_string());
-    let master_title = trimmed(spec, "title").unwrap_or_else(|| "主控 · 规划与调度".to_string());
+        .unwrap_or_else(|| crate::util::tr("主控 Agent", "Main agent").to_string());
+    let master_title = trimmed(spec, "title").unwrap_or_else(|| crate::util::tr("主控 · 规划与调度", "Main · planning & dispatch").to_string());
     let master_model =
         trimmed(spec, "model").unwrap_or_else(|| infer_model_for_client(&master_name, quotas));
     let master_id = make_master_id(&master_name);
@@ -144,7 +144,7 @@ fn build_real_org_for_plan(payload: &Value, quotas: &[Value]) -> RealOrg {
                         .put(
                             "title",
                             trimmed(agent_spec, "title").unwrap_or_else(|| {
-                                if kind == "review" { "协作成员 · 复审" } else { "协作成员 · 执行" }
+                                if kind == "review" { crate::util::tr("协作成员 · 复审", "Member · review") } else { crate::util::tr("协作成员 · 执行", "Member · execution") }
                                     .to_string()
                             }),
                         )
@@ -172,7 +172,7 @@ fn build_real_org_for_plan(payload: &Value, quotas: &[Value]) -> RealOrg {
                     .put("kind", kind)
                     .put("color", color)
                     .opt("leadAgentId", lead_agent_id)
-                    .put("description", format!("{dept_name}（由 {master_name} 实时调度）"))
+                    .put("description", crate::trf!("{dept_name}（由 {master_name} 实时调度）", "{dept_name} (dispatched live by {master_name})"))
                     .done(),
             );
             comm_channels.push(master_channel(&master_id, &dept_id));
@@ -182,7 +182,7 @@ fn build_real_org_for_plan(payload: &Value, quotas: &[Value]) -> RealOrg {
                     "fromId": departments[0].at("id"),
                     "toId": dept_id,
                     "direction": "one_way",
-                    "rule": "执行产出移交复审",
+                    "rule": crate::util::tr("执行产出移交复审", "Hand off output for review"),
                     "enabled": true,
                 }));
             }
@@ -203,9 +203,9 @@ fn build_real_org_for_plan(payload: &Value, quotas: &[Value]) -> RealOrg {
 
         let raw_dept = step.s("dept").trim();
         let (dept_name, kind, color) = match raw_dept {
-            "review" => ("复审验收", "review", "#f59e0b"),
-            "execution" => ("执行协作", "execution", "#10b981"),
-            "" => ("协作执行", "execution", "#10b981"),
+            "review" => (crate::util::tr("复审验收", "Review"), "review", "#f59e0b"),
+            "execution" => (crate::util::tr("执行协作", "Execution"), "execution", "#10b981"),
+            "" => (crate::util::tr("协作执行", "Execution"), "execution", "#10b981"),
             other => {
                 if matches("(?i)审|review|qa", other) {
                     (other, "review", "#f59e0b")
@@ -226,7 +226,7 @@ fn build_real_org_for_plan(payload: &Value, quotas: &[Value]) -> RealOrg {
                     "kind": kind,
                     "color": color,
                     "leadAgentId": agent_id,
-                    "description": format!("{dept_name}（由 {master_name} 实时调度）"),
+                    "description": crate::trf!("{dept_name}（由 {master_name} 实时调度）", "{dept_name} (dispatched live by {master_name})"),
                 }));
                 comm_channels.push(master_channel(&master_id, &dept_id));
                 dept_id
@@ -237,7 +237,7 @@ fn build_real_org_for_plan(payload: &Value, quotas: &[Value]) -> RealOrg {
             "id": agent_id,
             "name": raw_agent,
             "role": "sub",
-            "title": if kind == "review" { "协作成员 · 复审" } else { "协作成员 · 执行" },
+            "title": if kind == "review" { crate::util::tr("协作成员 · 复审", "Member · review") } else { crate::util::tr("协作成员 · 执行", "Member · execution") },
             "model": infer_model_for_client(&raw_agent, quotas),
             "tier": if kind == "review" { "fast" } else { "balanced" },
             "status": "idle",
@@ -363,9 +363,9 @@ fn ensure_sub_for_master(
     let hint = dept_hint.unwrap_or("");
     let is_review = hint == "review" || matches("(?i)审|review|qa", hint);
     let dept_name = match hint {
-        "review" => "复审验收",
-        "execution" => "执行协作",
-        "" => "协作执行",
+        "review" => crate::util::tr("复审验收", "Review"),
+        "execution" => crate::util::tr("执行协作", "Execution"),
+        "" => crate::util::tr("协作执行", "Execution"),
         other => other,
     };
     let dept_idx = match state.arr("departments").iter().position(|d| id_eq(d, "name", dept_name)) {
@@ -377,7 +377,7 @@ fn ensure_sub_for_master(
                 "name": dept_name,
                 "kind": if is_review { "review" } else { "execution" },
                 "color": if is_review { "#f59e0b" } else { "#10b981" },
-                "description": format!("{dept_name}（由 {master_name} 实时调度）"),
+                "description": crate::trf!("{dept_name}（由 {master_name} 实时调度）", "{dept_name} (dispatched live by {master_name})"),
             }));
             state.arr_mut("commChannels").push(master_channel(master_id, &dept_id));
             state.arr("departments").len() - 1
@@ -389,7 +389,7 @@ fn ensure_sub_for_master(
     };
 
     let agent_id = uid("agent");
-    let default_title = if is_review { "协作成员 · 复审" } else { "协作成员 · 执行" };
+    let default_title = if is_review { crate::util::tr("协作成员 · 复审", "Member · review") } else { crate::util::tr("协作成员 · 执行", "Member · execution") };
     let agent = Obj::new()
         .put("id", agent_id.clone())
         .put("name", name)
@@ -424,20 +424,20 @@ fn ensure_sub_for_master(
 pub fn quick_start_plan(store: &mut Store, payload: &Value) -> R {
     let payload = &default_object(payload);
     if !payload.is_object() {
-        return Err("quickStartPlan 载荷必须为 JSON 对象".to_string());
+        return Err(crate::util::tr("quickStartPlan 载荷必须为 JSON 对象", "quickStartPlan payload must be a JSON object").to_string());
     }
     let plan_title = payload.s("planTitle").trim().to_string();
     if plan_title.is_empty() {
-        return Err("planTitle 不能为空".to_string());
+        return Err(crate::util::tr("planTitle 不能为空", "planTitle can't be empty").to_string());
     }
     let steps = payload.arr("steps");
     if steps.is_empty() {
-        return Err("steps 必须为非空数组".to_string());
+        return Err(crate::util::tr("steps 必须为非空数组", "steps must be a non-empty array").to_string());
     }
     // Checked before anything is touched (the JS threw half-way through building the plan).
     for (idx, step) in steps.iter().enumerate() {
         if trimmed(step, "title").is_none() {
-            return Err(format!("steps[{idx}].title 不能为空"));
+            return Err(crate::trf!("steps[{idx}].title 不能为空", "steps[{idx}].title can't be empty"));
         }
     }
 
@@ -562,7 +562,7 @@ pub fn quick_start_plan(store: &mut Store, payload: &Value) -> R {
                 .iter()
                 .find(|a| a.s("role") == "master")
                 .and_then(|a| a.opt_s("name"))
-                .unwrap_or("主控 Agent")
+                .unwrap_or(crate::util::tr("主控 Agent", "Main agent"))
                 .to_string()
         });
         let spec_model = trimmed(spec, "model");
@@ -672,7 +672,7 @@ pub fn quick_start_plan(store: &mut Store, payload: &Value) -> R {
                     .put("role", "master")
                     .put(
                         "title",
-                        trimmed(spec, "title").unwrap_or_else(|| "主控 · 规划与调度".to_string()),
+                        trimmed(spec, "title").unwrap_or_else(|| crate::util::tr("主控 · 规划与调度", "Main · planning & dispatch").to_string()),
                     )
                     .put(
                         "model",
@@ -779,7 +779,7 @@ pub fn quick_start_plan(store: &mut Store, payload: &Value) -> R {
             .cloned()
     };
     let description = plan_summary.clone().unwrap_or_else(|| match &source_client {
-        Some(client) => format!("来源：{client}"),
+        Some(client) => crate::trf!("来源：{client}", "From {client}"),
         None => plan_title.clone(),
     });
     let creation_log = json!({
@@ -787,10 +787,10 @@ pub fn quick_start_plan(store: &mut Store, payload: &Value) -> R {
         "timestamp": now_iso(),
         "author": match &source_client {
             Some(client) => format!("{client} (MCP)"),
-            None if master_name.is_empty() => "主控".to_string(),
+            None if master_name.is_empty() => crate::util::tr("主控", "Main").to_string(),
             None => master_name.clone(),
         },
-        "message": format!("创建计划「{plan_title}」，共 {} 个子任务", steps.len()),
+        "message": crate::trf!("创建计划「{plan_title}」，共 {} 个子任务", "Created plan \"{plan_title}\" with {} steps", steps.len()),
     });
 
     // `replace` rebuilt the workspace, so an adoptable track can only survive the other branch.
@@ -828,8 +828,8 @@ pub fn quick_start_plan(store: &mut Store, payload: &Value) -> R {
                 "code": format!("M{next_ms_order}"),
                 "title": plan_title,
                 "summary": plan_summary.clone().unwrap_or_else(|| match &source_client {
-                    Some(client) => format!("由 {client} 通过 MCP 实时同步"),
-                    None => "通过 MCP 实时同步的工程计划".to_string(),
+                    Some(client) => crate::trf!("由 {client} 通过 MCP 实时同步", "Synced live by {client} over MCP"),
+                    None => crate::util::tr("通过 MCP 实时同步的工程计划", "Plan synced live over MCP").to_string(),
                 }),
                 "order": next_ms_order,
             });
@@ -843,7 +843,7 @@ pub fn quick_start_plan(store: &mut Store, payload: &Value) -> R {
                 "title": plan_title,
                 "goal": plan_summary
                     .clone()
-                    .unwrap_or_else(|| format!("共拆解 {} 个执行步骤", steps.len())),
+                    .unwrap_or_else(|| crate::trf!("共拆解 {} 个执行步骤", "{} steps", steps.len())),
                 "ownerAgentId": master_id,
                 "order": 1,
             });
@@ -933,8 +933,9 @@ pub fn quick_start_plan(store: &mut Store, payload: &Value) -> R {
     store.push_master_message(json!({
         "role": "master",
         "kind": "report",
-        "content": format!(
+        "content": crate::trf!(
             "{source_tag}已同步工程计划「{plan_title}」（{} 个步骤），当前主线 {track_code} v1 正在实时跟踪进度。",
+            "{source_tag}Synced plan \"{plan_title}\" ({} steps); tracking {track_code} v1 live.",
             created_task_ids.len()
         ),
         "relatedTrackId": track_id,
@@ -963,17 +964,17 @@ pub fn quick_start_plan(store: &mut Store, payload: &Value) -> R {
 pub fn add_task_to_track(store: &mut Store, track_id: &str, payload: &Value) -> R {
     let payload = &default_object(payload);
     if !payload.is_object() {
-        return Err("addTaskToTrack 载荷必须为 JSON 对象".to_string());
+        return Err(crate::util::tr("addTaskToTrack 载荷必须为 JSON 对象", "addTaskToTrack payload must be a JSON object").to_string());
     }
     let state = &mut store.state;
     let track_idx = state
         .arr("tracks")
         .iter()
         .position(|t| id_eq(t, "id", track_id))
-        .ok_or_else(|| format!("未找到条线: {track_id}"))?;
+        .ok_or_else(|| crate::trf!("未找到条线: {track_id}", "Track not found: {track_id}"))?;
     let title = payload.s("title").trim().to_string();
     if title.is_empty() {
-        return Err("title 不能为空".to_string());
+        return Err(crate::util::tr("title 不能为空", "title can't be empty").to_string());
     }
 
     let max_order = state

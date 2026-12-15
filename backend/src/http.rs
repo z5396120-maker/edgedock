@@ -22,7 +22,9 @@ use std::time::{Duration, Instant};
 
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
-const BODY_TOO_LARGE: &str = "请求体过大（超过 2MB 限制）";
+fn body_too_large() -> String {
+    crate::util::tr("请求体过大（超过 2MB 限制）", "Request body too large (over the 2 MB limit)").into()
+}
 
 /// Locks the store, recovering from a poisoned lock so one failed request cannot take the
 /// whole board down.
@@ -90,6 +92,11 @@ pub fn serve() -> i32 {
     eprintln!("[server] listening on http://127.0.0.1:{port}/");
     let mut store = Store::open();
     crate::permissions::clear_on_start(&mut store);
+    match store.state.s("uiLang") {
+        "en" => crate::util::set_lang_en(true),
+        "zh" => crate::util::set_lang_en(false),
+        _ => {}
+    }
     let shared: Shared = store.into_shared();
     let dist_dir = std::env::var_os("EDGEDOCK_DIST_DIR")
         .filter(|d| !d.is_empty())
@@ -285,7 +292,7 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Result<Request, ReadError>
                 break;
             }
             if body.len() + size > MAX_BODY_BYTES {
-                return Err(ReadError::Bad(BODY_TOO_LARGE.into()));
+                return Err(ReadError::Bad(body_too_large()));
             }
             let start = body.len();
             body.resize(start + size, 0);
@@ -296,7 +303,7 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Result<Request, ReadError>
     } else if let Some(len) = header("content-length") {
         let len: usize = len.trim().parse().map_err(|_| ReadError::Drop)?;
         if len > MAX_BODY_BYTES {
-            return Err(ReadError::Bad(BODY_TOO_LARGE.into()));
+            return Err(ReadError::Bad(body_too_large()));
         }
         body.resize(len, 0);
         reader.read_exact(&mut body).map_err(|_| ReadError::Drop)?;
@@ -581,6 +588,17 @@ fn route(req: &Request, shared: &Shared, dist_dir: &Path, writer: &mut TcpStream
         return ok(crate::permissions::status(&mut lock(shared), &id));
     }
     // Lets a client tell this board from some other server that took over a port.
+    // The page says which language it shows; texts the backend writes follow it.
+    if post && path == "/api/lang" {
+        let en = req.json()?.s("lang") == "en";
+        crate::util::set_lang_en(en);
+        let mut store = lock(shared);
+        if store.state.s("uiLang") != if en { "en" } else { "zh" } {
+            store.state.set("uiLang", if en { "en" } else { "zh" });
+            store.save();
+        }
+        return ok(json!({ "ok": true }));
+    }
     if get && path == "/api/whoami" {
         return ok(serde_json::json!({
             "app": "edgedock",
@@ -750,7 +768,7 @@ fn route(req: &Request, shared: &Shared, dist_dir: &Path, writer: &mut TcpStream
             return ok(json!({ "ok": opened }));
         }
         let Some(url) = session_sync::native_open_url(body.s("sessionId")) else {
-            return ok(json!({ "ok": false, "reason": "这个会话所在的应用没有提供打开链接" }));
+            return ok(json!({ "ok": false, "reason": crate::util::tr("这个会话所在的应用没有提供打开链接", "The app this session runs in has no link to open it") }));
         };
         let opened = std::process::Command::new("/usr/bin/open").arg(&url).status().map(|s| s.success()).unwrap_or(false);
         return ok(json!({ "ok": opened }));

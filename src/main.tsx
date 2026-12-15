@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { announceLang, lang } from './i18n';
 import './styles.css';
 import './components/dock-details.css';
 import './components/dock-glass.css';
@@ -16,6 +17,9 @@ try {
 } catch {
   /* storage off */
 }
+
+document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+announceLang();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
