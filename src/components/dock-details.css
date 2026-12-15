@@ -1140,3 +1140,64 @@ html.desktop-app .bookmark-dock-root .dock-tone-hint {
 }
 .bookmark-dock-root.left .dock-tone-hint { right: auto; left: calc(100% + 8px); }
 .bookmark-dock-root .dock-tone-hint span { font-size: 11px; color: var(--text-muted); }
+
+/* Tucked into the screen edge: each bookmark (and the quota card) slides out of sight but for
+   a thin strip in its status colour. The rect the shell hit-tests slides with it, so touching
+   the strip at the very edge of the screen brings the rail back. */
+.bookmark-dock-root {
+  --tuck-shift: 66px; /* the 72px resting bookmark minus the 6px left showing */
+}
+.bookmark-dock-root .dock-tabs .dock-tab-slot,
+.bookmark-dock-root .dock-tabs > .dock-tab-quota {
+  translate: 0 0;
+}
+.bookmark-dock-root .dock-tabs .dock-tab-slot:not(.is-sorting) {
+  transition: translate .26s cubic-bezier(.2, .8, .2, 1);
+}
+html .bookmark-dock-root .dock-tabs > .dock-tab.dock-tab-quota {
+  transition:
+    transform var(--tab-dur) var(--tab-ease),
+    width var(--tab-dur) var(--tab-ease),
+    height var(--tab-dur) var(--tab-ease),
+    margin var(--tab-dur) var(--tab-ease),
+    padding var(--tab-dur) var(--tab-ease),
+    border-radius var(--tab-dur) var(--tab-ease),
+    background-color .25s ease,
+    box-shadow .25s ease,
+    translate .26s cubic-bezier(.2, .8, .2, 1);
+}
+.bookmark-dock-root.is-tucked .dock-tabs .dock-tab-slot,
+.bookmark-dock-root.is-tucked .dock-tabs > .dock-tab-quota {
+  translate: var(--tuck-shift) 0;
+}
+.bookmark-dock-root.left.is-tucked .dock-tabs .dock-tab-slot,
+.bookmark-dock-root.left.is-tucked .dock-tabs > .dock-tab-quota {
+  translate: calc(-1 * var(--tuck-shift)) 0;
+}
+.bookmark-dock-root.is-tucked .dock-rail-sep { opacity: 0; }
+html .bookmark-dock-root.bookmark-dock-root.is-tucked .dock-tabs .dock-tab {
+  box-shadow: inset 5px 0 0 var(--bm);
+  animation: none;
+}
+html .bookmark-dock-root.bookmark-dock-root.left.is-tucked .dock-tabs .dock-tab {
+  box-shadow: inset -5px 0 0 var(--bm);
+}
+/* Someone is waiting on you: the strip slowly pulses. */
+html .bookmark-dock-root.bookmark-dock-root.is-tucked .dock-tabs .dock-tab.is-alert {
+  animation: dockTuckPulse 1.4s ease-in-out infinite;
+}
+html .bookmark-dock-root.bookmark-dock-root.left.is-tucked .dock-tabs .dock-tab.is-alert {
+  animation-name: dockTuckPulseLeft;
+}
+@keyframes dockTuckPulse {
+  0%, 100% { box-shadow: inset 5px 0 0 var(--bm); }
+  50% { box-shadow: inset 5px 0 0 color-mix(in srgb, var(--bm) 25%, transparent); }
+}
+@keyframes dockTuckPulseLeft {
+  0%, 100% { box-shadow: inset -5px 0 0 var(--bm); }
+  50% { box-shadow: inset -5px 0 0 color-mix(in srgb, var(--bm) 25%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bookmark-dock-root .dock-tabs .dock-tab-slot,
+  html .bookmark-dock-root .dock-tabs > .dock-tab.dock-tab-quota { transition: none; }
+}

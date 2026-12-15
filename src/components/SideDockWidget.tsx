@@ -789,6 +789,43 @@ export function SideDockWidget({
 
   const showPopover = dockState === 'expanded' && effectiveBookmark !== null;
 
+  // Tucked away: once the pointer has left the rail for a moment, the bookmarks slide almost all
+  // the way into the screen edge and leave a thin strip in each one's status colour. Touching a
+  // strip brings the rail back. On by default; the menu bar item turns it off.
+  const [autoTuck, setAutoTuck] = useState(() => {
+    try {
+      return window.localStorage.getItem('edgedock-autotuck') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  useEffect(() => {
+    const onSet = (e: Event) => setAutoTuck(Boolean((e as CustomEvent<boolean>).detail));
+    window.addEventListener('edgedock-autotuck', onSet);
+    return () => window.removeEventListener('edgedock-autotuck', onSet);
+  }, []);
+  const [railHot, setRailHot] = useState(false);
+  const [tucked, setTucked] = useState(false);
+  const wantTuck =
+    autoTuck &&
+    Boolean(sideBridge) &&
+    dockState === 'peek' &&
+    !showPopover &&
+    !railHot &&
+    !hoveredTab &&
+    !railMenu &&
+    !railDrag &&
+    !toneHover &&
+    !toneFlash;
+  useEffect(() => {
+    if (!wantTuck) {
+      setTucked(false);
+      return;
+    }
+    const t = window.setTimeout(() => setTucked(true), 900);
+    return () => window.clearTimeout(t);
+  }, [wantTuck]);
+
   // The bookmark whose chat is open, if any.
   const openMasterId =
     dockState === 'expanded' && effectiveBookmark?.kind === 'master' ? selectedMaster?.id ?? null : null;
@@ -818,6 +855,7 @@ export function SideDockWidget({
     w.__edgedockPointerLeft = () => {
       setHoveredTab(null);
       setToneHover(false);
+      setRailHot(false);
       const focused = document.activeElement;
       if (focused instanceof HTMLElement && focused.closest('.dock-tab')) focused.blur();
     };
@@ -825,6 +863,7 @@ export function SideDockWidget({
     // shell reports where the pointer is and the bookmark under it pops out all the same.
     w.__edgedockPointerAt = (x, y) => {
       const el = document.elementFromPoint(x, y);
+      setRailHot(Boolean(el?.closest('.dock-tabs, .dock-tab-flyout, .bookmark-popover')));
       // The appearance button sits inside the quota card but opens nothing, as with a real mouse.
       const onTone = Boolean(el?.closest('.dock-tone-btn'));
       setToneHover(onTone);
@@ -1052,7 +1091,7 @@ export function SideDockWidget({
   };
 
   return (
-    <div className={`bookmark-dock-root ${dockSide} ${showPopover ? 'has-popover' : ''} is-${dockTone}`}>
+    <div className={`bookmark-dock-root ${dockSide} ${showPopover ? 'has-popover' : ''} is-${dockTone} ${tucked ? 'is-tucked' : ''}`}>
       {/* State 3: Compact Floating Popover beside the Bookmark Stack */}
       {showPopover && effectiveBookmark?.kind === 'master' && (
         <div className="master-popover-stack">
@@ -2161,9 +2200,11 @@ export function SideDockWidget({
       {/* Free-standing bookmarks tucked into the screen edge; touching one pops it out */}
       <div
         className="dock-tabs"
+        onMouseEnter={() => setRailHot(true)}
         onMouseLeave={() => {
           setHoveredTab(null);
           setRailMenu(null);
+          setRailHot(false);
         }}
         onKeyDown={(e) => {
           if (e.key === 'Escape') setRailMenu(null);

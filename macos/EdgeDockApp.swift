@@ -200,6 +200,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     /// Set once the user has answered the offer (or there was nothing to hook up), so a first
     /// run from the disk image, which cannot connect yet, offers it again later.
     private let connectOfferedKey = "edgedockConnectOffered"
+    // Whether the rail tucks into the screen edge while the pointer is away. On unless turned off.
+    private let autoTuckKey = "edgedockAutoTuck"
+    private var autoTuckItem: NSMenuItem?
+    private var autoTuckOn: Bool { UserDefaults.standard.object(forKey: autoTuckKey) as? Bool ?? true }
 
     @objc private func connectTools() {
         NSApp.activate(ignoringOtherApps: true)
@@ -328,6 +332,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         menu.addItem(NSMenuItem(title: L("贴边悬浮窗", "Dock to Edge"), action: #selector(switchToDock), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: L("收起为极简竖条", "Collapse to Slim Bar"), action: #selector(switchToCollapsed), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: L("切换左右贴边", "Switch Side"), action: #selector(toggleDockSide), keyEquivalent: ""))
+        let tuck = NSMenuItem(title: L("不用时缩进屏幕边", "Tuck Into Edge When Idle"), action: #selector(toggleAutoTuck), keyEquivalent: "")
+        tuck.state = autoTuckOn ? .on : .off
+        autoTuckItem = tuck
+        menu.addItem(tuck)
         menu.addItem(NSMenuItem.separator())
         // The full-screen workbench is hidden for now (see SHOW_FULL_MODE in src/App.tsx).
         // menu.addItem(NSMenuItem(title: "全屏工作台 · 组织架构", action: #selector(switchToOrg), keyEquivalent: ""))
@@ -790,6 +798,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     @objc private func switchToCollapsed() {
         sendDesktopCommand("collapsed")
         showFloatingPanel(activate: true)
+    }
+
+    @objc private func toggleAutoTuck() {
+        let on = !autoTuckOn
+        UserDefaults.standard.set(on, forKey: autoTuckKey)
+        autoTuckItem?.state = on ? .on : .off
+        sendDesktopCommand(on ? "autotuck:1" : "autotuck:0")
     }
 
     @objc private func toggleDockSide() {

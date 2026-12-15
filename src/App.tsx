@@ -94,6 +94,14 @@ export default function App() {
       } else if (cmd === 'graph' && SHOW_FULL_MODE) {
         setActiveView('graph');
         setLayoutMode('full');
+      } else if (cmd === 'autotuck:1' || cmd === 'autotuck:0') {
+        const on = cmd === 'autotuck:1';
+        try {
+          window.localStorage.setItem('edgedock-autotuck', on ? '1' : '0');
+        } catch {
+          // ignore storage errors
+        }
+        window.dispatchEvent(new CustomEvent('edgedock-autotuck', { detail: on }));
       } else if (cmd === 'toggleSide') {
         setDockSide((s) => (s === 'right' ? 'left' : 'right'));
       } else if (cmd === 'toggleSkin') {

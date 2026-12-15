@@ -35,6 +35,8 @@ You keep working the way you already do. EdgeDock reads your sessions on its own
 | **See what finished.** A finished turn shows its recap and the next step it suggests. | <img src="docs/media/en/06-next-step.png" width="420" /> |
 | **Quota for every vendor.** The 5-hour and 7-day windows of OpenAI, Google and Anthropic, read from the tools' own data, with reset times. | <img src="docs/media/en/07-quota.png" width="420" /> |
 
+When the pointer is away, the rail tucks into the screen edge and leaves only a thin strip per session in its status colour; a strip slowly pulses when that session waits for you, and touching the edge brings the rail back. Turn it off under the EdgeDock menu bar icon ("Tuck Into Edge When Idle").
+
 The interface is in Chinese or English, following your Mac's language.
 
 ### Approving a command in one click
