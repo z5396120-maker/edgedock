@@ -516,7 +516,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         // while the user works in another app. Report the pointer to the page ourselves.
         if inside && !floatingPanel.isKeyWindow {
             let frame = floatingPanel.frame
-            let point = NSPoint(x: (mouse.x - frame.minX).rounded(), y: (frame.maxY - mouse.y).rounded())
+            // Kept inside the page: against the screen edge the pointer can sit on the window's
+            // last half pixel, and rounding up would report a point just outside it.
+            let point = NSPoint(
+                x: min(max((mouse.x - frame.minX).rounded(.down), 0), frame.width - 1),
+                y: min(max((frame.maxY - mouse.y).rounded(.down), 0), frame.height - 1)
+            )
             if point != lastReportedPointer {
                 lastReportedPointer = point
                 webView.evaluateJavaScript(

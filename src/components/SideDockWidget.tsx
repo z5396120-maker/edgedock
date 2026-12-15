@@ -862,7 +862,24 @@ export function SideDockWidget({
     // While another app is in front the web view gets no mouse-move events at all, so the
     // shell reports where the pointer is and the bookmark under it pops out all the same.
     w.__edgedockPointerAt = (x, y) => {
-      const el = document.elementFromPoint(x, y);
+      // At the very edge of the screen the shell's point can land one pixel past the page.
+      const cx = Math.min(Math.max(x, 0), window.innerWidth - 1);
+      const cy = Math.min(Math.max(y, 0), window.innerHeight - 1);
+      let el = document.elementFromPoint(cx, cy);
+      // Tucked away, only a 6px strip of each bookmark shows. A pointer against that edge picks
+      // the strip at its height, so it neither has to land exactly on 6px nor miss in the gaps.
+      const root = document.querySelector('.bookmark-dock-root');
+      if (!el?.closest('[data-tab]') && root?.classList.contains('is-tucked')) {
+        const left = root.classList.contains('left');
+        if (left ? cx <= 14 : cx >= window.innerWidth - 15) {
+          const tabs = [...document.querySelectorAll<HTMLElement>('.dock-tabs .dock-tab[data-tab]')];
+          el =
+            tabs.find((t) => {
+              const r = t.getBoundingClientRect();
+              return cy >= r.top - 5 && cy <= r.bottom + 5;
+            }) ?? el;
+        }
+      }
       setRailHot(Boolean(el?.closest('.dock-tabs, .dock-tab-flyout, .bookmark-popover')));
       // The appearance button sits inside the quota card but opens nothing, as with a real mouse.
       const onTone = Boolean(el?.closest('.dock-tone-btn'));
