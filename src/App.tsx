@@ -124,7 +124,7 @@ export default function App() {
       // windows that come and go are listed after them.
       const rects = [
         ...document.querySelectorAll('.dock-tab'),
-        ...document.querySelectorAll('.dock-tab-flyout, .bookmark-popover'),
+        ...document.querySelectorAll('.dock-tab-flyout, .bookmark-popover, .dock-tone-hint'),
       ]
         .map((el) => {
           const r = el.getBoundingClientRect();

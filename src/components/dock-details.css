@@ -1126,11 +1126,17 @@ html .bookmark-dock-root .dock-tab-card .dock-tab-flyout.dock-tools-flyout { wid
   border-radius: 9px;
   white-space: nowrap;
   pointer-events: none;
-  background: var(--bg-elevated, #26242f);
+  /* Same glass as the other pop-ups; in the app the shell frosts behind it. */
+  background: var(--g-sheet);
   color: var(--text);
   font-size: 12px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
-  border: 1px solid color-mix(in srgb, var(--text-muted, #8e8e93) 24%, transparent);
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 0.5px var(--g-line), inset 0 1px 0 var(--g-hi), var(--g-shadow);
+  -webkit-backdrop-filter: blur(30px) saturate(180%);
+  backdrop-filter: blur(30px) saturate(180%);
+}
+html.desktop-app .bookmark-dock-root .dock-tone-hint {
+  box-shadow: inset 0 0 0 0.5px var(--g-line), inset 0 1px 0 var(--g-hi);
 }
 .bookmark-dock-root.left .dock-tone-hint { right: auto; left: calc(100% + 8px); }
 .bookmark-dock-root .dock-tone-hint span { font-size: 11px; color: var(--text-muted); }

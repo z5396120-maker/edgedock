@@ -44,7 +44,8 @@
 }
 
 html.desktop-app .bookmark-dock-root { --g-sheet: rgba(28, 31, 42, 0.56); }
-html.desktop-app .bookmark-dock-root.is-light { --g-sheet: rgba(252, 252, 254, 0.80); }
+/* Light enough that the shell's frosted backing shows through, like the dark sheets. */
+html.desktop-app .bookmark-dock-root.is-light { --g-sheet: rgba(252, 252, 254, 0.52); }
 
 /* ---------- Sheets: chat, plan, sub-agent card, flyouts ---------- */
 html .bookmark-dock-root .bookmark-popover,
