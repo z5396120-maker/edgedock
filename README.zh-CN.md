@@ -1,0 +1,102 @@
+# EdgeDock
+
+[English](README.md) · **简体中文**
+
+**把 Mac 上所有 AI 编程会话，收进屏幕边上的一条侧栏。**
+
+EdgeDock 在屏幕边缘停靠一条细细的侧栏。你开着的每个 Claude Code、Codex、Antigravity 会话，都在上面有一个书签。扫一眼就知道：每个会话做到哪一步了、哪个在等你、各家额度还剩多少。会话需要你的时候（要批准一个操作、要回答一个问题、要验收结果），对应书签会亮起来，你直接在侧栏里处理，不用再满屏找窗口。
+
+你原来怎么用这些工具还怎么用。EdgeDock 自己读取会话进度，不用学新命令。
+
+<p align="center">
+  <img src="docs/media/zh/01-rail.png" alt="EdgeDock 侧栏停在屏幕右边，旁边是代码编辑器" width="900" />
+</p>
+
+<p align="center">
+  <img src="docs/media/zh/overview.webp" alt="依次看书签、查看额度、打开会话" width="640" />
+</p>
+
+## 能做什么
+
+| | |
+|---|---|
+| **一条侧栏看全部会话**：自动找到 Claude Code、Codex、Antigravity 的会话。每个书签显示步骤进度、此刻在做什么、是不是在等你。 | <img src="docs/media/zh/02-bookmark.png" width="420" /> |
+| **会话面板和原 App 一样好读**：步骤清单、带格式的对话、当前动作（如「正在运行：npm test」），还能直接给真实会话发消息。 | <img src="docs/media/zh/03-session.png" width="420" /> |
+| **在侧栏里批准操作**：Claude Code 或 Codex 要运行命令、改文件时，直接在侧栏点「允许 / 拒绝」（Claude 还有它自己的「以后都允许」）。原 App 里的提示照常保留，谁先回答算谁的。 | <img src="docs/media/zh/04-approval.png" width="420" /> |
+| **就地回答问题**：会话问你的选择题，会变成一张带选项的卡片。 | <img src="docs/media/zh/05-question.png" width="420" /> |
+| **看清做完了什么**：一轮做完后，显示它的小结和建议的下一步。 | <img src="docs/media/zh/06-next-step.png" width="420" /> |
+| **各家额度一目了然**：OpenAI、Google、Anthropic 的 5 小时和 7 天额度，直接读各工具自己的数据，带重置时间。 | <img src="docs/media/zh/07-quota.png" width="420" /> |
+| **中文 / English**：跟随系统语言，也可以在侧栏菜单里手动切换。 | <img src="docs/media/zh/08-menu.png" width="420" /> |
+
+### 一键批准命令
+
+<p align="center"><img src="docs/media/zh/approve.webp" alt="Codex 会话请求运行命令，在侧栏里点允许" width="640" /></p>
+
+### 有个问题在等你
+
+<p align="center"><img src="docs/media/zh/question.webp" alt="Antigravity 会话询问首页配色" width="640" /></p>
+
+### 切换语言
+
+<p align="center"><img src="docs/media/zh/language.webp" alt="把侧栏从中文切换成英文" width="640" /></p>
+
+完整的演示视频在每个[发布版本](https://github.com/z5396120-maker/edgedock/releases/latest)的附件里。
+
+*所有截图和视频用的都是虚构的演示数据。*
+
+## 下载使用（Mac）
+
+不用装 Node、Rust，也不用打开终端。
+
+1. 到 [Releases 发布页](https://github.com/z5396120-maker/edgedock/releases/latest) 下载 `EdgeDock-…-mac-apple-silicon.dmg`（Apple 芯片，macOS 13 及以上）。
+2. 打开后把「EdgeDock」拖进「应用程序」。
+3. 第一次打开会被 macOS 拦一下（本 App 没有付费的苹果签名），看起来像没反应。两种办法任选：
+   - 关掉提示框 →「系统设置 → 隐私与安全性」拉到最底 → 点「仍要打开」→ 输入密码 → 点「打开」；
+   - 或在「终端」里运行一行：`xattr -dr com.apple.quarantine "/Applications/EdgeDock.app"`，再双击打开。
+4. 弹出「把看板接入你的 AI 编程工具？」时点「一键接入」。它会找到这台 Mac 上的 Claude Code、Codex、Antigravity，改动前先备份原设置。之后重开这些工具（或新开一个会话），它们就会出现在侧栏上。以后随时可以从菜单栏 EdgeDock 图标 →「接入 AI 编程工具…」重新接入。
+
+看板运行在 `http://127.0.0.1:3456/`（被占用时自动换一个空闲端口），只接受它自己的页面和本机工具的请求。数据保存在 `~/Library/Application Support/EdgeDock`。
+
+### 「一键接入」改了什么
+
+- **Claude Code**：在 `~/.claude.json` 登记 `edgedock` MCP 服务；在 `~/.claude/settings.json` 加一个状态栏（用来读官方额度）和一个 `PermissionRequest` 钩子；在 `~/.claude/CLAUDE.md` 加一小段协作规则。
+- **Codex**：在 `~/.codex/config.toml` 登记 MCP 服务和 `PermissionRequest` 钩子，在 `~/.codex/AGENTS.md` 加协作规则。Codex 只运行你信任过的钩子。EdgeDock 会像 Codex 的 `/hooks` 界面那样，用 Codex 自己给出的钩子指纹，信任 EdgeDock 自己这一个钩子，你其他的钩子仍由你在 Codex 里审核。Codex 升级后如果又要确认，看板会自动修好；修不好就提醒你一次去哪里点。
+- **Antigravity**：在 `~/.gemini/config/mcp_config.json` 登记 MCP 服务。
+
+你自己的状态栏、钩子和其他服务都会保留。看板没开时，钩子立即让开，各 App 照常自己问你。
+
+## 从源码构建
+
+```bash
+git clone https://github.com/z5396120-maker/edgedock.git
+cd edgedock
+npm install
+npm run build
+npm start            # 先编译 Rust 后台，再启动看板
+npm run build:app    # 打包 Mac App：dist-app/EdgeDock.app
+npm test             # Rust 单元测试 + 独立端口上的端到端测试
+```
+
+后台是一个 Rust 程序（`backend/`），Node 只用来构建页面。
+
+## 给 AI 和其他工具用
+
+EdgeDock 同时是一个 MCP 服务，只有 5 个精简工具。AI 可以用它自己上报计划和进度、互相派活，或者查哪家额度还多：
+
+- `edgedock_start_plan`：建一个计划，含真实步骤和子代理
+- `edgedock_update`：更新进度、追加步骤、汇报结论（`updates[]` 批量；`watch: { pid, logPath, total }` 零 Token 跟踪长命令）
+- `edgedock_fork_plan`：方案变了就分出一个新版本
+- `edgedock_state`：看板状态、等待 AI 处理的回复、调度建议
+- `edgedock_bus`：Claude、Codex、Antigravity 和本地模型之间互发消息（Ollama、LM Studio、任意命令行工具，见 [docs/peers.example.json](docs/peers.example.json)）
+
+任何 MCP 客户端（Cursor、Windsurf、Cline…）都能接：
+
+```json
+{ "mcpServers": { "edgedock": { "command": "/Applications/EdgeDock.app/Contents/MacOS/edgedock", "args": ["mcp"] } } }
+```
+
+另有 HTTP 接口（`POST /api/plans/quick-start`、`POST /api/tasks/:id/progress`、`/api/bus/*`、`GET /api/export?format=md`）和命令行（`edgedock report-task …`）。
+
+## 许可协议
+
+[PolyForm Noncommercial 1.0.0](LICENSE)：源码公开。个人、学习、研究和公益用途可以自由查看、修改、转发；**商用需要先取得作者授权**。此前按 MIT 发布的旧版本仍适用 MIT。

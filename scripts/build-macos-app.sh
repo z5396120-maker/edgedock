@@ -139,7 +139,7 @@ if [[ "$RELEASE" == 1 ]]; then
   mkdir -p "$STAGE"
   cp -R "$APP_BUNDLE" "$STAGE/"
   ln -s /Applications "$STAGE/Applications"
-  cp "$ROOT_DIR/docs/FIRST-OPEN.txt" "$STAGE/第一次打开请看.txt"
+  cp "$ROOT_DIR/docs/FIRST-OPEN.txt" "$STAGE/第一次打开请看 Read me first.txt"
   hdiutil create -quiet -volname "EdgeDock" -srcfolder "$STAGE" -format UDZO -ov "$DMG"
   rm -rf "$STAGE"
   echo "[OK] Disk image: $DMG"

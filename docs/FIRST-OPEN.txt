@@ -30,3 +30,40 @@ EdgeDock · 安装与第一次打开
 
 协议：PolyForm Noncommercial 1.0.0，可免费个人、学习、研究使用，不可商用。
 项目主页：https://github.com/z5396120-maker/edgedock
+
+
+────────────────────────────────────────
+
+EdgeDock · Install and first launch
+
+1. Drag "EdgeDock" into the "Applications" folder next to it.
+   Always open it from Applications: opened from this window, connecting your AI tools fails.
+
+2. The first time, macOS blocks it (the app has no paid Apple signature; it is not malware).
+   The app then looks like it won't open. Do this once and macOS won't ask again:
+
+   Option 1 (clicks):
+   · Open the app. When a message says it "cannot be verified", click "Done";
+   · Open System Settings → Privacy & Security → scroll to the very bottom, to "Security";
+   · Next to "EdgeDock was blocked", click "Open Anyway";
+     (don't see it? Open the app once more, close the message, then look again)
+   · Enter your password or use Touch ID, then click "Open".
+
+   Option 2 (one command, faster):
+   · Open Terminal (Applications → Utilities), paste this line, press Return:
+       xattr -dr com.apple.quarantine "/Applications/EdgeDock.app"
+   · Then open the app as usual.
+
+3. On first launch it asks "Connect EdgeDock to your AI coding tools?": click "Connect".
+   It finds Claude Code, Codex and Antigravity on this Mac and backs up their settings first.
+   Restart those tools (or start a new session) to see them on the rail.
+   When Claude or Codex asks you to approve something, its bookmark lights up: open it to Allow / Deny.
+   EdgeDock trusts its own hook in Codex while connecting; if a Codex update asks again, the board
+   tells you to click once in Codex → Settings → Hooks.
+   To connect again later: EdgeDock's menu-bar icon → "Connect AI Coding Tools…".
+
+Needs: a Mac with Apple silicon (M series), macOS 13 or later,
+       and at least one of Claude Code, Codex or Antigravity.
+
+License: PolyForm Noncommercial 1.0.0 — free for personal, study and research use, not for commercial use.
+Home page: https://github.com/z5396120-maker/edgedock
