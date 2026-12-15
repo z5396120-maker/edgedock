@@ -321,14 +321,14 @@ fn cached_summary(cache: &mut CalibrationCache, path: &Path) -> Option<FileSumma
     summary
 }
 
-/// `options`: `{ nowMs, force, claudeDir }`. Honours `VIBEPLAN_DISABLE_LOCAL_TELEMETRY=1` and
+/// `options`: `{ nowMs, force, claudeDir }`. Honours `EDGEDOCK_DISABLE_LOCAL_TELEMETRY=1` and
 /// `NODE_ENV=test` (defaults only) unless an explicit `claudeDir` is given.
 pub fn calibrate_cache_profile(options: &Value) -> Value {
     let now = if options.t("nowMs") { options.n("nowMs") as i64 } else { now_ms() };
     let force = options.t("force");
     let explicit_dir = options.opt_s("claudeDir");
     let disable_local = explicit_dir.is_none()
-        && (std::env::var("VIBEPLAN_DISABLE_LOCAL_TELEMETRY").map(|v| v == "1").unwrap_or(false)
+        && (std::env::var("EDGEDOCK_DISABLE_LOCAL_TELEMETRY").map(|v| v == "1").unwrap_or(false)
             || std::env::var("NODE_ENV").map(|v| v == "test").unwrap_or(false));
     if disable_local {
         return default_calibration();

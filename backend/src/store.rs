@@ -59,9 +59,9 @@ pub fn create_seed_state() -> Value {
     })
 }
 
-/// `VIBEPLAN_DATA_FILE`, else `workspace.json` in the board's data folder.
+/// `EDGEDOCK_DATA_FILE`, else `workspace.json` in the board's data folder.
 pub fn default_data_file() -> PathBuf {
-    match std::env::var_os("VIBEPLAN_DATA_FILE") {
+    match std::env::var_os("EDGEDOCK_DATA_FILE") {
         Some(p) if !p.is_empty() => {
             let p = PathBuf::from(p);
             if p.is_absolute() {

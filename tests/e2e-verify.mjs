@@ -9,12 +9,12 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
-const VIBEPLAN_BIN = path.join(PROJECT_ROOT, 'backend/target/release/vibeplan');
+const EDGEDOCK_BIN = path.join(PROJECT_ROOT, 'backend/target/release/edgedock');
 const TEST_PORT = 3469;
 
-// Runs one backend collector in isolation (`vibeplan debug <what>`): JSON in on stdin, JSON out.
+// Runs one backend collector in isolation (`edgedock debug <what>`): JSON in on stdin, JSON out.
 function debugCall(what, payload) {
-  const out = execFileSync(VIBEPLAN_BIN, ['debug', what], {
+  const out = execFileSync(EDGEDOCK_BIN, ['debug', what], {
     input: JSON.stringify(payload ?? {}),
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
@@ -36,11 +36,11 @@ const BASE_URL = `http://127.0.0.1:${TEST_PORT}`;
 
 const TMP_DATA_FILE = path.join(
   os.tmpdir(),
-  `vibeplan-e2e-${process.pid}-${Date.now()}.json`
+  `edgedock-e2e-${process.pid}-${Date.now()}.json`
 );
 const TMP_PEERS_FILE = path.join(
   os.tmpdir(),
-  `vibeplan-peers-e2e-${process.pid}-${Date.now()}.json`
+  `edgedock-peers-e2e-${process.pid}-${Date.now()}.json`
 );
 
 let serverProc = null;
@@ -86,13 +86,13 @@ async function apiJson(method, pathname, body) {
 function runCli(args) {
   return new Promise((resolve, reject) => {
     execFile(
-      VIBEPLAN_BIN,
+      EDGEDOCK_BIN,
       args,
       {
         cwd: PROJECT_ROOT,
         env: {
           ...process.env,
-          VIBEPLAN_URL: BASE_URL,
+          EDGEDOCK_URL: BASE_URL,
         },
         timeout: 10000,
       },
@@ -181,16 +181,16 @@ function createSseReader(response) {
   };
 }
 
-describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
+describe('EdgeDock E2E Verification (Isolated Port 3469)', () => {
   before(async () => {
-    serverProc = spawn(VIBEPLAN_BIN, ['serve'], {
+    serverProc = spawn(EDGEDOCK_BIN, ['serve'], {
       cwd: PROJECT_ROOT,
       env: {
         ...process.env,
         PORT: String(TEST_PORT),
-        VIBEPLAN_DATA_FILE: TMP_DATA_FILE,
-        VIBEPLAN_PEERS_FILE: TMP_PEERS_FILE,
-        VIBEPLAN_DISABLE_WAKE: '1',
+        EDGEDOCK_DATA_FILE: TMP_DATA_FILE,
+        EDGEDOCK_PEERS_FILE: TMP_PEERS_FILE,
+        EDGEDOCK_DISABLE_WAKE: '1',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -240,7 +240,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
       assert.match(rootRes.headers.get('content-type') || '', /text\/html/i);
       assert.match(rootBody, /<html|<!doctype html/i);
     } else {
-      assert.match(rootBody, /VibePlan/i);
+      assert.match(rootBody, /EdgeDock/i);
     }
   });
 
@@ -294,7 +294,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
           id: 'task-e2e-2',
           trackId: 'track-e2e-2',
           title: 'Verify CLI Progress Update',
-          detail: 'Update via vibeplan-cli report-task',
+          detail: 'Update via edgedock-cli report-task',
           assignedAgentId: 'agent-spark',
           status: 'pending',
           progress: 0,
@@ -415,7 +415,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
     assert.ok(md.includes('Verify CLI Progress Update'));
   });
 
-  it('8. CLI status and report-task succeed with VIBEPLAN_URL=http://127.0.0.1:3469', async () => {
+  it('8. CLI status and report-task succeed with EDGEDOCK_URL=http://127.0.0.1:3469', async () => {
     const statusOut = await runCli(['status']);
     const statusJson = JSON.parse(statusOut.stdout);
     assert.equal(statusJson.projectName, 'Isolated E2E Project');
@@ -495,10 +495,10 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
     assert.equal(v2AfterRestore.supersededByTrackId, v3Track.id);
   });
 
-  it('9. stdio MCP server handles initialize, tools/list, and all core vibeplan_* tool calls', async () => {
-    const mcpProc = spawn(VIBEPLAN_BIN, ['mcp'], {
+  it('9. stdio MCP server handles initialize, tools/list, and all core edgedock_* tool calls', async () => {
+    const mcpProc = spawn(EDGEDOCK_BIN, ['mcp'], {
       cwd: PROJECT_ROOT,
-      env: { ...process.env, VIBEPLAN_URL: BASE_URL },
+      env: { ...process.env, EDGEDOCK_URL: BASE_URL },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
@@ -544,7 +544,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
         capabilities: {},
         clientInfo: { name: 'codex-test', version: '1.0.0' },
       });
-      assert.equal(initRes.result.serverInfo.name, 'vibeplan');
+      assert.equal(initRes.result.serverInfo.name, 'edgedock');
       assert.ok(initRes.result.capabilities.prompts);
       assert.match(initRes.result.instructions, /restate/i);
       assert.match(initRes.result.instructions, /one by one/i);
@@ -556,10 +556,10 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
       mcpProc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
 
       const promptsListRes = await rpc('prompts/list', {});
-      assert.ok(promptsListRes.result.prompts.some((p) => p.name === 'vibeplan_execute'));
+      assert.ok(promptsListRes.result.prompts.some((p) => p.name === 'edgedock_execute'));
 
       const promptGetRes = await rpc('prompts/get', {
-        name: 'vibeplan_execute',
+        name: 'edgedock_execute',
         arguments: { task: 'Smoke test task' },
       });
       assert.match(promptGetRes.result.messages[0].content.text, /Smoke test task/);
@@ -568,11 +568,11 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
       const toolNames = listRes.result.tools.map((t) => t.name);
       assert.equal(toolNames.length, 5);
       for (const expected of [
-        'vibeplan_start_plan',
-        'vibeplan_update',
-        'vibeplan_fork_plan',
-        'vibeplan_state',
-        'vibeplan_bus',
+        'edgedock_start_plan',
+        'edgedock_update',
+        'edgedock_fork_plan',
+        'edgedock_state',
+        'edgedock_bus',
       ]) {
         assert.ok(toolNames.includes(expected), `Missing tool ${expected}`);
       }
@@ -581,7 +581,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
 
       // 9a. Solo-Master plan: zero fake Atlas/Nova/Pixel/Mint/Spark placeholders
       const soloRes = await rpc('tools/call', {
-        name: 'vibeplan_start_plan',
+        name: 'edgedock_start_plan',
         arguments: {
           projectName: 'Solo Master Plan',
           planTitle: 'Solo Verification',
@@ -602,7 +602,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
 
       // 9b. Multi-agent plan with real collaborator in steps[]
       const startRes = await rpc('tools/call', {
-        name: 'vibeplan_start_plan',
+        name: 'edgedock_start_plan',
         arguments: {
           projectName: 'Codex MCP Live Test',
           planTitle: 'Implement MCP Integration',
@@ -631,7 +631,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
       const trackId = started.trackId;
 
       const updateRes = await rpc('tools/call', {
-        name: 'vibeplan_update',
+        name: 'edgedock_update',
         arguments: {
           taskId: firstTaskId,
           status: 'done',
@@ -650,7 +650,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
       assert.equal(updated.pct, 100);
 
       const batchRes = await rpc('tools/call', {
-        name: 'vibeplan_update',
+        name: 'edgedock_update',
         arguments: {
           trackId,
           updates: [{ taskId: secondTaskId, status: 'done', progress: 100, summary: 'Tests 10/10' }],
@@ -668,7 +668,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
       assert.equal(batched.reported, true);
 
       const legacyRes = await rpc('tools/call', {
-        name: 'vibeplan_update_task',
+        name: 'edgedock_update_task',
         arguments: {
           taskId: batched.addedTaskId,
           status: 'done',
@@ -681,7 +681,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
 
       // 9c. Parallel second Master (replaceWorkspace: false) + Sub-Agent close/reopen lifecycle
       const parallelRes = await rpc('tools/call', {
-        name: 'vibeplan_start_plan',
+        name: 'edgedock_start_plan',
         arguments: {
           planTitle: 'Parallel Codex Plan',
           sourceClient: 'Codex App',
@@ -693,7 +693,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
       assert.equal(parallelRes.result.isError, false);
 
       const closeSubRes = await rpc('tools/call', {
-        name: 'vibeplan_update',
+        name: 'edgedock_update',
         arguments: { trackId, closeAgents: ['Codex B'] },
       });
       assert.equal(closeSubRes.result.isError, false);
@@ -706,7 +706,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
       assert.equal(closedSub?.lifecycle, 'closed');
 
       const reopenSubRes = await rpc('tools/call', {
-        name: 'vibeplan_update',
+        name: 'edgedock_update',
         arguments: { trackId, reopenAgents: ['Codex B'] },
       });
       assert.equal(reopenSubRes.result.isError, false);
@@ -715,7 +715,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
       assert.equal(reopenedSub?.lifecycle, 'active');
 
       const stateSummaryRes = await rpc('tools/call', {
-        name: 'vibeplan_state',
+        name: 'edgedock_state',
         arguments: {},
       });
       assert.equal(stateSummaryRes.result.isError, false);
@@ -724,7 +724,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
       assert.ok(Array.isArray(summary.tracks));
 
       const checkRes = await rpc('tools/call', {
-        name: 'vibeplan_state',
+        name: 'edgedock_state',
         arguments: { trackId, waitSeconds: 0 },
       });
       assert.equal(checkRes.result.isError, false);
@@ -732,7 +732,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
       assert.equal(checked.trackId, trackId);
 
       const mdRes = await rpc('tools/call', {
-        name: 'vibeplan_state',
+        name: 'edgedock_state',
         arguments: { format: 'md' },
       });
       assert.equal(mdRes.result.isError, false);
@@ -743,7 +743,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
   });
 
   it('10. collectLocalTelemetry parses Codex rate_limits & deduplicates Claude/Codex logs', () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vibeplan-telemetry-test-'));
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'edgedock-telemetry-test-'));
     const codexDir = path.join(tmpRoot, 'codex', '2026', '12', '07');
     const claudeDir = path.join(tmpRoot, 'claude', 'proj-a');
     fs.mkdirSync(codexDir, { recursive: true });
@@ -851,9 +851,9 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
   });
 
   it('11. Three-Agent Bus (Claude <-> Codex <-> Gemini) routes messages, read receipts, and wake fallback', async () => {
-    const mcpProc = spawn(VIBEPLAN_BIN, ['mcp'], {
+    const mcpProc = spawn(EDGEDOCK_BIN, ['mcp'], {
       cwd: PROJECT_ROOT,
-      env: { ...process.env, VIBEPLAN_URL: BASE_URL },
+      env: { ...process.env, EDGEDOCK_URL: BASE_URL },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
@@ -902,7 +902,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
       mcpProc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
 
       const sendRes = await rpc('tools/call', {
-        name: 'vibeplan_bus',
+        name: 'edgedock_bus',
         arguments: {
           action: 'send',
           from: '@claude',
@@ -918,7 +918,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
       assert.equal(sent.wakeStatus, 'unavailable');
 
       const codexInbox1 = await rpc('tools/call', {
-        name: 'vibeplan_bus',
+        name: 'edgedock_bus',
         arguments: { action: 'inbox', peer: 'codex' },
       });
       const inbox1Data = JSON.parse(codexInbox1.result.content[0].text);
@@ -927,13 +927,13 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
       assert.equal(inbox1Data.msgs[0].content, 'Please review PR #42');
 
       const codexInbox2 = await rpc('tools/call', {
-        name: 'vibeplan_bus',
+        name: 'edgedock_bus',
         arguments: { action: 'inbox', peer: 'codex' },
       });
       assert.equal(JSON.parse(codexInbox2.result.content[0].text).count, 0);
 
       const broadcastRes = await rpc('tools/call', {
-        name: 'vibeplan_bus',
+        name: 'edgedock_bus',
         arguments: {
           action: 'send',
           from: 'codex',
@@ -945,7 +945,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
       assert.equal(broadcastRes.result.isError, false);
 
       const geminiInbox = await rpc('tools/call', {
-        name: 'vibeplan_bus',
+        name: 'edgedock_bus',
         arguments: { action: 'inbox', peer: 'gemini' },
       });
       const geminiData = JSON.parse(geminiInbox.result.content[0].text);
@@ -1015,7 +1015,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
   });
 
   it('13. Task watcher parses log units, detects exited PID, and records task duration history', async () => {
-    const tmpLog = path.join(os.tmpdir(), `vibeplan-watch-${process.pid}-${Date.now()}.log`);
+    const tmpLog = path.join(os.tmpdir(), `edgedock-watch-${process.pid}-${Date.now()}.log`);
     fs.writeFileSync(
       tmpLog,
       [
@@ -1073,7 +1073,7 @@ describe('VibePlan Studio E2E Verification (Isolated Port 3469)', () => {
   });
 
   it('14. Conclusion-only session sync strips thinking/tools and quota-balance toggle routes Sub-Agents', async () => {
-    const tmpJsonl = path.join(os.tmpdir(), `vibeplan-sync-${process.pid}-${Date.now()}.jsonl`);
+    const tmpJsonl = path.join(os.tmpdir(), `edgedock-sync-${process.pid}-${Date.now()}.jsonl`);
     const lines = [
       JSON.stringify({
         uuid: 'u1',

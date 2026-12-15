@@ -30,7 +30,7 @@ export default function App() {
     if (typeof window === 'undefined') return 'midnight';
     const param = new URLSearchParams(window.location.search).get('skin');
     if (param === 'orca' || param === 'midnight') return param;
-    const saved = window.localStorage.getItem('vibeplan-ui-skin');
+    const saved = window.localStorage.getItem('edgedock-ui-skin');
     return saved === 'orca' ? 'orca' : 'midnight';
   });
   const [dockState, setDockState] = useState<DockState>('peek');
@@ -54,8 +54,8 @@ export default function App() {
     typeof window !== 'undefined' &&
     (new URLSearchParams(window.location.search).get('desktop') === '1' ||
       Boolean(
-        (window as unknown as { webkit?: { messageHandlers?: { vibeplan?: unknown } } })
-          .webkit?.messageHandlers?.vibeplan
+        (window as unknown as { webkit?: { messageHandlers?: { edgedock?: unknown } } })
+          .webkit?.messageHandlers?.edgedock
       ));
 
   const toggleUiSkin = () => {
@@ -65,7 +65,7 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.skin = uiSkin;
     try {
-      window.localStorage.setItem('vibeplan-ui-skin', uiSkin);
+      window.localStorage.setItem('edgedock-ui-skin', uiSkin);
     } catch {
       // ignore storage errors
     }
@@ -74,7 +74,7 @@ export default function App() {
   useEffect(() => {
     if (!isDesktopApp) return;
     document.documentElement.classList.add('desktop-app');
-    (window as unknown as { __vibeplanDesktopCommand?: (cmd: string) => void }).__vibeplanDesktopCommand = (
+    (window as unknown as { __edgedockDesktopCommand?: (cmd: string) => void }).__edgedockDesktopCommand = (
       cmd: string
     ) => {
       if (cmd === 'dock') {
@@ -97,8 +97,8 @@ export default function App() {
     };
     return () => {
       document.documentElement.classList.remove('desktop-app');
-      delete (window as unknown as { __vibeplanDesktopCommand?: (cmd: string) => void })
-        .__vibeplanDesktopCommand;
+      delete (window as unknown as { __edgedockDesktopCommand?: (cmd: string) => void })
+        .__edgedockDesktopCommand;
     };
   }, [isDesktopApp]);
 
@@ -106,9 +106,9 @@ export default function App() {
     if (!isDesktopApp) return;
     const handler = (
       window as unknown as {
-        webkit?: { messageHandlers?: { vibeplan?: { postMessage: (msg: unknown) => void } } };
+        webkit?: { messageHandlers?: { edgedock?: { postMessage: (msg: unknown) => void } } };
       }
-    ).webkit?.messageHandlers?.vibeplan;
+    ).webkit?.messageHandlers?.edgedock;
     if (!handler) return;
     const hasModal = Boolean(forkTrackId || settingsOpen || inboxOpen);
     // The floating window is larger than what it draws. Report the boxes that are really on
@@ -228,7 +228,7 @@ export default function App() {
   if (!state) {
     return (
       <div style={{ padding: 32, color: 'var(--text-muted)' }}>
-        正在连接 VibePlan 调度中心...
+        正在连接 EdgeDock 调度中心...
       </div>
     );
   }
@@ -262,7 +262,7 @@ export default function App() {
               <div className="brand-icon">
                 <Sparkles size={13} />
               </div>
-              <strong style={{ fontSize: 13, letterSpacing: '-0.02em' }}>VibePlan</strong>
+              <strong style={{ fontSize: 13, letterSpacing: '-0.02em' }}>EdgeDock</strong>
               <span className="project-pill">{state.projectName}</span>
               {SHOW_FULL_MODE && (<>
               <button

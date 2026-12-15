@@ -53,9 +53,9 @@ fn resolve_path(p: &Path) -> PathBuf {
     out
 }
 
-/// `VIBEPLAN_PEERS_FILE`, else `<project>/data/peers.json`.
+/// `EDGEDOCK_PEERS_FILE`, else `<project>/data/peers.json`.
 pub fn get_peers_file_path() -> PathBuf {
-    match std::env::var_os("VIBEPLAN_PEERS_FILE") {
+    match std::env::var_os("EDGEDOCK_PEERS_FILE") {
         Some(p) if !p.is_empty() => resolve_path(Path::new(&p)),
         _ => resolve_path(&crate::util::data_dir().join("peers.json")),
     }
@@ -321,7 +321,7 @@ impl BusEnv {
     fn from_process() -> BusEnv {
         BusEnv {
             peers_file: get_peers_file_path(),
-            disable_cli_wake: std::env::var("VIBEPLAN_DISABLE_WAKE").map(|v| v == "1").unwrap_or(false),
+            disable_cli_wake: std::env::var("EDGEDOCK_DISABLE_WAKE").map(|v| v == "1").unwrap_or(false),
         }
     }
 }
@@ -610,7 +610,7 @@ fn send_with_env(shared: &Shared, payload: &Value, env: &BusEnv) -> Result<Value
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")));
     let prompt = format!(
-        "[VibePlan Bus from @{from} · kind={kind}] 请直接针对以下协作消息给出精简结论（只输出关键结果，不要过程废话）：\n\n{content}"
+        "[EdgeDock Bus from @{from} · kind={kind}] 请直接针对以下协作消息给出精简结论（只输出关键结果，不要过程废话）：\n\n{content}"
     );
 
     let job = match custom_peer {
@@ -792,7 +792,7 @@ mod tests {
     }
 
     fn no_peers(disable_cli_wake: bool) -> BusEnv {
-        env_with(PathBuf::from("/nonexistent/vibeplan/peers.json"), disable_cli_wake)
+        env_with(PathBuf::from("/nonexistent/edgedock/peers.json"), disable_cli_wake)
     }
 
     #[test]
@@ -1140,7 +1140,7 @@ mod tests {
                 { "name": "echoer", "type": "cli", "command": "echo", "args": ["got:", "{{prompt}}"] },
                 { "name": "appender", "type": "cli", "command": "echo", "args": ["-n"] },
                 { "name": "failer", "type": "cli", "command": "false" },
-                { "name": "missing", "type": "cli", "command": "vibeplan-no-such-binary" }
+                { "name": "missing", "type": "cli", "command": "edgedock-no-such-binary" }
             ]),
         )
         .expect("save");
@@ -1159,7 +1159,7 @@ mod tests {
         assert_eq!(res.s("wakeStatus"), "completed");
         assert_eq!(
             res.at("reply").s("content"),
-            "got: [VibePlan Bus from @gemini · kind=handoff] 请直接针对以下协作消息给出精简结论（只输出关键结果，不要过程废话）：\n\nship it"
+            "got: [EdgeDock Bus from @gemini · kind=handoff] 请直接针对以下协作消息给出精简结论（只输出关键结果，不要过程废话）：\n\nship it"
         );
         assert_eq!(res.at("message").s("cwd"), "/nonexistent-dir");
 
@@ -1176,7 +1176,7 @@ mod tests {
         let res = send("missing", &env);
         assert_eq!(res.s("wakeStatus"), "unavailable");
 
-        // VIBEPLAN_DISABLE_WAKE=1 blocks CLI wakes, custom ones included.
+        // EDGEDOCK_DISABLE_WAKE=1 blocks CLI wakes, custom ones included.
         let res = send("echoer", &env_with(file.clone(), true));
         assert_eq!(res.s("wakeStatus"), "unavailable");
         assert_eq!(res.at("message").s("wakeOutput"), "echoer 未检测到独立 CLI，消息已入队，请在对应会话读取收件箱");
@@ -1202,7 +1202,7 @@ mod tests {
     fn expands_env_placeholders() {
         let home = std::env::var("HOME").unwrap_or_default();
         assert_eq!(expand_env_value("Bearer-${HOME}-x"), format!("Bearer-{home}-x"));
-        assert_eq!(expand_env_value("${VIBEPLAN_SURELY_UNSET_VAR_42}"), "");
+        assert_eq!(expand_env_value("${EDGEDOCK_SURELY_UNSET_VAR_42}"), "");
         assert_eq!(expand_env_value("${lower}"), "${lower}");
         assert_eq!(resolve_path(Path::new("/a/b/../c/./d.json")), PathBuf::from("/a/c/d.json"));
     }

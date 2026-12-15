@@ -53,7 +53,7 @@ export function QuestionCard({
   const submit = () => {
     const lines = qs.map((item, i) => `「${item.header || `问题 ${i + 1}`}」${item.question}\n→ ${answerOf(i).join('、') || '（未选）'}`);
     onSubmit(
-      `我在 VibePlan 里回答了你的选择题：\n${lines.join('\n')}`,
+      `我在 EdgeDock 里回答了你的选择题：\n${lines.join('\n')}`,
       qs.map((_, i) => ({ selected: picked[i], other: other[i].trim() }))
     );
   };

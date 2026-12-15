@@ -317,7 +317,7 @@ mod tests {
 
     impl TempLog {
         fn new(tag: &str, body: &str) -> TempLog {
-            let path = std::env::temp_dir().join(format!("{}.log", util::uid(&format!("vibeplan-watch-{tag}"))));
+            let path = std::env::temp_dir().join(format!("{}.log", util::uid(&format!("edgedock-watch-{tag}"))));
             std::fs::write(&path, body).expect("write fixture log");
             TempLog(path)
         }
@@ -354,7 +354,7 @@ mod tests {
         assert_eq!(count_completed_units_in_log(&log.path(), Some("test-\\d")), json!(4));
         assert_eq!(count_completed_units_in_log(&log.path(), Some("(unclosed")), json!(0));
         assert_eq!(count_completed_units_in_log("", None), json!(0));
-        assert_eq!(count_completed_units_in_log("/nonexistent/vibeplan.log", None), json!(0));
+        assert_eq!(count_completed_units_in_log("/nonexistent/edgedock.log", None), json!(0));
 
         let tap = TempLog::new("tap", "ok 1 - a\r\nnot ok 2 - b\r\n  ✔ c\n✖ d\nok done\nPASSED\n");
         assert_eq!(count_completed_units_in_log(&tap.path(), None), json!(4));

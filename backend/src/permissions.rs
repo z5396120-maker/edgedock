@@ -1,6 +1,6 @@
 //! Permission requests answered from the board.
 //!
-//! Claude Code and Codex run `vibeplan permission-hook <client>` when they are about to ask you
+//! Claude Code and Codex run `edgedock permission-hook <client>` when they are about to ask you
 //! to allow a tool call. The hook hands the request to the running board, which shows it on the
 //! session's bookmark with 允许 / 拒绝 (and, where Claude offers it, 以后都允许), and waits for your
 //! answer. The app's own prompt is still there: when you answer it there first, the session's
@@ -217,14 +217,14 @@ pub fn clear_on_start(store: &mut Store) {
 fn hook_output(client: &str, decision: &Value, suggestions: &Value) -> Value {
     let mut d = json!({ "behavior": decision.s("behavior") });
     if decision.s("behavior") == "deny" {
-        d["message"] = json!("用户在 VibePlan 看板上拒绝了这个操作。");
+        d["message"] = json!("用户在 EdgeDock 看板上拒绝了这个操作。");
     } else if client == "claude" && decision.t("always") && suggestions.is_array() {
         d["updatedPermissions"] = suggestions.clone();
     }
     json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": d } })
 }
 
-/// `vibeplan permission-hook claude|codex`: reads the hook input on stdin, prints a decision or
+/// `edgedock permission-hook claude|codex`: reads the hook input on stdin, prints a decision or
 /// nothing (nothing = the app asks you itself). Never fails the tool call on its own trouble.
 pub fn run_hook(args: &[String]) -> i32 {
     let client = match args.first().map(String::as_str) {
@@ -244,7 +244,7 @@ pub fn run_hook(args: &[String]) -> i32 {
 
 fn ask_board(client: &str, input: &Value) -> Option<Value> {
     use crate::mcp::{decode_json_response, http_request};
-    let base = std::env::var("VIBEPLAN_URL")
+    let base = std::env::var("EDGEDOCK_URL")
         .ok()
         .filter(|s| !s.is_empty())
         .map(|s| s.trim_end_matches('/').to_string())
@@ -252,7 +252,7 @@ fn ask_board(client: &str, input: &Value) -> Option<Value> {
     // Only our own board: anything else on that port is left alone.
     let who = http_request("GET", &format!("{base}/api/whoami"), None, Duration::from_millis(600)).ok()?;
     let who = decode_json_response(who).ok()?;
-    if who.s("app") != "vibeplan" {
+    if who.s("app") != "edgedock" {
         return None;
     }
     let transcript = input.s("transcript_path").to_string();

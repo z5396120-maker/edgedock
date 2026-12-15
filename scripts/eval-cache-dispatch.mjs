@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 0-Token Empirical Evaluation & Pre-Execution Noise Sensitivity Benchmark
- * for VibePlan Studio's v4 Cache-Aware Multi-Agent Dispatch Model.
+ * for EdgeDock's v4 Cache-Aware Multi-Agent Dispatch Model.
  *
  * Reads ONLY aggregate token/timestamp statistics from local Claude Code logs
  * (zero code/prompt content inspected or printed).
@@ -12,13 +12,13 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-// The dispatch cost model lives in the Rust backend; call it through `vibeplan debug`.
-const VIBEPLAN_BIN = path.resolve(
+// The dispatch cost model lives in the Rust backend; call it through `edgedock debug`.
+const EDGEDOCK_BIN = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
-  '../backend/target/release/vibeplan'
+  '../backend/target/release/edgedock'
 );
 function backendDebug(what, payload) {
-  const out = execFileSync(VIBEPLAN_BIN, ['debug', what], {
+  const out = execFileSync(EDGEDOCK_BIN, ['debug', what], {
     input: JSON.stringify(payload),
     encoding: 'utf8',
   });
@@ -34,7 +34,7 @@ function getModelPriceFactor(model, provider = '') {
 }
 const computeV4DispatchCosts = (options) => backendDebug('dispatch-costs', options);
 
-const CLAUDE_DIR = process.env.VIBEPLAN_EVAL_CLAUDE_DIR || path.join(os.homedir(), '.claude', 'projects');
+const CLAUDE_DIR = process.env.EDGEDOCK_EVAL_CLAUDE_DIR || path.join(os.homedir(), '.claude', 'projects');
 const COMPACTION_CEILING = 180_000;
 
 function walkJsonl(dir, out = []) {

@@ -1,13 +1,13 @@
-//! `vibeplan connect` — hooks the board into the AI coding tools on this Mac, so a downloaded
+//! `edgedock connect` — hooks the board into the AI coding tools on this Mac, so a downloaded
 //! app needs no Node, no `claude` CLI and no terminal:
 //!
-//! * Claude Code: the `vibeplan` MCP server in `~/.claude.json` (user scope), the status line
+//! * Claude Code: the `edgedock` MCP server in `~/.claude.json` (user scope), the status line
 //!   that reports Claude's official 5h / 7d quota (only when there is none yet), and the rules.
-//! * Codex: `[mcp_servers.vibeplan]` in `~/.codex/config.toml`, and the rules in `AGENTS.md`.
-//! * Antigravity / Gemini: `mcpServers.vibeplan` in `~/.gemini/config/mcp_config.json`, and
+//! * Codex: `[mcp_servers.edgedock]` in `~/.codex/config.toml`, and the rules in `AGENTS.md`.
+//! * Antigravity / Gemini: `mcpServers.edgedock` in `~/.gemini/config/mcp_config.json`, and
 //!   the rules in `GEMINI.md`.
 //!
-//! Tools that are not installed are skipped. Each file is copied to `<file>.vibeplan.bak` the
+//! Tools that are not installed are skipped. Each file is copied to `<file>.edgedock.bak` the
 //! first time it is changed, settings already there are kept, and running it again changes
 //! nothing more. `--check` only reports what is installed; `--json` prints the result as JSON.
 
@@ -17,9 +17,13 @@ use std::path::{Path, PathBuf};
 
 use crate::util::home_dir;
 
-const RULES: &str = include_str!("../../docs/VIBEPLAN_AGENT_RULES.md");
-const RULES_START: &str = "<!-- vibeplan-mcp-rules:start -->";
-const RULES_END: &str = "<!-- vibeplan-mcp-rules:end -->";
+const RULES: &str = include_str!("../../docs/EDGEDOCK_AGENT_RULES.md");
+/// The project's earlier name: what older versions wrote is taken out again.
+pub(crate) const LEGACY: &str = "vibeplan";
+const LEGACY_RULES_START: &str = "<!-- vibeplan-mcp-rules:start -->";
+const LEGACY_RULES_END: &str = "<!-- vibeplan-mcp-rules:end -->";
+const RULES_START: &str = "<!-- edgedock-mcp-rules:start -->";
+const RULES_END: &str = "<!-- edgedock-mcp-rules:end -->";
 
 pub fn run(args: &[String]) -> i32 {
     let check = args.iter().any(|a| a == "--check");
@@ -46,7 +50,7 @@ pub fn run(args: &[String]) -> i32 {
     if report.get("error").is_some() { 1 } else { 0 }
 }
 
-/// Where the MCP clients should start `vibeplan` from, or why that place will not last.
+/// Where the MCP clients should start `edgedock` from, or why that place will not last.
 fn server_bin() -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = exe.canonicalize().unwrap_or(exe);
@@ -54,7 +58,7 @@ fn server_bin() -> Result<String, String> {
     // Opened straight from the disk image or the Downloads quarantine copy: that path is gone
     // after a restart, and every tool would point at nothing.
     if path.starts_with("/Volumes/") || path.contains("/AppTranslocation/") {
-        return Err("请先把 VibePlan Studio 拖进「应用程序」文件夹，从那里打开后再接入。".to_string());
+        return Err("请先把 EdgeDock 拖进「应用程序」文件夹，从那里打开后再接入。".to_string());
     }
     Ok(path)
 }
@@ -127,12 +131,12 @@ fn step(what: &str, result: Result<String, String>) -> Value {
     }
 }
 
-/// Keeps the file as it was before VibePlan first touched it.
+/// Keeps the file as it was before EdgeDock first touched it.
 fn backup_once(path: &Path) -> Result<(), String> {
     if !path.is_file() {
         return Ok(());
     }
-    let bak = PathBuf::from(format!("{}.vibeplan.bak", path.display()));
+    let bak = PathBuf::from(format!("{}.edgedock.bak", path.display()));
     if !bak.exists() {
         fs::copy(path, &bak).map_err(|e| format!("备份 {} 失败：{e}", path.display()))?;
     }
@@ -152,7 +156,7 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
         return Ok(());
     }
     backup_once(path)?;
-    let tmp = PathBuf::from(format!("{}.vibeplan-tmp{}", path.display(), std::process::id()));
+    let tmp = PathBuf::from(format!("{}.edgedock-tmp{}", path.display(), std::process::id()));
     fs::write(&tmp, text).map_err(|e| format!("写不了 {}：{e}", path.display()))?;
     // Same permissions as before; a new settings file is private to the user.
     let mode = fs::metadata(path).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o600);
@@ -189,15 +193,16 @@ fn mcp_entry(bin: &str) -> Value {
     json!({ "command": bin, "args": ["mcp"] })
 }
 
-/// Adds `vibeplan` to the user-scope MCP servers, keeping every other server.
+/// Adds `edgedock` to the user-scope MCP servers, keeping every other server.
 fn set_mcp_server(path: &Path, entry: Value) -> Result<String, String> {
     let mut map = read_json_object(path)?;
     let servers = map.entry("mcpServers").or_insert_with(|| json!({}));
     let Some(servers) = servers.as_object_mut() else {
         return Err(format!("{} 里的 mcpServers 格式不对，没有改动它", path.display()));
     };
-    let already = servers.get("vibeplan") == Some(&entry);
-    servers.insert("vibeplan".into(), entry);
+    servers.remove(LEGACY);
+    let already = servers.get("edgedock") == Some(&entry);
+    servers.insert("edgedock".into(), entry);
     write_json(path, map)?;
     Ok(if already { "已接入".into() } else { "已接入看板".into() })
 }
@@ -213,7 +218,7 @@ fn register_claude(path: &Path, bin: &str) -> Result<String, String> {
     }
     let kept = read_json_object(path)
         .ok()
-        .and_then(|m| m.get("mcpServers").and_then(|s| s.get("vibeplan")).cloned())
+        .and_then(|m| m.get("mcpServers").and_then(|s| s.get("edgedock")).cloned())
         .is_some();
     if kept {
         Ok(done)
@@ -232,7 +237,7 @@ fn claude_status_line(path: &Path, bin: &str) -> Result<String, String> {
     let mut map = read_json_object(path)?;
     if let Some(current) = map.get("statusLine") {
         let cmd = current.get("command").and_then(Value::as_str).unwrap_or("");
-        if !cmd.contains("vibeplan") {
+        if !cmd.contains("edgedock") && !cmd.contains(LEGACY) {
             return Ok("你已有自己的状态栏，保留不动；Claude 额度只显示用量".into());
         }
     }
@@ -258,7 +263,7 @@ fn claude_permission_hook(path: &Path, bin: &str) -> Result<String, String> {
         return Err(format!("{} 里的 PermissionRequest 不是常见写法，没有改动它", path.display()));
     };
     // Drop an older copy of ours (any install path), keep everything else.
-    let is_ours = |h: &Value| h.get("command").and_then(Value::as_str).is_some_and(|c| c.contains("permission-hook claude") && c.contains("vibeplan"));
+    let is_ours = |h: &Value| h.get("command").and_then(Value::as_str).is_some_and(|c| c.contains("permission-hook claude") && (c.contains("edgedock") || c.contains(LEGACY)));
     for group in list.iter_mut() {
         if let Some(inner) = group.get_mut("hooks").and_then(Value::as_array_mut) {
             inner.retain(|h| !is_ours(h));
@@ -270,17 +275,17 @@ fn claude_permission_hook(path: &Path, bin: &str) -> Result<String, String> {
     Ok("已开启：Claude 要你批准的操作，侧栏上也能点允许 / 拒绝".into())
 }
 
-/// Codex skips a hook until it is trusted; VibePlan trusts its own one, as Codex's /hooks would.
+/// Codex skips a hook until it is trusted; EdgeDock trusts its own one, as Codex's /hooks would.
 fn trust_codex_hook(home: &Path) -> Result<String, String> {
     match crate::codex_trust::ensure_trusted(&crate::codex_trust::codex_home(home)) {
-        Ok(true) => Ok("Codex 已信任 VibePlan 的批准钩子，不用再去 Codex 里点".into()),
+        Ok(true) => Ok("Codex 已信任 EdgeDock 的批准钩子，不用再去 Codex 里点".into()),
         Ok(false) => Ok("Codex 里没找到这个钩子，跳过".into()),
         Err(err) => Err(format!("{err}；请在 Codex 的「设置 → Hooks」（或命令行 /hooks）里点一次信任")),
     }
 }
 
-const CODEX_HOOK_START: &str = "# >>> vibeplan permission hook (managed by VibePlan Studio)";
-const CODEX_HOOK_END: &str = "# <<< vibeplan permission hook";
+const CODEX_HOOK_START: &str = "# >>> edgedock permission hook (managed by EdgeDock)";
+const CODEX_HOOK_END: &str = "# <<< edgedock permission hook";
 
 /// Codex runs its PermissionRequest hooks only after you trust them once in Codex itself.
 fn codex_permission_hook(path: &Path, bin: &str) -> Result<String, String> {
@@ -296,7 +301,7 @@ fn codex_permission_hook(path: &Path, bin: &str) -> Result<String, String> {
     let mut i = 0;
     while i < lines.len() {
         let t = lines[i].trim();
-        if t == CODEX_HOOK_START || t == CODEX_HOOK_END {
+        if t == CODEX_HOOK_START || t == CODEX_HOOK_END || t.starts_with("# >>> vibeplan permission hook") || t == "# <<< vibeplan permission hook" {
             i += 1;
             continue;
         }
@@ -312,7 +317,7 @@ fn codex_permission_hook(path: &Path, bin: &str) -> Result<String, String> {
                     k += 1;
                 }
                 let body = lines[j + 1..k].join("\n");
-                if body.contains("permission-hook codex") && body.contains("vibeplan") {
+                if body.contains("permission-hook codex") && (body.contains("edgedock") || body.contains(LEGACY)) {
                     i = k;
                     continue;
                 }
@@ -345,16 +350,16 @@ fn codex_permission_hook(path: &Path, bin: &str) -> Result<String, String> {
     Ok("已开启：Codex 要你批准的操作，侧栏上也能点允许 / 拒绝".into())
 }
 
-/// Replaces any `[mcp_servers.vibeplan]` table (and its sub-tables) at the end of the file.
+/// Replaces any `[mcp_servers.edgedock]` table (and its sub-tables) at the end of the file.
 fn register_codex(path: &Path, bin: &str) -> Result<String, String> {
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(err) => return Err(format!("读不了 {}：{err}", path.display())),
     };
-    let ours = regex::Regex::new(r#"^\s*\[\s*mcp_servers\s*\.\s*"?vibeplan"?\s*(\]|\.)"#).unwrap();
+    let ours = regex::Regex::new(r#"^\s*\[\s*mcp_servers\s*\.\s*"?(edgedock|vibeplan)"?\s*(\]|\.)"#).unwrap();
     let header = regex::Regex::new(r#"^\s*\[\[?\s*[A-Za-z0-9_"'.\- ]+\]\]?\s*(#.*)?$"#).unwrap();
-    let inline = regex::Regex::new(r#"^\s*(mcp_servers\s*\.\s*)?"?vibeplan"?\s*(\.|=)"#).unwrap();
+    let inline = regex::Regex::new(r#"^\s*(mcp_servers\s*\.\s*)?"?(edgedock|vibeplan)"?\s*(\.|=)"#).unwrap();
     let mut out: Vec<&str> = Vec::new();
     let mut skipping = false;
     let mut table = String::new();
@@ -364,15 +369,15 @@ fn register_codex(path: &Path, bin: &str) -> Result<String, String> {
             skipping = true;
             continue;
         }
-        if header.is_match(line) || t.starts_with("# >>> vibeplan") {
+        if header.is_match(line) || t.starts_with("# >>> edgedock") {
             skipping = false;
             table = t.to_string();
         } else if !skipping && inline.is_match(line)
             && (table.is_empty() || table.trim_matches(|c| c == '[' || c == ']').trim() == "mcp_servers")
         {
-            // `vibeplan = { ... }` or `mcp_servers.vibeplan.command = ...`: editing that by line
+            // `edgedock = { ... }` or `mcp_servers.edgedock.command = ...`: editing that by line
             // could break the file, so leave it to the user.
-            return Err(format!("{} 里已用别的写法配置了 vibeplan，没有改动它", path.display()));
+            return Err(format!("{} 里已用别的写法配置了 edgedock，没有改动它", path.display()));
         }
         if !skipping {
             out.push(line);
@@ -386,7 +391,7 @@ fn register_codex(path: &Path, bin: &str) -> Result<String, String> {
         text.push_str("\n\n");
     }
     let quoted = serde_json::to_string(bin).map_err(|e| e.to_string())?;
-    text.push_str(&format!("[mcp_servers.vibeplan]\ncommand = {quoted}\nargs = [\"mcp\"]\n"));
+    text.push_str(&format!("[mcp_servers.edgedock]\ncommand = {quoted}\nargs = [\"mcp\"]\n"));
     write_atomic(path, &text)?;
     Ok("已接入看板".into())
 }
@@ -398,6 +403,15 @@ fn sync_rules(path: &Path) -> Result<String, String> {
         Ok(raw) => raw,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(err) => return Err(format!("读不了 {}：{err}", path.display())),
+    };
+    // The block an older version wrote under the earlier name goes.
+    let existing = match (existing.find(LEGACY_RULES_START), existing.find(LEGACY_RULES_END)) {
+        (Some(s), Some(e)) if e > s => {
+            let before = existing[..s].trim_end();
+            let after = existing[e + LEGACY_RULES_END.len()..].trim_start();
+            [before, after].iter().filter(|p| !p.is_empty()).cloned().collect::<Vec<_>>().join("\n\n")
+        }
+        _ => existing,
     };
     let next = match (existing.find(RULES_START), existing.find(RULES_END)) {
         (Some(s), Some(e)) if e > s => {
@@ -419,7 +433,7 @@ mod tests {
     use super::*;
 
     fn tmp_home(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("vibeplan-connect-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("edgedock-connect-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -430,14 +444,14 @@ mod tests {
         let home = tmp_home("claude");
         let cfg = home.join(".claude.json");
         fs::write(&cfg, r#"{"numStartups":3,"mcpServers":{"other":{"command":"x"}}}"#).unwrap();
-        assert!(register_claude(&cfg, "/Applications/VibePlan Studio.app/Contents/MacOS/vibeplan").is_ok());
-        assert!(register_claude(&cfg, "/Applications/VibePlan Studio.app/Contents/MacOS/vibeplan").is_ok());
+        assert!(register_claude(&cfg, "/Applications/EdgeDock.app/Contents/MacOS/edgedock").is_ok());
+        assert!(register_claude(&cfg, "/Applications/EdgeDock.app/Contents/MacOS/edgedock").is_ok());
         let v: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
         assert_eq!(v["numStartups"], 3);
         assert_eq!(v["mcpServers"]["other"]["command"], "x");
-        assert_eq!(v["mcpServers"]["vibeplan"]["args"], json!(["mcp"]));
-        let bak = fs::read_to_string(home.join(".claude.json.vibeplan.bak")).unwrap();
-        assert!(bak.contains("numStartups") && !bak.contains("vibeplan"));
+        assert_eq!(v["mcpServers"]["edgedock"]["args"], json!(["mcp"]));
+        let bak = fs::read_to_string(home.join(".claude.json.edgedock.bak")).unwrap();
+        assert!(bak.contains("numStartups") && !bak.contains("edgedock"));
         // Keys keep their order: the user's file is not reshuffled.
         let text = fs::read_to_string(&cfg).unwrap();
         assert!(text.find("numStartups").unwrap() < text.find("mcpServers").unwrap());
@@ -468,12 +482,12 @@ mod tests {
     fn codex_table_is_replaced_not_duplicated() {
         let home = tmp_home("codex");
         let cfg = home.join("config.toml");
-        fs::write(&cfg, "model = \"gpt\"\n\n[mcp_servers.vibeplan]\ncommand = \"/old\"\nargs = [\"mcp\"]\n\n[profiles.a]\nx = 1\n").unwrap();
-        register_codex(&cfg, "/new path/vibeplan").unwrap();
-        register_codex(&cfg, "/new path/vibeplan").unwrap();
+        fs::write(&cfg, "model = \"gpt\"\n\n[mcp_servers.edgedock]\ncommand = \"/old\"\nargs = [\"mcp\"]\n\n[profiles.a]\nx = 1\n").unwrap();
+        register_codex(&cfg, "/new path/edgedock").unwrap();
+        register_codex(&cfg, "/new path/edgedock").unwrap();
         let text = fs::read_to_string(&cfg).unwrap();
-        assert_eq!(text.matches("[mcp_servers.vibeplan]").count(), 1);
-        assert!(text.contains("command = \"/new path/vibeplan\""));
+        assert_eq!(text.matches("[mcp_servers.edgedock]").count(), 1);
+        assert!(text.contains("command = \"/new path/edgedock\""));
         assert!(text.contains("[profiles.a]") && text.contains("model = \"gpt\"") && !text.contains("/old"));
     }
 
@@ -481,12 +495,12 @@ mod tests {
     fn codex_inline_form_is_left_alone() {
         let home = tmp_home("codex-inline");
         let cfg = home.join("config.toml");
-        let before = "[mcp_servers]\nvibeplan = { command = \"/x\" }\n";
+        let before = "[mcp_servers]\nedgedock = { command = \"/x\" }\n";
         fs::write(&cfg, before).unwrap();
         assert!(register_codex(&cfg, "/y").is_err());
         assert_eq!(fs::read_to_string(&cfg).unwrap(), before);
         let quoted = home.join("q.toml");
-        fs::write(&quoted, "[mcp_servers.\"vibeplan\"] # old\ncommand = \"/x\"\nenv = { A = \"1\" }\n\n[other]\nk = [\n  \"[x]\",\n]\n").unwrap();
+        fs::write(&quoted, "[mcp_servers.\"edgedock\"] # old\ncommand = \"/x\"\nenv = { A = \"1\" }\n\n[other]\nk = [\n  \"[x]\",\n]\n").unwrap();
         register_codex(&quoted, "/y").unwrap();
         let text = fs::read_to_string(&quoted).unwrap();
         assert!(!text.contains("/x") && text.contains("[other]") && text.contains("\"[x]\""));
@@ -512,18 +526,18 @@ mod tests {
         let home = tmp_home("perm-hook");
         let settings = home.join("settings.json");
         fs::write(&settings, r#"{"hooks":{"PermissionRequest":[{"matcher":"Bash","hooks":[{"type":"command","command":"/mine.sh"}]}],"Stop":[]}}"#).unwrap();
-        claude_permission_hook(&settings, "/A/vibeplan").unwrap();
-        claude_permission_hook(&settings, "/B/vibeplan").unwrap();
+        claude_permission_hook(&settings, "/A/edgedock").unwrap();
+        claude_permission_hook(&settings, "/B/edgedock").unwrap();
         let v: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
         let list = v["hooks"]["PermissionRequest"].as_array().unwrap();
         assert_eq!(list.len(), 2);
         assert_eq!(list[0]["hooks"][0]["command"], "/mine.sh");
-        assert_eq!(list[1]["hooks"][0]["command"], "\"/B/vibeplan\" permission-hook claude");
+        assert_eq!(list[1]["hooks"][0]["command"], "\"/B/edgedock\" permission-hook claude");
         assert!(v["hooks"]["Stop"].is_array());
 
         let cfg = home.join("config.toml");
         fs::write(&cfg, "model = \"x\"\n\n[[hooks.PreToolUse]]\nmatcher = \"^Bash$\"\n").unwrap();
-        for bin in ["/A/vibeplan", "/B/vibeplan"] {
+        for bin in ["/A/edgedock", "/B/edgedock"] {
             register_codex(&cfg, bin).unwrap();
             codex_permission_hook(&cfg, bin).unwrap();
             register_codex(&cfg, bin).unwrap();
@@ -531,13 +545,44 @@ mod tests {
         }
         let text = fs::read_to_string(&cfg).unwrap();
         assert_eq!(text.matches("[[hooks.PermissionRequest]]").count(), 1, "{text}");
-        assert_eq!(text.matches("[mcp_servers.vibeplan]").count(), 1, "{text}");
+        assert_eq!(text.matches("[mcp_servers.edgedock]").count(), 1, "{text}");
         assert_eq!(text.matches(CODEX_HOOK_START).count(), 1, "{text}");
-        assert!(text.contains("'\"/B/vibeplan\" permission-hook codex'") && !text.contains("/A/"));
+        assert!(text.contains("'\"/B/edgedock\" permission-hook codex'") && !text.contains("/A/"));
         assert!(text.contains("[[hooks.PreToolUse]]"));
         let inline = home.join("inline.toml");
         fs::write(&inline, "hooks = { }\n").unwrap();
-        assert!(codex_permission_hook(&inline, "/B/vibeplan").is_err());
+        assert!(codex_permission_hook(&inline, "/B/edgedock").is_err());
+    }
+
+    #[test]
+    fn old_name_is_cleaned_up() {
+        let home = tmp_home("legacy");
+        let claude = home.join(".claude.json");
+        fs::write(&claude, r#"{"mcpServers":{"vibeplan":{"command":"/old/vibeplan"},"other":{"command":"x"}}}"#).unwrap();
+        register_claude(&claude, "/new/edgedock").unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(&claude).unwrap()).unwrap();
+        assert!(v["mcpServers"]["vibeplan"].is_null() && v["mcpServers"]["other"].is_object());
+
+        let settings = home.join("settings.json");
+        fs::write(&settings, r#"{"statusLine":{"type":"command","command":"\"/old/vibeplan\" statusline"},"hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"\"/old/vibeplan\" permission-hook claude"}]}]}}"#).unwrap();
+        claude_status_line(&settings, "/new/edgedock").unwrap();
+        claude_permission_hook(&settings, "/new/edgedock").unwrap();
+        let text = fs::read_to_string(&settings).unwrap();
+        assert!(!text.contains("/old/vibeplan"), "{text}");
+
+        let cfg = home.join("config.toml");
+        fs::write(&cfg, "model = \"x\"\n\n[mcp_servers.vibeplan]\ncommand = \"/old/vibeplan\"\nargs = [\"mcp\"]\n\n# >>> vibeplan permission hook (managed by VibePlan Studio)\n[[hooks.PermissionRequest]]\n[[hooks.PermissionRequest.hooks]]\ntype = \"command\"\ncommand = '\"/old/vibeplan\" permission-hook codex'\ntimeout = 600\n# <<< vibeplan permission hook\n").unwrap();
+        register_codex(&cfg, "/new/edgedock").unwrap();
+        codex_permission_hook(&cfg, "/new/edgedock").unwrap();
+        let text = fs::read_to_string(&cfg).unwrap();
+        assert!(!text.contains("vibeplan"), "{text}");
+        assert_eq!(text.matches("[[hooks.PermissionRequest]]").count(), 1);
+
+        let rules = home.join("CLAUDE.md");
+        fs::write(&rules, "mine\n\n<!-- vibeplan-mcp-rules:start -->\nold\n<!-- vibeplan-mcp-rules:end -->\n\nafter\n").unwrap();
+        sync_rules(&rules).unwrap();
+        let text = fs::read_to_string(&rules).unwrap();
+        assert!(!text.contains("vibeplan") && text.contains("mine") && text.contains("after") && text.contains(RULES_START), "{text}");
     }
 
     #[test]

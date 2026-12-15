@@ -1,10 +1,10 @@
-//! `vibeplan` — one binary for the board backend.
+//! `edgedock` — one binary for the board backend.
 //!
-//! * `vibeplan serve`            HTTP + SSE server (default port 3456, `PORT` overrides)
-//! * `vibeplan mcp`              stdio MCP server for Claude Code / Codex / Antigravity
-//! * `vibeplan connect`          hook the board into the AI tools on this Mac (`--check`, `--json`)
-//! * `vibeplan <cli command>`    command-line client (`status`, `report-task`, ...)
-//! * `vibeplan debug <what>`     run one collector on JSON read from stdin and print the result
+//! * `edgedock serve`            HTTP + SSE server (default port 3456, `PORT` overrides)
+//! * `edgedock mcp`              stdio MCP server for Claude Code / Codex / Antigravity
+//! * `edgedock connect`          hook the board into the AI tools on this Mac (`--check`, `--json`)
+//! * `edgedock <cli command>`    command-line client (`status`, `report-task`, ...)
+//! * `edgedock debug <what>`     run one collector on JSON read from stdin and print the result
 //!                               (used by the end-to-end tests; never touches the live board)
 
 mod bus;
@@ -37,7 +37,7 @@ fn main() {
     std::process::exit(code);
 }
 
-/// `vibeplan debug telemetry|conclusions|session-sync` — reads a JSON object from stdin:
+/// `edgedock debug telemetry|conclusions|session-sync` — reads a JSON object from stdin:
 ///
 /// * `telemetry`:    the options of `collect_local_telemetry`; prints its result.
 /// * `conclusions`:  `{ "path": ..., "max": 16 }`; prints the extracted messages.

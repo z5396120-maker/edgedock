@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MCP_BIN="$ROOT_DIR/backend/target/release/vibeplan"
+MCP_BIN="$ROOT_DIR/backend/target/release/edgedock"
 # node is only used below to edit the clients' config files safely.
 NODE_BIN="$(command -v node)"
 
@@ -14,9 +14,9 @@ echo "Using MCP server: $MCP_BIN mcp"
 
 # 1. Register into Claude Code (user scope)
 if command -v claude >/dev/null 2>&1; then
-  claude mcp remove -s user vibeplan >/dev/null 2>&1 || true
-  claude mcp add --scope user vibeplan -- "$MCP_BIN" mcp
-  echo "[OK] Registered 'vibeplan' MCP server in Claude Code (user scope)."
+  claude mcp remove -s user edgedock >/dev/null 2>&1 || true
+  claude mcp add --scope user edgedock -- "$MCP_BIN" mcp
+  echo "[OK] Registered 'edgedock' MCP server in Claude Code (user scope)."
 else
   echo "[SKIP] 'claude' CLI not found in PATH."
 fi
@@ -40,14 +40,14 @@ if (fs.existsSync(settingsPath)) {
 const current = settings.statusLine;
 if (!readable) {
   console.log(`[SKIP] ${settingsPath} is not valid JSON; status line left untouched.`);
-} else if (current && !String(current.command || '').includes('vibeplan')) {
+} else if (current && !String(current.command || '').includes('edgedock')) {
   console.log('[SKIP] Claude Code already has a status line; Claude quota stays usage-only.');
 } else {
   settings.statusLine = { type: 'command', command: `"${bin}" statusline`, refreshInterval: 60 };
   const tmp = `${settingsPath}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n', 'utf8');
   fs.renameSync(tmp, settingsPath);
-  console.log('[OK] Claude Code status line reports official quota to VibePlan.');
+  console.log('[OK] Claude Code status line reports official quota to EdgeDock.');
 }
 EOF
 
@@ -71,7 +71,7 @@ const out = [];
 let skipping = false;
 for (const line of lines) {
   const trimmed = line.trim();
-  if (trimmed === '[mcp_servers.vibeplan]' || trimmed.startsWith('[mcp_servers.vibeplan.')) {
+  if (trimmed === '[mcp_servers.edgedock]' || trimmed.startsWith('[mcp_servers.edgedock.')) {
     skipping = true;
     continue;
   }
@@ -88,21 +88,21 @@ while (out.length > 0 && out[out.length - 1].trim() === '') {
 }
 
 out.push('');
-out.push('[mcp_servers.vibeplan]');
+out.push('[mcp_servers.edgedock]');
 out.push(`command = ${JSON.stringify(mcpBin)}`);
 out.push('args = ["mcp"]');
 out.push('');
 
 fs.writeFileSync(cfgPath, out.join('\n'), 'utf8');
 EOF
-  echo "[OK] Registered 'vibeplan' MCP server in Codex ($CODEX_CFG)."
+  echo "[OK] Registered 'edgedock' MCP server in Codex ($CODEX_CFG)."
 else
   cat >"$CODEX_CFG" <<EOF
-[mcp_servers.vibeplan]
+[mcp_servers.edgedock]
 command = "$MCP_BIN"
 args = ["mcp"]
 EOF
-  echo "[OK] Created $CODEX_CFG with 'vibeplan' MCP server."
+  echo "[OK] Created $CODEX_CFG with 'edgedock' MCP server."
 fi
 
 # 2b. Register into Gemini / Antigravity (~/.gemini/config/mcp_config.json) safely & idempotently
@@ -122,7 +122,7 @@ if (fs.existsSync(cfgPath)) {
   if (raw) parsed = JSON.parse(raw);
 }
 parsed.mcpServers = parsed.mcpServers && typeof parsed.mcpServers === 'object' ? parsed.mcpServers : {};
-parsed.mcpServers.vibeplan = {
+parsed.mcpServers.edgedock = {
   command: mcpBin,
   args: ['mcp'],
 };
@@ -130,11 +130,11 @@ const tmp = `${cfgPath}.tmp`;
 fs.writeFileSync(tmp, JSON.stringify(parsed, null, 2) + '\n', 'utf8');
 fs.renameSync(tmp, cfgPath);
 EOF
-  echo "[OK] Registered 'vibeplan' MCP server in Gemini/Antigravity ($GEMINI_CFG)."
+  echo "[OK] Registered 'edgedock' MCP server in Gemini/Antigravity ($GEMINI_CFG)."
 fi
 
 # 3. Sync rules into Claude Code, Codex, and Antigravity/Gemini global instruction files
-RULES_FILE="$ROOT_DIR/docs/VIBEPLAN_AGENT_RULES.md"
+RULES_FILE="$ROOT_DIR/docs/EDGEDOCK_AGENT_RULES.md"
 if [ -f "$RULES_FILE" ]; then
   mkdir -p "$HOME/.claude" "$HOME/.codex" "$HOME/.gemini/config"
   "$NODE_BIN" - "$RULES_FILE" "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md" "$HOME/.gemini/config/GEMINI.md" "$HOME/.gemini/GEMINI.md" <<'EOF'
@@ -142,8 +142,8 @@ import fs from 'node:fs';
 
 const [rulesPath, ...targets] = process.argv.slice(2);
 const block = fs.readFileSync(rulesPath, 'utf8').trim();
-const START = '<!-- vibeplan-mcp-rules:start -->';
-const END = '<!-- vibeplan-mcp-rules:end -->';
+const START = '<!-- edgedock-mcp-rules:start -->';
+const END = '<!-- edgedock-mcp-rules:end -->';
 
 for (const target of targets) {
   const existing = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '';
@@ -159,7 +159,7 @@ for (const target of targets) {
     next = trimmed ? `${trimmed}\n\n${block}\n` : `${block}\n`;
   }
   fs.writeFileSync(target, next, 'utf8');
-  console.log(`[OK] Synced VibePlan agent rules to ${target}`);
+  console.log(`[OK] Synced EdgeDock agent rules to ${target}`);
 }
 EOF
 fi

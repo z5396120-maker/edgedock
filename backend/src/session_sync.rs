@@ -908,7 +908,7 @@ fn describe_tool_call(name: &str, input: &Value) -> Option<String> {
         "Agent" | "Task" => format!("派子代理：{}", short(input.s("description"))),
         "AskUserQuestion" => "等你回答问题".to_string(),
         "ToolSearch" | "TodoWrite" | "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" => return None,
-        n if n.contains("ccd_turn__") || n.contains("vibeplan__") || n.contains("ccd_session__mark_chapter") => return None,
+        n if n.contains("ccd_turn__") || n.contains("edgedock__") || n.contains("vibeplan__") || n.contains("ccd_session__mark_chapter") => return None,
         n if n.contains("computer-use__") => "操作电脑上的 App".to_string(),
         n if n.contains("Browser__") || n.contains("claude-in-chrome__") => "操作浏览器".to_string(),
         n if n.starts_with("mcp__") => format!("调用 {}", n.rsplit("__").next().unwrap_or(n)),
@@ -943,7 +943,7 @@ fn save_log_image(data_b64: &str, media_type: &str) -> Option<String> {
         "image/webp" => "webp",
         _ => "png",
     };
-    let dir = crate::util::home_dir().join(".vibeplan").join("cache").join("images");
+    let dir = crate::util::home_dir().join(".edgedock").join("cache").join("images");
     let path = dir.join(format!("{:016x}.{ext}", h.finish()));
     if !path.exists() {
         let bytes = decode_base64(data_b64.trim())?;
@@ -3591,7 +3591,7 @@ fn deliver_to_claude_inbox(sock: &Path, message: &str) -> bool {
 
 pub fn forward_chat_to_claude_session(harness_session: &Value, message: &str, options: &Value) -> Value {
     let sid_value = harness_session.at("sessionId");
-    if !truthy(sid_value) || std::env::var("VIBEPLAN_DISABLE_WAKE").ok().as_deref() == Some("1") {
+    if !truthy(sid_value) || std::env::var("EDGEDOCK_DISABLE_WAKE").ok().as_deref() == Some("1") {
         return json!({ "mode": "unavailable" });
     }
     let sid = js_str(sid_value);
@@ -3749,7 +3749,7 @@ fn find_agent_cli(names: &[&str], extra: &[String]) -> Option<String> {
 pub fn cli_session_forward_target(harness_session: &Value, options: &Value) -> Option<Result<String, String>> {
     let provider = harness_session.s("provider");
     let sid = harness_session.opt_s("sessionId")?;
-    if std::env::var("VIBEPLAN_DISABLE_WAKE").ok().as_deref() == Some("1") && !options.t("forceWake") {
+    if std::env::var("EDGEDOCK_DISABLE_WAKE").ok().as_deref() == Some("1") && !options.t("forceWake") {
         return None;
     }
     let clock = Clock::from_options(options);
@@ -5156,7 +5156,7 @@ mod tests {
 
     #[test]
     fn forward_chat_modes() {
-        if std::env::var("VIBEPLAN_DISABLE_WAKE").ok().as_deref() == Some("1") {
+        if std::env::var("EDGEDOCK_DISABLE_WAKE").ok().as_deref() == Some("1") {
             return;
         }
         let tmp = TempDir::new("fwd");

@@ -1,7 +1,7 @@
-//! stdio MCP server with the five `vibeplan_*` tools (port of `bin/vibeplan-mcp.mjs`).
+//! stdio MCP server with the five `edgedock_*` tools (port of `bin/edgedock-mcp.mjs`).
 //!
 //! Newline-delimited JSON-RPC on stdin/stdout. Every tool is a thin client of the board's HTTP
-//! API (`VIBEPLAN_URL`, default `http://127.0.0.1:3456`). Two things differ from the Node
+//! API (`EDGEDOCK_URL`, default `http://127.0.0.1:3456`). Two things differ from the Node
 //! version on purpose:
 //!
 //! * the session a plan is tagged with is detected from the launching harness (see
@@ -21,13 +21,13 @@ const SUPPORTED_PROTOCOL_VERSIONS: [&str; 2] = ["2025-03-26", "2024-11-05"];
 const FALLBACK_PROTOCOL_VERSION: &str = "2024-11-05";
 
 const SERVER_INSTRUCTIONS: &str = concat!(
-    "VibePlan Studio board: http://127.0.0.1:3456/ (or the port the app picked).\n",
+    "EdgeDock board: http://127.0.0.1:3456/ (or the port the app picked).\n",
     "Rules:\n",
     "1. Align Before Coding (New Features/Tasks): First restate the user's desired outcome in plain, non-technical language, then ask clarifying questions one by one for every unclear point (with recommended options). Do NOT edit code or start execution until all points are clear and confirmed.\n",
     "2. Conclusion-Only: During execution, NEVER output intermediate thinking or process narration; output final conclusions only.\n",
-    "3. Auto-Sync: the board tracks this session and its steps by itself; do NOT call vibeplan_* just to report progress. Call them only to: ask the human for a decision (needs_input: step status:\"blocked\" + report + reportKind:\"decision\", then poll vibeplan_state); hand in the final report for review (report + reportKind:\"review\"); coordinate real sub-agents / vibeplan_bus; or when the user explicitly asks.\n",
+    "3. Auto-Sync: the board tracks this session and its steps by itself; do NOT call edgedock_* just to report progress. Call them only to: ask the human for a decision (needs_input: step status:\"blocked\" + report + reportKind:\"decision\", then poll edgedock_state); hand in the final report for review (report + reportKind:\"review\"); coordinate real sub-agents / edgedock_bus; or when the user explicitly asks.\n",
     "4. Save Tokens, Cache-Aware Dispatch & Balance Quotas: follow routing.disp.act (\"solo\" keeps hot cache in Master; \"spawn_*\" dispatches Sub-Agent by difficulty); if routing.bal=true, prefer routing.pick / routing.peer to balance quotas.\n",
-    "5. If you publish a plan: vibeplan_start_plan once with real master(name,model) & sourceClient; omit replaceWorkspace (auto-isolates concurrent main tasks by session/cwd); steps[].agent/org[] only for real sub-agents.\n",
+    "5. If you publish a plan: edgedock_start_plan once with real master(name,model) & sourceClient; omit replaceWorkspace (auto-isolates concurrent main tasks by session/cwd); steps[].agent/org[] only for real sub-agents.\n",
     "6. Low-token updates: batch updates[]; scale 0%/15%/50%/80%/100%; summary<=40 chars.",
 );
 
@@ -37,7 +37,7 @@ const PROMPT_DESCRIPTION: &str =
 /// Tool list exactly as the Node server advertised it (names, descriptions, schemas, key order).
 const TOOLS_JSON: &str = r#"[
   {
-    "name": "vibeplan_start_plan",
+    "name": "edgedock_start_plan",
     "description": "Publish plan steps.",
     "inputSchema": {
       "type": "object",
@@ -80,7 +80,7 @@ const TOOLS_JSON: &str = r#"[
     }
   },
   {
-    "name": "vibeplan_update",
+    "name": "edgedock_update",
     "description": "Update tasks/agents/report. Scale:0|15|50|80|100.",
     "inputSchema": {
       "type": "object",
@@ -122,7 +122,7 @@ const TOOLS_JSON: &str = r#"[
     }
   },
   {
-    "name": "vibeplan_fork_plan",
+    "name": "edgedock_fork_plan",
     "description": "Fork track to new version.",
     "inputSchema": {
       "type": "object",
@@ -147,7 +147,7 @@ const TOOLS_JSON: &str = r#"[
     }
   },
   {
-    "name": "vibeplan_state",
+    "name": "edgedock_state",
     "description": "Get state, poll reply, or export md.",
     "inputSchema": {
       "type": "object",
@@ -159,7 +159,7 @@ const TOOLS_JSON: &str = r#"[
     }
   },
   {
-    "name": "vibeplan_bus",
+    "name": "edgedock_bus",
     "description": "Cross-agent messaging between claude, codex, gemini (send/inbox/list; wake:true invokes target CLI).",
     "inputSchema": {
       "type": "object",
@@ -187,7 +187,7 @@ fn tools() -> &'static Value {
 
 fn prompts() -> Value {
     json!([{
-        "name": "vibeplan_execute",
+        "name": "edgedock_execute",
         "description": PROMPT_DESCRIPTION,
         "arguments": [{ "name": "task", "description": "工程任务描述", "required": false }],
     }])
@@ -205,10 +205,10 @@ pub(crate) fn base_url_from(raw: Option<String>, all: bool) -> String {
     }
 }
 
-/// `VIBEPLAN_URL` when set, else wherever the local board says it is listening (it may have
+/// `EDGEDOCK_URL` when set, else wherever the local board says it is listening (it may have
 /// had to take another port, or start after this process did).
 fn base_url() -> String {
-    match std::env::var("VIBEPLAN_URL").ok().filter(|s| !s.is_empty()) {
+    match std::env::var("EDGEDOCK_URL").ok().filter(|s| !s.is_empty()) {
         Some(url) => base_url_from(Some(url), false),
         None => util::board_url(),
     }
@@ -375,7 +375,7 @@ pub(crate) fn decode_json_response(res: HttpResponse) -> Result<Value, String> {
 }
 
 fn probe_server() -> bool {
-    let explicit = std::env::var("VIBEPLAN_URL").ok().filter(|s| !s.is_empty()).is_some();
+    let explicit = std::env::var("EDGEDOCK_URL").ok().filter(|s| !s.is_empty()).is_some();
     if explicit {
         return matches!(
             http_request("GET", &format!("{}/api/state", base_url()), None, Duration::from_millis(800)),
@@ -392,7 +392,7 @@ fn probe_server() -> bool {
     let Ok(v) = decode_json_response(res) else { return false };
     let want = util::data_dir();
     let want = want.canonicalize().unwrap_or(want);
-    v.get("app").and_then(Value::as_str) == Some("vibeplan")
+    v.get("app").and_then(Value::as_str) == Some("edgedock")
         && v.get("dataDir").and_then(Value::as_str).map(std::path::PathBuf::from) == Some(want)
 }
 
@@ -434,7 +434,7 @@ fn parse_host_port(url: &str) -> Option<(String, String)> {
 
 /// Auto-start is only allowed for the default local board.
 fn is_local_3456(url: &str) -> Result<bool, String> {
-    let (host, port) = parse_host_port(url).ok_or_else(|| format!("Invalid VIBEPLAN_URL: {url}"))?;
+    let (host, port) = parse_host_port(url).ok_or_else(|| format!("Invalid EDGEDOCK_URL: {url}"))?;
     Ok((host == "127.0.0.1" || host == "localhost") && (port.is_empty() || port == "3456"))
 }
 
@@ -448,7 +448,7 @@ fn spawn_board() -> Result<(), String> {
     let log = std::fs::OpenOptions::new()
         .append(true)
         .create(true)
-        .open(data_dir.join("vibeplan-studio.log"))
+        .open(data_dir.join("edgedock.log"))
         .map_err(|e| e.to_string())?;
     let log_err = log.try_clone().map_err(|e| e.to_string())?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -473,9 +473,9 @@ fn ensure_server_running() -> Result<(), String> {
         return Ok(());
     }
     // The local board may be started from here; an explicit other address may not.
-    let explicit = std::env::var("VIBEPLAN_URL").ok().filter(|s| !s.is_empty());
+    let explicit = std::env::var("EDGEDOCK_URL").ok().filter(|s| !s.is_empty());
     if explicit.is_some() && !is_local_3456(&base_url())? {
-        return Err(format!("VibePlan server unreachable at {}", base_url()));
+        return Err(format!("EdgeDock server unreachable at {}", base_url()));
     }
 
     // One starter at a time: concurrent tool calls must not launch two boards.
@@ -491,7 +491,7 @@ fn ensure_server_running() -> Result<(), String> {
             return Ok(());
         }
     }
-    Err(format!("Timed out waiting for VibePlan server at {}", base_url()))
+    Err(format!("Timed out waiting for EdgeDock server at {}", base_url()))
 }
 
 fn api_json_with(method: &str, route: &str, body: Option<&Value>, timeout: Duration) -> Result<Value, String> {
@@ -675,7 +675,7 @@ struct Binding {
 fn binding_from_env(get: &dyn Fn(&str) -> Option<String>) -> Option<Binding> {
     let var = |name: &str| get(name).filter(|s| !s.is_empty());
     let (key_override, claude, codex) =
-        (var("VIBEPLAN_SESSION_KEY"), var("CLAUDE_SESSION_ID"), var("CODEX_SESSION_ID"));
+        (var("EDGEDOCK_SESSION_KEY"), var("CLAUDE_SESSION_ID"), var("CODEX_SESSION_ID"));
     let key = key_override.or_else(|| claude.clone()).or_else(|| codex.clone())?;
     let id = claude.or_else(|| {
         codex.map(|c| if c.starts_with("codex-") { c } else { format!("codex-{c}") })
@@ -715,7 +715,7 @@ fn startup() -> &'static Startup {
 }
 
 /// Resolves the session this MCP process belongs to. Order:
-/// 1. explicit env (`VIBEPLAN_SESSION_KEY`, `CLAUDE_SESSION_ID`, `CODEX_SESSION_ID`);
+/// 1. explicit env (`EDGEDOCK_SESSION_KEY`, `CLAUDE_SESSION_ID`, `CODEX_SESSION_ID`);
 /// 2. the nearest Claude Code ancestor process: its `~/.claude/sessions` record, else the
 ///    `--session-id` / `--resume` on its command line;
 /// 3. `CLAUDE_CODE_SESSION_ID`, unless we were launched by another harness;
@@ -774,7 +774,7 @@ fn enrich_plan_args(args: &Value, binding: &Binding, cwd: &str) -> Value {
 
 // ───────────────────────────── Tools ─────────────────────────────
 
-/// Track bound by the last successful `vibeplan_start_plan` of this process.
+/// Track bound by the last successful `edgedock_start_plan` of this process.
 static BOUND_TRACK_ID: Mutex<Option<Value>> = Mutex::new(None);
 
 fn bound_track_id() -> Value {
@@ -1214,17 +1214,17 @@ fn require_string(args: &Value, key: &str) -> Result<(), String> {
 fn handle_tool_call(name: Option<&Value>, args: &Value) -> Result<ToolOutput, String> {
     let json_out = |r: Result<Value, String>| r.map(ToolOutput::Json);
     match name.and_then(Value::as_str) {
-        Some("vibeplan_start_plan") => json_out(tool_start_plan(args)),
-        Some("vibeplan_update") => json_out(tool_update(args)),
-        Some("vibeplan_fork_plan") => json_out(tool_fork_plan(args)),
-        Some("vibeplan_state") => tool_state(args),
-        Some("vibeplan_bus") => json_out(tool_bus(args)),
+        Some("edgedock_start_plan") => json_out(tool_start_plan(args)),
+        Some("edgedock_update") => json_out(tool_update(args)),
+        Some("edgedock_fork_plan") => json_out(tool_fork_plan(args)),
+        Some("edgedock_state") => tool_state(args),
+        Some("edgedock_bus") => json_out(tool_bus(args)),
         // Silent backward-compatible aliases for legacy tool names
-        Some("vibeplan_get_state") => {
+        Some("edgedock_get_state") => {
             let state = api_json("GET", "/api/state", None)?;
             Ok(ToolOutput::Json(Value::Object(summarize_state(&state))))
         }
-        Some("vibeplan_update_task") => {
+        Some("edgedock_update_task") => {
             require_string(args, "taskId")?;
             let res = api_json("POST", &task_progress_route(args.at("taskId")), Some(&without_key(args, "taskId")))?;
             let mut out = Map::new();
@@ -1233,7 +1233,7 @@ fn handle_tool_call(name: Option<&Value>, args: &Value) -> Result<ToolOutput, St
             put(&mut out, "trackStatus", res.at("track").get("status"));
             Ok(ToolOutput::Json(Value::Object(out)))
         }
-        Some("vibeplan_add_task") => {
+        Some("edgedock_add_task") => {
             require_string(args, "trackId")?;
             let res = api_json("POST", &track_route(args.at("trackId"), "tasks"), Some(&without_key(args, "trackId")))?;
             let mut out = Map::new();
@@ -1242,18 +1242,18 @@ fn handle_tool_call(name: Option<&Value>, args: &Value) -> Result<ToolOutput, St
             put(&mut out, "trackStatus", res.at("track").get("status"));
             Ok(ToolOutput::Json(Value::Object(out)))
         }
-        Some("vibeplan_master_report") => {
+        Some("edgedock_master_report") => {
             let res = api_json("POST", "/api/master/report", Some(args))?;
             let mut out = Map::new();
             out.insert("ok".into(), json!(true));
             put(&mut out, "id", res.get("id"));
             Ok(ToolOutput::Json(Value::Object(out)))
         }
-        Some("vibeplan_check_human_response") => {
+        Some("edgedock_check_human_response") => {
             require_string(args, "trackId")?;
             json_out(check_human_response(args))
         }
-        Some("vibeplan_export_markdown") => api_text("/api/export?format=md").map(ToolOutput::Text),
+        Some("edgedock_export_markdown") => api_text("/api/export?format=md").map(ToolOutput::Text),
         _ => Err(format!("Unknown tool: {}", js_string_opt(name))),
     }
 }
@@ -1316,14 +1316,14 @@ fn route_message(msg: &Value) -> Action {
                     "tools": { "listChanged": false },
                     "prompts": { "listChanged": false },
                 },
-                "serverInfo": { "name": "vibeplan", "version": "1.0.0" },
+                "serverInfo": { "name": "edgedock", "version": "1.0.0" },
                 "instructions": SERVER_INSTRUCTIONS,
             }))
         }
         Some("ping") => reply(json!({})),
         Some("prompts/list") => reply(json!({ "prompts": prompts() })),
         Some("prompts/get") => {
-            if params.at("name") != "vibeplan_execute" {
+            if params.at("name") != "edgedock_execute" {
                 return fail(-32602, format!("Unknown prompt: {}", js_string_opt(params.get("name"))));
             }
             let task = params.at("arguments").at("task").as_str().map(js_trim).unwrap_or("");
@@ -1357,7 +1357,7 @@ fn write_message(msg: &Value) {
 }
 
 fn log_stderr(text: &str) {
-    let _ = writeln!(std::io::stderr(), "[vibeplan-mcp] {text}");
+    let _ = writeln!(std::io::stderr(), "[edgedock-mcp] {text}");
 }
 
 fn run_tool(id: Option<Value>, name: Option<Value>, args: Value) {
@@ -1439,13 +1439,13 @@ mod tests {
     fn mcp_initialize_negotiates_protocol_version() {
         let r = reply(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}));
         assert_eq!(r["result"]["protocolVersion"], "2025-03-26");
-        assert_eq!(r["result"]["serverInfo"], json!({"name":"vibeplan","version":"1.0.0"}));
+        assert_eq!(r["result"]["serverInfo"], json!({"name":"edgedock","version":"1.0.0"}));
         let r = reply(json!({"jsonrpc":"2.0","id":"a","method":"initialize","params":{"protocolVersion":"1999-01-01"}}));
         assert_eq!(r["result"]["protocolVersion"], "2024-11-05");
         let r = reply(json!({"jsonrpc":"2.0","id":2,"method":"initialize"}));
         assert_eq!(r["result"]["protocolVersion"], "2024-11-05");
         let text = r.to_string();
-        assert!(text.starts_with(r#"{"jsonrpc":"2.0","id":2,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{"listChanged":false},"prompts":{"listChanged":false}},"serverInfo":{"name":"vibeplan","version":"1.0.0"},"instructions":"#));
+        assert!(text.starts_with(r#"{"jsonrpc":"2.0","id":2,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{"listChanged":false},"prompts":{"listChanged":false}},"serverInfo":{"name":"edgedock","version":"1.0.0"},"instructions":"#));
     }
 
     #[test]
@@ -1453,7 +1453,7 @@ mod tests {
         for needle in ["restate", "one by one", "15%", "50%", "80%", "100%", "needs_input", "routing.disp.act"] {
             assert!(SERVER_INSTRUCTIONS.contains(needle), "missing {needle}");
         }
-        assert!(SERVER_INSTRUCTIONS.contains("do NOT call vibeplan_* just to report progress"));
+        assert!(SERVER_INSTRUCTIONS.contains("do NOT call edgedock_* just to report progress"));
         assert!(SERVER_INSTRUCTIONS.len() < 1500);
     }
 
@@ -1503,27 +1503,27 @@ mod tests {
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(
             names,
-            ["vibeplan_start_plan", "vibeplan_update", "vibeplan_fork_plan", "vibeplan_state", "vibeplan_bus"]
+            ["edgedock_start_plan", "edgedock_update", "edgedock_fork_plan", "edgedock_state", "edgedock_bus"]
         );
-        // Same compact size as `JSON.stringify(TOOLS)` in bin/vibeplan-mcp.mjs.
+        // Same compact size as `JSON.stringify(TOOLS)` in bin/edgedock-mcp.mjs.
         assert_eq!(r["result"]["tools"].to_string().len(), 3084);
         assert!(r["result"]["tools"].to_string().starts_with(
-            r#"[{"name":"vibeplan_start_plan","description":"Publish plan steps.","inputSchema":{"type":"object","required":["planTitle","steps"],"properties":{"planTitle":{"type":"string"},"steps":{"type":"array","minItems":1,"#
+            r#"[{"name":"edgedock_start_plan","description":"Publish plan steps.","inputSchema":{"type":"object","required":["planTitle","steps"],"properties":{"planTitle":{"type":"string"},"steps":{"type":"array","minItems":1,"#
         ));
     }
 
     #[test]
     fn mcp_prompts_and_tool_call_routing() {
-        let r = reply(json!({"id":1,"method":"prompts/get","params":{"name":"vibeplan_execute","arguments":{"task":"  Smoke test task "}}}));
+        let r = reply(json!({"id":1,"method":"prompts/get","params":{"name":"edgedock_execute","arguments":{"task":"  Smoke test task "}}}));
         let text = r["result"]["messages"][0]["content"]["text"].as_str().unwrap();
         assert!(text.ends_with("\n\n当前任务：Smoke test task"));
-        let r = reply(json!({"id":1,"method":"prompts/get","params":{"name":"vibeplan_execute"}}));
+        let r = reply(json!({"id":1,"method":"prompts/get","params":{"name":"edgedock_execute"}}));
         assert!(r["result"]["messages"][0]["content"]["text"].as_str().unwrap().ends_with("量化结果。"));
-        assert_eq!(reply(json!({"id":1,"method":"prompts/list"}))["result"]["prompts"][0]["name"], "vibeplan_execute");
+        assert_eq!(reply(json!({"id":1,"method":"prompts/list"}))["result"]["prompts"][0]["name"], "edgedock_execute");
 
         assert_eq!(
-            route_message(&json!({"id":5,"method":"tools/call","params":{"name":"vibeplan_state"}})),
-            Action::CallTool { id: Some(json!(5)), name: Some(json!("vibeplan_state")), args: json!({}) }
+            route_message(&json!({"id":5,"method":"tools/call","params":{"name":"edgedock_state"}})),
+            Action::CallTool { id: Some(json!(5)), name: Some(json!("edgedock_state")), args: json!({}) }
         );
         assert_eq!(
             route_message(&json!({"method":"tools/call"})),
@@ -1562,7 +1562,7 @@ mod tests {
         assert_eq!(session_id_from_command("claude --continue"), None);
         assert_eq!(session_id_from_command(&format!("codex --session-id={SID}")), None);
         assert_eq!(session_id_from_command(&format!("/bin/zsh -c claude --resume {SID}")), None);
-        assert_eq!(session_id_from_command(&format!("/tmp/claude-501/vibeplan mcp --session-id={SID}")), None);
+        assert_eq!(session_id_from_command(&format!("/tmp/claude-501/edgedock mcp --session-id={SID}")), None);
     }
 
     #[test]
@@ -1574,7 +1574,7 @@ mod tests {
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(util::uid(&format!("vibeplan-mcp-{tag}")));
+        let dir = std::env::temp_dir().join(util::uid(&format!("edgedock-mcp-{tag}")));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -1584,7 +1584,7 @@ mod tests {
         let dir = temp_dir("walk");
         let table = |pid: u32| -> Option<(u32, String)> {
             match pid {
-                50 => Some((40, "/bin/zsh -c vibeplan mcp".to_string())),
+                50 => Some((40, "/bin/zsh -c edgedock mcp".to_string())),
                 40 => Some((30, format!("{CLAUDE_BIN} --session-id={SID}"))),
                 30 => Some((20, format!("/Applications/Claude.app/Contents/Helpers/disclaimer --pgroup -- {CLAUDE_BIN}"))),
                 20 => Some((1, "/Applications/Claude.app/Contents/MacOS/Claude".to_string())),
@@ -1651,11 +1651,11 @@ mod tests {
             Some("codex-abc")
         );
         assert_eq!(
-            binding_from_env(&env(&[("VIBEPLAN_SESSION_KEY", "k"), ("CODEX_SESSION_ID", "c"), ("CLAUDE_SESSION_ID", "a")])),
+            binding_from_env(&env(&[("EDGEDOCK_SESSION_KEY", "k"), ("CODEX_SESSION_ID", "c"), ("CLAUDE_SESSION_ID", "a")])),
             Some(Binding { key: "k".into(), id: Some("a".into()) })
         );
         assert_eq!(
-            binding_from_env(&env(&[("VIBEPLAN_SESSION_KEY", "k")])),
+            binding_from_env(&env(&[("EDGEDOCK_SESSION_KEY", "k")])),
             Some(Binding { key: "k".into(), id: None })
         );
     }
@@ -1699,8 +1699,8 @@ mod tests {
         assert_eq!(is_local_3456("http://example.com:3456"), Ok(false));
         assert_eq!(is_local_3456("http://[::1]:3456"), Ok(false));
         assert_eq!(is_local_3456("localhost:3456"), Ok(false));
-        assert_eq!(is_local_3456("127.0.0.1:3456"), Err("Invalid VIBEPLAN_URL: 127.0.0.1:3456".to_string()));
-        assert_eq!(is_local_3456("not a url"), Err("Invalid VIBEPLAN_URL: not a url".to_string()));
+        assert_eq!(is_local_3456("127.0.0.1:3456"), Err("Invalid EDGEDOCK_URL: 127.0.0.1:3456".to_string()));
+        assert_eq!(is_local_3456("not a url"), Err("Invalid EDGEDOCK_URL: not a url".to_string()));
     }
 
     #[test]

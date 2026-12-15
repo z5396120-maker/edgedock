@@ -64,11 +64,19 @@ final class SideDragView: NSView {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKDownloadDelegate {
     /// A downloaded app: no project checkout around it. The page and the backend ride in the
     /// bundle, the data lives in Application Support, and the backend picks a free port.
-    private let isBundled = Bundle.main.infoDictionary?["VibePlanProjectDir"] == nil
-    private let bundledDataDir = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/VibePlan Studio")
+    private let isBundled = Bundle.main.infoDictionary?["EdgeDockProjectDir"] == nil
+    private let bundledDataDir: URL = {
+        let support = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        let dir = support.appendingPathComponent("EdgeDock")
+        // Called VibePlan Studio before: its data comes along once.
+        let old = support.appendingPathComponent("VibePlan Studio")
+        if !FileManager.default.fileExists(atPath: dir.path), FileManager.default.fileExists(atPath: old.path) {
+            try? FileManager.default.moveItem(at: old, to: dir)
+        }
+        return dir
+    }()
     /// A staged build runs beside the everyday one on a port and data file of its own.
-    private var _port: Int = (Bundle.main.infoDictionary?["VibePlanPort"] as? Int) ?? 3456
+    private var _port: Int = (Bundle.main.infoDictionary?["EdgeDockPort"] as? Int) ?? 3456
     private let portLock = NSLock()
     /// Set from the backend queue, read on the main thread.
     private var port: Int {
@@ -80,7 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
     /// The port the bundled backend wrote down when it started.
     private func readPortFile() -> Int? {
-        let url = bundledDataDir.appendingPathComponent("vibeplan.port")
+        let url = bundledDataDir.appendingPathComponent("edgedock.port")
         guard let text = try? String(contentsOf: url, encoding: .utf8),
               let p = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)), p > 0 else { return nil }
         return p
@@ -96,7 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var backendProcess: Process?
     private var hitTestTimer: Timer?
     private var watchdogTimer: DispatchSourceTimer?
-    private let watchdogQueue = DispatchQueue(label: "com.vibeplan.studio.watchdog")
+    private let watchdogQueue = DispatchQueue(label: "com.edgedock.studio.watchdog")
     private var watchdogMisses = 0
 
     private var currentLayoutMode = "dock"
@@ -128,7 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             guard let self,
                   let data = try? JSONSerialization.data(withJSONObject: payload),
                   let json = String(data: data, encoding: .utf8) else { return }
-            self.webView.evaluateJavaScript("window.__vibeplanVoice && window.__vibeplanVoice(\(json));", completionHandler: nil)
+            self.webView.evaluateJavaScript("window.__edgedockVoice && window.__edgedockVoice(\(json));", completionHandler: nil)
         }
         NSApp.setActivationPolicy(.regular)
         clearQuarantineIfInstalled()
@@ -155,7 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     // MARK: - Hooking up the AI tools
 
     /// The user already allowed this app to open. Clearing the download mark on the bundle lets
-    /// Claude Code / Codex start its `vibeplan` without macOS stopping them a second time. Not
+    /// Claude Code / Codex start its `edgedock` without macOS stopping them a second time. Not
     /// for a copy still inside the disk image or a temporary (translocated) copy.
     private func clearQuarantineIfInstalled() {
         let path = Bundle.main.bundleURL.path
@@ -168,10 +176,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         try? proc.run()
     }
 
-    /// Runs `vibeplan connect --json` (with `--check`, only looks); nil if it could not run.
+    /// Runs `edgedock connect --json` (with `--check`, only looks); nil if it could not run.
     private func runConnect(check: Bool) -> [String: Any]? {
         let info = Bundle.main.infoDictionary ?? [:]
-        let candidates = [Bundle.main.url(forAuxiliaryExecutable: "vibeplan")?.path, info["VibePlanBackendBin"] as? String]
+        let candidates = [Bundle.main.url(forAuxiliaryExecutable: "edgedock")?.path, info["EdgeDockBackendBin"] as? String]
             .compactMap { $0 }
         guard let bin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return nil }
         let proc = Process()
@@ -188,12 +196,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
     /// Set once the user has answered the offer (or there was nothing to hook up), so a first
     /// run from the disk image, which cannot connect yet, offers it again later.
-    private let connectOfferedKey = "vibeplanConnectOffered"
+    private let connectOfferedKey = "edgedockConnectOffered"
 
     @objc private func connectTools() {
         NSApp.activate(ignoringOtherApps: true)
         guard let found = runConnect(check: true) else {
-            showAlert("接入 AI 编程工具", "找不到 VibePlan 的后台程序，请重新安装 App。")
+            showAlert("接入 AI 编程工具", "找不到 EdgeDock 的后台程序，请重新安装 App。")
             return
         }
         let tools = (found["tools"] as? [[String: Any]]) ?? []
@@ -204,7 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
         if installed.isEmpty {
             UserDefaults.standard.set(true, forKey: connectOfferedKey)
-            showAlert("接入 AI 编程工具", "这台 Mac 上没找到 Claude Code、Codex 或 Antigravity。装好其中任意一个后，再从菜单栏的 VibePlan 图标里选「接入 AI 编程工具…」。")
+            showAlert("接入 AI 编程工具", "这台 Mac 上没找到 Claude Code、Codex 或 Antigravity。装好其中任意一个后，再从菜单栏的 EdgeDock 图标里选「接入 AI 编程工具…」。")
             return
         }
         let list = tools.map { t -> String in
@@ -213,7 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }.joined(separator: "\n")
         let ask = NSAlert()
         ask.messageText = "把看板接入你的 AI 编程工具？"
-        ask.informativeText = "\(list)\n\n会让这些工具把进度、提问和额度报到 VibePlan，并同步协作规则。Claude 和 Codex 要你批准的操作，也能直接在侧栏点「允许 / 拒绝」（看板没开时照常在原 App 里问你）。改动前会先备份原来的设置，已有的设置不动。"
+        ask.informativeText = "\(list)\n\n会让这些工具把进度、提问和额度报到 EdgeDock，并同步协作规则。Claude 和 Codex 要你批准的操作，也能直接在侧栏点「允许 / 拒绝」（看板没开时照常在原 App 里问你）。改动前会先备份原来的设置，已有的设置不动。"
         ask.addButton(withTitle: "一键接入")
         ask.addButton(withTitle: "以后再说")
         let answer = ask.runModal()
@@ -277,10 +285,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let appMenuItem = NSMenuItem()
         mainMenu.addItem(appMenuItem)
         let appMenu = NSMenu()
-        appMenu.addItem(NSMenuItem(title: "关于 VibePlan Studio", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: ""))
+        appMenu.addItem(NSMenuItem(title: "关于 EdgeDock", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: ""))
         appMenu.addItem(NSMenuItem(title: "接入 AI 编程工具…", action: #selector(connectTools), keyEquivalent: ""))
         appMenu.addItem(NSMenuItem.separator())
-        appMenu.addItem(NSMenuItem(title: "退出 VibePlan Studio", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        appMenu.addItem(NSMenuItem(title: "退出 EdgeDock", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         appMenuItem.submenu = appMenu
 
         let editMenuItem = NSMenuItem()
@@ -302,13 +310,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private func setupStatusBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
-            if let img = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "VibePlan Studio") {
+            if let img = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "EdgeDock") {
                 img.isTemplate = true
                 button.image = img
             } else {
                 button.title = "VP"
             }
-            button.toolTip = "VibePlan Studio"
+            button.toolTip = "EdgeDock"
         }
 
         let menu = NSMenu()
@@ -324,14 +332,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         // menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "在浏览器中打开", action: #selector(openInBrowser), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "接入 AI 编程工具…", action: #selector(connectTools), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "退出 VibePlan Studio", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: "退出 EdgeDock", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
     }
 
     // MARK: - WebView & Windows
     private func setupWebView() {
         let contentController = WKUserContentController()
-        contentController.add(self, name: "vibeplan")
+        contentController.add(self, name: "edgedock")
 
         let config = WKWebViewConfiguration()
         config.userContentController = contentController
@@ -370,7 +378,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             backing: .buffered,
             defer: false
         )
-        studioWindow.title = "VibePlan Studio"
+        studioWindow.title = "EdgeDock"
         studioWindow.titlebarAppearsTransparent = true
         studioWindow.titleVisibility = .hidden
         studioWindow.backgroundColor = NSColor(red: 0.027, green: 0.043, blue: 0.078, alpha: 1.0)
@@ -490,7 +498,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             if shouldIgnore {
                 // The page gets no more mouse events, so tell it the pointer has gone.
                 lastReportedPointer = nil
-                webView.evaluateJavaScript("window.__vibeplanPointerLeft && window.__vibeplanPointerLeft()", completionHandler: nil)
+                webView.evaluateJavaScript("window.__edgedockPointerLeft && window.__edgedockPointerLeft()", completionHandler: nil)
             }
         }
         // A window that is not key receives no mouse-move events, so hovering would do nothing
@@ -501,7 +509,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             if point != lastReportedPointer {
                 lastReportedPointer = point
                 webView.evaluateJavaScript(
-                    "window.__vibeplanPointerAt && window.__vibeplanPointerAt(\(point.x), \(point.y))",
+                    "window.__edgedockPointerAt && window.__edgedockPointerAt(\(point.x), \(point.y))",
                     completionHandler: nil
                 )
             }
@@ -519,8 +527,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
     // MARK: - WKScriptMessageHandler
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == "vibeplan", let body = message.body as? [String: Any] else { return }
-        // Voice input for the chat box: start / stop / toggle, answered through __vibeplanVoice.
+        guard message.name == "edgedock", let body = message.body as? [String: Any] else { return }
+        // Voice input for the chat box: start / stop / toggle, answered through __edgedockVoice.
         if let command = body["voice"] as? String {
             // Which agent is being talked to decides whose dictation service is used.
             let client = (body["client"] as? String) ?? "claude"
@@ -689,7 +697,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
     func downloadDidFinish(_ download: WKDownload) {
         if let downloadsDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
-            let file = downloadsDir.appendingPathComponent("vibeplan-roadmap.md")
+            let file = downloadsDir.appendingPathComponent("edgedock-roadmap.md")
             if FileManager.default.fileExists(atPath: file.path) {
                 NSWorkspace.shared.activateFileViewerSelecting([file])
             }
@@ -753,13 +761,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         sideDragRail = nil
         sideDragArmed = false
         sideDragWindow?.orderOut(nil)
-        webView.evaluateJavaScript("window.__vibeplanSideDragEnd && window.__vibeplanSideDragEnd()", completionHandler: nil)
+        webView.evaluateJavaScript("window.__edgedockSideDragEnd && window.__edgedockSideDragEnd()", completionHandler: nil)
         if switchSide { sendDesktopCommand("toggleSide") }
         updateClickThrough()
     }
 
     private func sendDesktopCommand(_ cmd: String) {
-        webView.evaluateJavaScript("window.__vibeplanDesktopCommand && window.__vibeplanDesktopCommand('\(cmd)');", completionHandler: nil)
+        webView.evaluateJavaScript("window.__edgedockDesktopCommand && window.__edgedockDesktopCommand('\(cmd)');", completionHandler: nil)
     }
 
     @objc private func toggleVisibility() {
@@ -815,7 +823,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 if !bundled {
                     ok = true
                 } else if let data, let v = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                          (v["app"] as? String) == "vibeplan",
+                          (v["app"] as? String) == "edgedock",
                           let dir = v["dataDir"] as? String {
                     ok = URL(fileURLWithPath: dir).resolvingSymlinksInPath().path == wantDir
                 }
@@ -880,17 +888,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             self.backendProcess = nil
 
             let info = Bundle.main.infoDictionary ?? [:]
-            let projectDir = (info["VibePlanProjectDir"] as? String)
+            let projectDir = (info["EdgeDockProjectDir"] as? String)
                 ?? (self.isBundled ? self.bundledDataDir.path
                     : Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().path)
             if self.isBundled {
                 try? FileManager.default.createDirectory(at: self.bundledDataDir, withIntermediateDirectories: true)
-                try? FileManager.default.removeItem(at: self.bundledDataDir.appendingPathComponent("vibeplan.port"))
+                try? FileManager.default.removeItem(at: self.bundledDataDir.appendingPathComponent("edgedock.port"))
             }
             let candidates = [
-                Bundle.main.url(forAuxiliaryExecutable: "vibeplan")?.path,
-                info["VibePlanBackendBin"] as? String,
-                URL(fileURLWithPath: projectDir).appendingPathComponent("backend/target/release/vibeplan").path,
+                Bundle.main.url(forAuxiliaryExecutable: "edgedock")?.path,
+                info["EdgeDockBackendBin"] as? String,
+                URL(fileURLWithPath: projectDir).appendingPathComponent("backend/target/release/edgedock").path,
             ].compactMap { $0 }
 
             if let backendBin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
@@ -899,31 +907,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 proc.arguments = ["serve"]
                 proc.currentDirectoryURL = URL(fileURLWithPath: projectDir)
                 var env = ProcessInfo.processInfo.environment
-                env["VIBEPLAN_ROOT"] = projectDir
-                env["VIBEPLAN_PARENT_PIPE"] = "1"
+                env["EDGEDOCK_ROOT"] = projectDir
+                env["EDGEDOCK_PARENT_PIPE"] = "1"
                 var dataDir = URL(fileURLWithPath: projectDir).appendingPathComponent("data")
                 if self.isBundled {
                     // The backend picks the port (the default one when it is free).
-                    env["VIBEPLAN_DATA_DIR"] = self.bundledDataDir.path
+                    env["EDGEDOCK_DATA_DIR"] = self.bundledDataDir.path
                     env.removeValue(forKey: "PORT")
                     dataDir = self.bundledDataDir
                 } else {
                     env["PORT"] = String(self.port)
                 }
-                if let dataFile = info["VibePlanDataFile"] as? String {
-                    env["VIBEPLAN_DATA_FILE"] = dataFile
-                    env["VIBEPLAN_TELEMETRY_ENABLED"] = "1"
+                if let dataFile = info["EdgeDockDataFile"] as? String {
+                    env["EDGEDOCK_DATA_FILE"] = dataFile
+                    env["EDGEDOCK_TELEMETRY_ENABLED"] = "1"
                     dataDir = URL(fileURLWithPath: dataFile).deletingLastPathComponent()
                 }
                 if let dist = Bundle.main.url(forResource: "dist", withExtension: nil) {
-                    env["VIBEPLAN_DIST_DIR"] = dist.path
+                    env["EDGEDOCK_DIST_DIR"] = dist.path
                 }
                 proc.environment = env
                 let lifeline = Pipe()
                 proc.standardInput = lifeline
 
                 try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
-                let logPath = dataDir.appendingPathComponent("vibeplan-studio.log").path
+                let logPath = dataDir.appendingPathComponent("edgedock.log").path
                 if !FileManager.default.fileExists(atPath: logPath) {
                     FileManager.default.createFile(atPath: logPath, contents: nil)
                 }
@@ -955,7 +963,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 }
 
 @main
-enum VibePlanMain {
+enum EdgeDockMain {
     static func main() {
         let app = NSApplication.shared
         let delegate = AppDelegate()

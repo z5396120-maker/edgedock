@@ -2,8 +2,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_NAME="VibePlan Studio"
-BUNDLE_ID="com.vibeplan.studio"
+APP_NAME="EdgeDock"
+BUNDLE_ID="com.edgedock.studio"
 PORT=3456
 OUT_DIR="$ROOT_DIR/dist-app"
 STAGED=0
@@ -12,8 +12,8 @@ RELEASE=0
 # file, with its own copy of the page and backend, so it never replaces the running app.
 if [[ "${1:-}" == "--staged" ]]; then
   STAGED=1
-  APP_NAME="VibePlan Studio 试用版"
-  BUNDLE_ID="com.vibeplan.studio.staged"
+  APP_NAME="EdgeDock 试用版"
+  BUNDLE_ID="com.edgedock.studio.staged"
   PORT=3457
   OUT_DIR="$ROOT_DIR/dist-app/staged"
 fi
@@ -29,7 +29,7 @@ CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RES_DIR="$CONTENTS_DIR/Resources"
 ICONSET_DIR="$OUT_DIR/AppIcon.iconset"
-BACKEND_BIN="$ROOT_DIR/backend/target/release/vibeplan"
+BACKEND_BIN="$ROOT_DIR/backend/target/release/edgedock"
 
 echo "1. Building frontend bundle and Rust backend..."
 cd "$ROOT_DIR"
@@ -52,31 +52,31 @@ swiftc -O -parse-as-library -target arm64-apple-macos13.0 \
   -framework WebKit \
   -framework AVFoundation \
   -framework Speech \
-  "$ROOT_DIR/macos/VibePlanApp.swift" \
+  "$ROOT_DIR/macos/EdgeDockApp.swift" \
   "$ROOT_DIR/macos/VoiceInput.swift" \
-  -o "$MACOS_DIR/VibePlanStudio"
+  -o "$MACOS_DIR/EdgeDock"
 
 EXTRA_PLIST=""
-DEV_PLIST="  <key>VibePlanProjectDir</key>
+DEV_PLIST="  <key>EdgeDockProjectDir</key>
   <string>$ROOT_DIR</string>
-  <key>VibePlanBackendBin</key>
+  <key>EdgeDockBackendBin</key>
   <string>$BACKEND_BIN</string>
-  <key>VibePlanPort</key>
+  <key>EdgeDockPort</key>
   <integer>$PORT</integer>"
 if [[ "$RELEASE" == 1 ]]; then
   echo "4b. Copying page and backend into the app..."
-  cp "$BACKEND_BIN" "$MACOS_DIR/vibeplan"
+  cp "$BACKEND_BIN" "$MACOS_DIR/edgedock"
   cp -R "$ROOT_DIR/dist" "$RES_DIR/dist"
   DEV_PLIST=""
 fi
 if [[ "$STAGED" == 1 ]]; then
   echo "4b. Copying page, backend and a snapshot of the data into the trial build..."
-  cp "$BACKEND_BIN" "$MACOS_DIR/vibeplan"
+  cp "$BACKEND_BIN" "$MACOS_DIR/edgedock"
   cp -R "$ROOT_DIR/dist" "$RES_DIR/dist"
   STAGED_DATA="$OUT_DIR/data/workspace.json"
   mkdir -p "$OUT_DIR/data"
   [[ -f "$STAGED_DATA" || ! -f "$ROOT_DIR/data/workspace.json" ]] || cp "$ROOT_DIR/data/workspace.json" "$STAGED_DATA"
-  EXTRA_PLIST="  <key>VibePlanDataFile</key>
+  EXTRA_PLIST="  <key>EdgeDockDataFile</key>
   <string>$STAGED_DATA</string>"
 fi
 
@@ -91,7 +91,7 @@ cat >"$CONTENTS_DIR/Info.plist" <<EOF
   <key>CFBundleDisplayName</key>
   <string>$APP_NAME</string>
   <key>CFBundleExecutable</key>
-  <string>VibePlanStudio</string>
+  <string>EdgeDock</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
@@ -132,7 +132,7 @@ echo "[OK] Built native macOS app: $APP_BUNDLE"
 
 if [[ "$RELEASE" == 1 ]]; then
   VERSION="$(node -p "require('$ROOT_DIR/package.json').version")"
-  DMG="$OUT_DIR/VibePlan-Studio-${VERSION}-mac-apple-silicon.dmg"
+  DMG="$OUT_DIR/EdgeDock-${VERSION}-mac-apple-silicon.dmg"
   STAGE="$OUT_DIR/dmg"
   echo "7. Building disk image $DMG..."
   rm -rf "$STAGE" "$DMG"
@@ -140,7 +140,7 @@ if [[ "$RELEASE" == 1 ]]; then
   cp -R "$APP_BUNDLE" "$STAGE/"
   ln -s /Applications "$STAGE/Applications"
   cp "$ROOT_DIR/docs/FIRST-OPEN.txt" "$STAGE/第一次打开请看.txt"
-  hdiutil create -quiet -volname "VibePlan Studio" -srcfolder "$STAGE" -format UDZO -ov "$DMG"
+  hdiutil create -quiet -volname "EdgeDock" -srcfolder "$STAGE" -format UDZO -ov "$DMG"
   rm -rf "$STAGE"
   echo "[OK] Disk image: $DMG"
 fi

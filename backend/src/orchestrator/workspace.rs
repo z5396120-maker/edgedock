@@ -421,7 +421,7 @@ pub fn export_workspace_markdown(state: &Value) -> String {
     };
 
     let mut lines: Vec<String> = Vec::new();
-    lines.push(format!("# {}", or_str(state, "projectName", "VibePlan Workspace")));
+    lines.push(format!("# {}", or_str(state, "projectName", "EdgeDock Workspace")));
     lines.push(String::new());
     lines.push(format!(
         "- 整体进度：**{}%**（有效子任务 {} 个）",

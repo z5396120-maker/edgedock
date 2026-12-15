@@ -63,7 +63,7 @@ final class VoiceInput: NSObject, URLSessionDataDelegate {
         AVCaptureDevice.requestAccess(for: .audio) { granted in
             DispatchQueue.main.async {
                 guard granted else {
-                    self.emit("error", message: "没有麦克风权限：请在 系统设置 › 隐私与安全性 › 麦克风 里允许 VibePlan Studio")
+                    self.emit("error", message: "没有麦克风权限：请在 系统设置 › 隐私与安全性 › 麦克风 里允许 EdgeDock")
                     return
                 }
                 self.begin(client: client)
@@ -275,7 +275,7 @@ final class VoiceInput: NSObject, URLSessionDataDelegate {
         var req = URLRequest(url: comps.url!)
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("cli", forHTTPHeaderField: "x-app")
-        req.setValue("claude-cli (external, vibeplan)", forHTTPHeaderField: "User-Agent")
+        req.setValue("claude-cli (external, edgedock)", forHTTPHeaderField: "User-Agent")
         let task = URLSession.shared.webSocketTask(with: req)
         socket = task
         task.resume()
@@ -531,7 +531,7 @@ final class VoiceInput: NSObject, URLSessionDataDelegate {
             DispatchQueue.main.async {
                 guard self.generation == gen else { return }
                 guard status == .authorized else {
-                    self.emit("error", message: "没有语音识别权限：请在 系统设置 › 隐私与安全性 › 语音识别 里允许 VibePlan Studio")
+                    self.emit("error", message: "没有语音识别权限：请在 系统设置 › 隐私与安全性 › 语音识别 里允许 EdgeDock")
                     self.teardown()
                     return
                 }

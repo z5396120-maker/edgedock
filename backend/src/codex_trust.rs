@@ -1,9 +1,9 @@
 //! Codex runs a hook only after you trust it in Codex (/hooks, or 设置 → Hooks). It records that
 //! trust in its config.toml as `[hooks.state."<key>"] trusted_hash = "sha256:…"`.
 //!
-//! Like the other tools that plug into Codex (Vibe Island, cmux), VibePlan trusts its own
+//! Like the other tools that plug into Codex (Vibe Island, cmux), EdgeDock trusts its own
 //! permission hook when you connect it. Codex itself names the key and the hash (its app server's
-//! `hooks/list`), so nothing here depends on how Codex computes them. Only VibePlan's own hook is
+//! `hooks/list`), so nothing here depends on how Codex computes them. Only EdgeDock's own hook is
 //! ever trusted; every other hook still waits for your review in Codex.
 
 use std::io::{BufRead, BufReader, Write};
@@ -16,8 +16,8 @@ use serde_json::{json, Value};
 
 use crate::util::V;
 
-const TRUST_START: &str = "# >>> vibeplan hook trust (managed by VibePlan Studio)";
-const TRUST_END: &str = "# <<< vibeplan hook trust";
+const TRUST_START: &str = "# >>> edgedock hook trust (managed by EdgeDock)";
+const TRUST_END: &str = "# <<< edgedock hook trust";
 
 pub fn codex_bin() -> Option<String> {
     crate::bus::find_executable(
@@ -39,10 +39,10 @@ pub fn codex_home(home: &Path) -> PathBuf {
 
 fn is_ours(hook: &Value) -> bool {
     let cmd = hook.s("command");
-    hook.s("source") == "user" && cmd.contains("vibeplan") && cmd.contains("permission-hook codex")
+    hook.s("source") == "user" && (cmd.contains("edgedock") || cmd.contains(crate::connect::LEGACY)) && cmd.contains("permission-hook codex")
 }
 
-/// VibePlan's hooks as Codex sees them (`key`, `currentHash`, `trustStatus`), from `codex
+/// EdgeDock's hooks as Codex sees them (`key`, `currentHash`, `trustStatus`), from `codex
 /// app-server`'s `hooks/list`.
 fn our_hooks(codex: &str, codex_home: &Path) -> Result<Vec<Value>, String> {
     let mut child = Command::new(codex)
@@ -68,7 +68,7 @@ fn our_hooks(codex: &str, codex_home: &Path) -> Result<Vec<Value>, String> {
     });
     let home = codex_home.to_string_lossy();
     let msgs = [
-        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"vibeplan","version":env!("CARGO_PKG_VERSION")}}}),
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"edgedock","version":env!("CARGO_PKG_VERSION")}}}),
         json!({"jsonrpc":"2.0","method":"initialized"}),
         json!({"jsonrpc":"2.0","id":2,"method":"hooks/list","params":{"cwds":[home]}}),
     ];
@@ -95,19 +95,19 @@ fn our_hooks(codex: &str, codex_home: &Path) -> Result<Vec<Value>, String> {
 }
 
 /// Writes `trusted_hash` for each `(key, hash)`: into a table Codex already has for that key,
-/// otherwise into VibePlan's own block at the end of the file.
+/// otherwise into EdgeDock's own block at the end of the file.
 fn write_trust(path: &Path, trusts: &[(String, String)]) -> Result<(), String> {
     let raw = std::fs::read_to_string(path).map_err(|e| format!("读不了 {}：{e}", path.display()))?;
     let mut lines: Vec<String> = Vec::new();
     let mut inside = false;
     for line in raw.lines() {
         let t = line.trim();
-        if t == TRUST_START {
+        if t == TRUST_START || t.starts_with("# >>> vibeplan hook trust") {
             inside = true;
             continue;
         }
-        if inside || t == TRUST_END {
-            if t == TRUST_END {
+        if inside || t == TRUST_END || t == "# <<< vibeplan hook trust" {
+            if t == TRUST_END || t == "# <<< vibeplan hook trust" {
                 inside = false;
             }
             continue;
@@ -144,7 +144,7 @@ fn write_trust(path: &Path, trusts: &[(String, String)]) -> Result<(), String> {
     crate::connect::write_atomic(path, &text)
 }
 
-/// Makes sure Codex trusts VibePlan's permission hook. `Ok(false)` when there is none.
+/// Makes sure Codex trusts EdgeDock's permission hook. `Ok(false)` when there is none.
 pub fn ensure_trusted(codex_home: &Path) -> Result<bool, String> {
     let codex = codex_bin().ok_or("没找到 Codex")?;
     let hooks = our_hooks(&codex, codex_home)?;
@@ -185,7 +185,7 @@ pub fn watch(shared: crate::store::Shared) {
                     let mut store = crate::http::lock(&shared);
                     store.push_notification(json!({
                         "kind": "needs_input",
-                        "title": "Codex 还没信任 VibePlan 的批准钩子",
+                        "title": "Codex 还没信任 EdgeDock 的批准钩子",
                         "message": format!("在 Codex 的「设置 → Hooks」（或命令行 /hooks）里点一次信任，侧栏才能批准 Codex 的操作。（{err}）"),
                     }));
                     store.broadcast_state();

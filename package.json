@@ -1,5 +1,5 @@
 {
-  "name": "vibeplan-studio",
+  "name": "edgedock",
   "version": "2.0.0",
   "private": false,
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -18,8 +18,8 @@
     "dev:server": "cd backend && cargo run -- serve",
     "dev:client": "vite",
     "build": "vite build",
-    "start": "npm run build:backend && ./backend/target/release/vibeplan serve",
-    "mcp": "./backend/target/release/vibeplan mcp",
+    "start": "npm run build:backend && ./backend/target/release/edgedock serve",
+    "mcp": "./backend/target/release/edgedock mcp",
     "install:mcp": "bash scripts/install-mcp.sh",
     "test": "npm run build:backend && cd backend && cargo test --release && cd .. && node --test tests/e2e-verify.mjs",
     "desktop": "bash scripts/launch-desktop.sh",

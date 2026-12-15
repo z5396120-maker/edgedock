@@ -1,6 +1,6 @@
-VibePlan Studio · 安装与第一次打开
+EdgeDock · 安装与第一次打开
 
-1. 把「VibePlan Studio」拖进旁边的「Applications（应用程序）」文件夹。
+1. 把「EdgeDock」拖进旁边的「Applications（应用程序）」文件夹。
    一定要从「应用程序」里打开，直接在这个窗口里双击的话，接入 AI 工具会失败。
 
 2. 第一次打开时，macOS 会拦一下（本 App 没有付费的苹果签名，不是病毒）。
@@ -9,24 +9,24 @@ VibePlan Studio · 安装与第一次打开
    办法一（点鼠标）：
    · 双击打开 App，出现提示框「无法验证…」或「Apple 无法检查…」时，先点「完成」关掉；
    · 打开「系统设置」→ 左边点「隐私与安全性」→ 右边一直往下拉到最底，找到「安全性」；
-   · 那里有一行「已阻止使用"VibePlan Studio"」，点旁边的「仍要打开」；
+   · 那里有一行「已阻止使用"EdgeDock"」，点旁边的「仍要打开」；
      （没看到这一行？先回去再双击一次 App、关掉提示框，再回来看）
    · 输入开机密码或按指纹，再在弹出的框里点「打开」。
 
    办法二（复制一行命令，更快）：
    · 打开「终端」（在「应用程序 → 实用工具」里），把下面这一行完整粘贴进去，按回车：
-       xattr -dr com.apple.quarantine "/Applications/VibePlan Studio.app"
+       xattr -dr com.apple.quarantine "/Applications/EdgeDock.app"
    · 然后正常双击打开 App 即可。
 
 3. 第一次打开后会弹出「接入 AI 编程工具」，点「一键接入」。
    它会自动找到这台 Mac 上的 Claude Code、Codex、Antigravity，把看板接进去（改动前会先备份原设置）。
    接入后，重新打开这些 AI 工具（或新开一个会话）就能在看板上看到进度。
    Claude 或 Codex 要你批准某个操作时，侧栏上对应的书签会亮起，点开就能直接「允许 / 拒绝」；
-   接入时会自动在 Codex 里信任 VibePlan 的钩子；万一 Codex 升级后又要求确认，看板会提示你去「设置 → Hooks」点一次。
-   以后想重新接入：点屏幕右上角菜单栏的 VibePlan 图标 →「接入 AI 编程工具…」。
+   接入时会自动在 Codex 里信任 EdgeDock 的钩子；万一 Codex 升级后又要求确认，看板会提示你去「设置 → Hooks」点一次。
+   以后想重新接入：点屏幕右上角菜单栏的 EdgeDock 图标 →「接入 AI 编程工具…」。
 
 需要：Apple 芯片（M 系列）的 Mac，macOS 13 或更新；
      至少装了 Claude Code、Codex、Antigravity 其中一个。
 
 协议：PolyForm Noncommercial 1.0.0，可免费个人、学习、研究使用，不可商用。
-项目主页：https://github.com/z5396120-maker/vibeplan-studio
+项目主页：https://github.com/z5396120-maker/edgedock

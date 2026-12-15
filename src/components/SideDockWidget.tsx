@@ -150,7 +150,7 @@ interface RailPrefs {
   /** Quota lines the user chose not to show on the rail. */
   quotaHidden: string[];
 }
-const RAIL_KEY = 'vibeplan-rail';
+const RAIL_KEY = 'edgedock-rail';
 const RAIL_AUTO_MAX = 8;
 const RAIL_RECENT_MS = 24 * 60 * 60_000;
 
@@ -379,14 +379,14 @@ export function SideDockWidget({
   /** Next-step boxes you already acted on or closed, so they leave the chat at once. */
   const [doneSteps, setDoneSteps] = useState<string[]>(() => {
     try {
-      return JSON.parse(localStorage.getItem('vibeplan.doneNextSteps') || '[]');
+      return JSON.parse(localStorage.getItem('edgedock.doneNextSteps') || '[]');
     } catch {
       return [];
     }
   });
   useEffect(() => {
     try {
-      localStorage.setItem('vibeplan.doneNextSteps', JSON.stringify(doneSteps));
+      localStorage.setItem('edgedock.doneNextSteps', JSON.stringify(doneSteps));
     } catch {
       /* storage off: the box still closes for now */
     }
@@ -401,7 +401,7 @@ export function SideDockWidget({
   // Dark, white, or whatever the system is using right now.
   const [toneChoice, setToneChoice] = useState<'auto' | 'dark' | 'light'>(() => {
     try {
-      const saved = window.localStorage.getItem('vibeplan-dock-tone');
+      const saved = window.localStorage.getItem('edgedock-dock-tone');
       return saved === 'light' || saved === 'dark' ? saved : 'auto';
     } catch {
       return 'auto';
@@ -422,7 +422,7 @@ export function SideDockWidget({
     setToneChoice((prev) => {
       const next = prev === 'auto' ? 'dark' : prev === 'dark' ? 'light' : 'auto';
       try {
-        window.localStorage.setItem('vibeplan-dock-tone', next);
+        window.localStorage.setItem('edgedock-dock-tone', next);
       } catch {
         // ignore storage errors
       }
@@ -448,12 +448,12 @@ export function SideDockWidget({
   const [railLanded, setRailLanded] = useState(false);
   // In the desktop app the rail's window covers only one side of the screen, so the app
   // itself draws the outline that follows the pointer and decides where it lands.
-  const sideBridge = (window as Window & { webkit?: { messageHandlers?: { vibeplan?: { postMessage: (b: unknown) => void } } } })
-    .webkit?.messageHandlers?.vibeplan;
+  const sideBridge = (window as Window & { webkit?: { messageHandlers?: { edgedock?: { postMessage: (b: unknown) => void } } } })
+    .webkit?.messageHandlers?.edgedock;
   useEffect(() => {
-    const w = window as Window & { __vibeplanSideDragEnd?: () => void };
-    w.__vibeplanSideDragEnd = () => setRailDrag((d) => (d?.side ? null : d));
-    return () => { delete w.__vibeplanSideDragEnd; };
+    const w = window as Window & { __edgedockSideDragEnd?: () => void };
+    w.__edgedockSideDragEnd = () => setRailDrag((d) => (d?.side ? null : d));
+    return () => { delete w.__edgedockSideDragEnd; };
   }, []);
   // Esc or leaving the window drops nothing: the bookmark goes back where it was.
   useEffect(() => {
@@ -789,23 +789,23 @@ export function SideDockWidget({
   // draw, so it tells us when that happens and the popped-out bookmark goes back in.
   useEffect(() => {
     const w = window as unknown as {
-      __vibeplanPointerLeft?: () => void;
-      __vibeplanPointerAt?: (x: number, y: number) => void;
+      __edgedockPointerLeft?: () => void;
+      __edgedockPointerAt?: (x: number, y: number) => void;
     };
-    w.__vibeplanPointerLeft = () => {
+    w.__edgedockPointerLeft = () => {
       setHoveredTab(null);
       const focused = document.activeElement;
       if (focused instanceof HTMLElement && focused.closest('.dock-tab')) focused.blur();
     };
     // While another app is in front the web view gets no mouse-move events at all, so the
     // shell reports where the pointer is and the bookmark under it pops out all the same.
-    w.__vibeplanPointerAt = (x, y) => {
+    w.__edgedockPointerAt = (x, y) => {
       const tab = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-tab]');
       setHoveredTab(tab?.dataset.tab ?? null);
     };
     return () => {
-      delete w.__vibeplanPointerLeft;
-      delete w.__vibeplanPointerAt;
+      delete w.__edgedockPointerLeft;
+      delete w.__edgedockPointerAt;
     };
   }, []);
 
@@ -849,14 +849,14 @@ export function SideDockWidget({
   const draftKey = currentPrimaryTrack?.id ?? master?.id ?? 'default';
   const chatInput = drafts[draftKey] ?? '';
   // Voice input (desktop app only): the shell records, the words fill the box as you speak.
-  const voiceBridge = (window as Window & { webkit?: { messageHandlers?: { vibeplan?: { postMessage: (b: unknown) => void } } } })
-    .webkit?.messageHandlers?.vibeplan;
+  const voiceBridge = (window as Window & { webkit?: { messageHandlers?: { edgedock?: { postMessage: (b: unknown) => void } } } })
+    .webkit?.messageHandlers?.edgedock;
   const [voice, setVoice] = useState<{ on: boolean; note: string }>({ on: false, note: '' });
   // `live` turns off once the text has been sent, so late words never refill the box.
   const voiceBase = useRef<{ key: string; text: string; live: boolean }>({ key: '', text: '', live: false });
   useEffect(() => {
-    const w = window as Window & { __vibeplanVoice?: (e: { state: string; text: string; provider: string; message: string }) => void };
-    w.__vibeplanVoice = (e) => {
+    const w = window as Window & { __edgedockVoice?: (e: { state: string; text: string; provider: string; message: string }) => void };
+    w.__edgedockVoice = (e) => {
       const cur = voiceBase.current;
       const said = e.text.trim();
       if (cur.live && said && ['text', 'stopping', 'stopped'].includes(e.state)) {
@@ -874,7 +874,7 @@ export function SideDockWidget({
         setVoice({ on: false, note: e.message });
       }
     };
-    return () => { delete w.__vibeplanVoice; };
+    return () => { delete w.__edgedockVoice; };
   }, []);
   const toggleVoice = () => {
     if (!voiceBridge) return;

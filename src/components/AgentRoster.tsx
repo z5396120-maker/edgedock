@@ -79,7 +79,7 @@ export function AgentRoster({
           <Sparkles size={13} />
         </div>
         <div style={{ minWidth: 0 }}>
-          <div className="rail-brand-name">VibePlan</div>
+          <div className="rail-brand-name">EdgeDock</div>
           <div className="rail-project-name" title={projectName}>
             {projectName}
           </div>

@@ -60,6 +60,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "edgedock"
+version = "2.0.0"
+dependencies = [
+ "regex",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -547,15 +556,6 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
-
-[[package]]
-name = "vibeplan"
-version = "2.0.0"
-dependencies = [
- "regex",
- "serde_json",
- "ureq",
-]
 
 [[package]]
 name = "wasi"

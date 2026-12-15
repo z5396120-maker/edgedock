@@ -148,21 +148,28 @@ pub fn is_bundled() -> bool {
     carries_page || !exe.ancestors().skip(1).any(|d| d.join("backend").join("Cargo.toml").is_file())
 }
 
-/// Where the board keeps its files: the folder of `VIBEPLAN_DATA_FILE`, else
-/// `VIBEPLAN_DATA_DIR`, else Application Support for a downloaded app, else `<project>/data`.
+/// Where the board keeps its files: the folder of `EDGEDOCK_DATA_FILE`, else
+/// `EDGEDOCK_DATA_DIR`, else Application Support for a downloaded app, else `<project>/data`.
 pub fn data_dir() -> PathBuf {
-    if let Some(file) = std::env::var_os("VIBEPLAN_DATA_FILE").filter(|v| !v.is_empty()) {
+    if let Some(file) = std::env::var_os("EDGEDOCK_DATA_FILE").filter(|v| !v.is_empty()) {
         let file = PathBuf::from(file);
         let file = if file.is_absolute() { file } else { std::env::current_dir().unwrap_or_default().join(file) };
         if let Some(dir) = file.parent() {
             return dir.to_path_buf();
         }
     }
-    if let Some(dir) = std::env::var_os("VIBEPLAN_DATA_DIR").filter(|v| !v.is_empty()) {
+    if let Some(dir) = std::env::var_os("EDGEDOCK_DATA_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(dir);
     }
     if is_bundled() {
-        return home_dir().join("Library").join("Application Support").join("VibePlan Studio");
+        let support = home_dir().join("Library").join("Application Support");
+        let dir = support.join("EdgeDock");
+        // The project was called VibePlan Studio before: its data comes along once.
+        let old = support.join("VibePlan Studio");
+        if !dir.exists() && old.is_dir() {
+            let _ = std::fs::rename(&old, &dir);
+        }
+        return dir;
     }
     project_root().join("data")
 }
@@ -172,12 +179,12 @@ pub const DEFAULT_PORT: u16 = 3456;
 
 /// File the running board writes its port to, so MCP clients and the CLI can find it.
 pub fn port_file() -> PathBuf {
-    data_dir().join("vibeplan.port")
+    data_dir().join("edgedock.port")
 }
 
 /// Held by the one board that serves a data folder; a second one would overwrite its saves.
 pub fn server_lock_file() -> PathBuf {
-    data_dir().join("vibeplan-server.lock")
+    data_dir().join("edgedock-server.lock")
 }
 
 /// The board picks its own port (and writes it down) only in a downloaded app with no `PORT`
@@ -213,10 +220,10 @@ pub fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
-/// Root of the project checkout: `VIBEPLAN_ROOT`, else the directory that holds `backend/`
+/// Root of the project checkout: `EDGEDOCK_ROOT`, else the directory that holds `backend/`
 /// (walking up from the executable), else the current directory.
 pub fn project_root() -> PathBuf {
-    if let Some(root) = std::env::var_os("VIBEPLAN_ROOT") {
+    if let Some(root) = std::env::var_os("EDGEDOCK_ROOT") {
         return PathBuf::from(root);
     }
     if let Ok(exe) = std::env::current_exe() {

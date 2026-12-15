@@ -1,4 +1,4 @@
-//! Command-line client (port of `bin/vibeplan-cli.mjs`).
+//! Command-line client (port of `bin/edgedock-cli.mjs`).
 
 use crate::mcp::{
     base_url_from, decode_json_response, encode_uri_component, http_request, HTTP_TIMEOUT,
@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
-const USAGE: &str = r#"Usage: vibeplan-cli <command> [options]
+const USAGE: &str = r#"Usage: edgedock-cli <command> [options]
 
 Commands:
   status
@@ -150,7 +150,7 @@ fn pretty(v: &Value) -> String {
 }
 
 fn base_url() -> String {
-    match std::env::var("VIBEPLAN_URL").ok().filter(|s| !s.is_empty()) {
+    match std::env::var("EDGEDOCK_URL").ok().filter(|s| !s.is_empty()) {
         Some(url) => base_url_from(Some(url), true),
         None => crate::util::board_url(),
     }
@@ -315,7 +315,7 @@ pub fn run(args: &[String]) -> i32 {
     match run_command(command, &args[1..]) {
         Ok(()) => 0,
         Err(message) => {
-            errln(&format!("[vibeplan-cli] Error: {message}"));
+            errln(&format!("[edgedock-cli] Error: {message}"));
             1
         }
     }

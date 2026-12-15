@@ -308,7 +308,7 @@ fn export_markdown_lists_org_roadmap_and_quotas() {
     assert!(md.ends_with("\n"));
 
     let empty = export_workspace_markdown(&json!({}));
-    assert!(empty.starts_with("# VibePlan Workspace\n"));
+    assert!(empty.starts_with("# EdgeDock Workspace\n"));
     assert!(empty.contains("- 暂无模型额度数据"));
 }
 
@@ -701,7 +701,7 @@ fn chat_replies_to_pending_decisions_and_reviews() {
             "sessionId": "no-such-session-for-tests"
         }));
     }
-    std::env::set_var("VIBEPLAN_DISABLE_WAKE", "1");
+    std::env::set_var("EDGEDOCK_DISABLE_WAKE", "1");
     let _ = chat_with_master(&shared, &json!({ "trackId": "track-session", "message": "b认为通过了" }));
     assert_eq!(shared.lock().unwrap().state.arr("tracks")[0].s("status"), "review_ready");
 

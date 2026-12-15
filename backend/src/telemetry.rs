@@ -1294,11 +1294,11 @@ struct ClaudeTelemetry {
     models: Vec<String>,
 }
 
-/// Where `vibeplan statusline` stores the official Claude rate limits.
+/// Where `edgedock statusline` stores the official Claude rate limits.
 pub fn claude_rate_limits_path() -> PathBuf {
-    match std::env::var("VIBEPLAN_RATE_LIMITS_FILE") {
+    match std::env::var("EDGEDOCK_RATE_LIMITS_FILE") {
         Ok(path) if !path.is_empty() => PathBuf::from(path),
-        _ => util::home_dir().join(".vibeplan").join("claude-rate-limits.json"),
+        _ => util::home_dir().join(".edgedock").join("claude-rate-limits.json"),
     }
 }
 
@@ -1332,7 +1332,7 @@ fn read_claude_rate_limits(path: &Path, now_ms: f64) -> Option<ClaudeRateLimits>
     })
 }
 
-/// `vibeplan statusline`: Claude Code pipes its status JSON here after every reply. The
+/// `edgedock statusline`: Claude Code pipes its status JSON here after every reply. The
 /// official `rate_limits` are saved for the board and echoed as the status line text.
 /// Turns Anthropic's usage answer (`utilization` 0–100, ISO `resets_at`) into the shape the
 /// statusline stores (`used_percentage`, `resets_at` in epoch seconds).
@@ -1355,7 +1355,7 @@ pub fn refresh_claude_usage(min_gap_ms: f64) {
         }
         *last = now;
     }
-    if std::env::var("VIBEPLAN_CLAUDE_USAGE").ok().as_deref() == Some("0") {
+    if std::env::var("EDGEDOCK_CLAUDE_USAGE").ok().as_deref() == Some("0") {
         return;
     }
     let Ok(out) = std::process::Command::new("/usr/bin/security")
@@ -1375,7 +1375,7 @@ pub fn refresh_claude_usage(min_gap_ms: f64) {
     let Ok(resp) = ureq::get("https://api.anthropic.com/api/oauth/usage")
         .set("Authorization", &format!("Bearer {token}"))
         .set("anthropic-beta", "oauth-2025-04-20")
-        .set("User-Agent", "vibeplan")
+        .set("User-Agent", "edgedock")
         .timeout(Duration::from_secs(15))
         .call()
     else {
@@ -1622,7 +1622,7 @@ pub fn collect_local_telemetry(options: &Value) -> Value {
             antigravity.quotas = rows;
         }
     }
-    // Official Claude percentages come from the status line capture (`vibeplan statusline`).
+    // Official Claude percentages come from the status line capture (`edgedock statusline`).
     // Only read from the real home unless a test names the file explicitly.
     let limits_file = dir_option(options, "claudeRateLimitsFile", || {
         (!options.t("claudeDir")).then(claude_rate_limits_path)
@@ -1886,7 +1886,7 @@ mod tests {
 
     impl TempDir {
         fn new(tag: &str) -> TempDir {
-            let dir = std::env::temp_dir().join(util::uid(&format!("vibeplan-telemetry-{tag}")));
+            let dir = std::env::temp_dir().join(util::uid(&format!("edgedock-telemetry-{tag}")));
             fs::create_dir_all(&dir).expect("create temp dir");
             // Cache keys are the paths the listing produces, so use the canonical form.
             TempDir(dir.canonicalize().expect("canonical temp dir"))

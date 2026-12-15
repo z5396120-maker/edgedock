@@ -1,12 +1,12 @@
 [package]
-name = "vibeplan"
+name = "edgedock"
 version = "2.0.0"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
-description = "VibePlan Studio backend: HTTP/SSE server, stdio MCP server and CLI in one binary."
+description = "EdgeDock backend: HTTP/SSE server, stdio MCP server and CLI in one binary."
 
 [[bin]]
-name = "vibeplan"
+name = "edgedock"
 path = "src/main.rs"
 
 [dependencies]

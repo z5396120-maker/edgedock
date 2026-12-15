@@ -460,7 +460,7 @@ export function OrgStructurePanel({
             <div>
               <strong style={{ fontSize: 13.5 }}>三方通信总线 · Claude ↔ Codex ↔ Gemini</strong>
               <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                三端通过统一 `vibeplan_bus` MCP 互通消息；检测到独立 CLI 时支持主动唤醒
+                三端通过统一 `edgedock_bus` MCP 互通消息；检测到独立 CLI 时支持主动唤醒
               </div>
             </div>
             <div className="bus-peer-pills">
@@ -484,7 +484,7 @@ export function OrgStructurePanel({
           <div className="bus-feed">
             {agentMessages.length === 0 ? (
               <div style={{ fontSize: 12, color: 'var(--text-dim)', padding: '8px 4px' }}>
-                暂无跨端通信记录；任意一端调用 `vibeplan_bus` 或在下方发送即可互通。
+                暂无跨端通信记录；任意一端调用 `edgedock_bus` 或在下方发送即可互通。
               </div>
             ) : (
               agentMessages.slice(-12).map((m) => (

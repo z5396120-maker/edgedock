@@ -31,11 +31,11 @@ pub(crate) fn lock(shared: &Shared) -> MutexGuard<'_, Store> {
 }
 
 fn is_local_telemetry_enabled() -> bool {
-    match std::env::var("VIBEPLAN_TELEMETRY_ENABLED").as_deref() {
+    match std::env::var("EDGEDOCK_TELEMETRY_ENABLED").as_deref() {
         Ok("0") => false,
         // A staged build keeps its own data file but still mirrors the real sessions.
         Ok("1") => true,
-        _ => std::env::var_os("VIBEPLAN_DATA_FILE").map(|v| v.is_empty()).unwrap_or(true),
+        _ => std::env::var_os("EDGEDOCK_DATA_FILE").map(|v| v.is_empty()).unwrap_or(true),
     }
 }
 
@@ -91,14 +91,14 @@ pub fn serve() -> i32 {
     let mut store = Store::open();
     crate::permissions::clear_on_start(&mut store);
     let shared: Shared = store.into_shared();
-    let dist_dir = std::env::var_os("VIBEPLAN_DIST_DIR")
+    let dist_dir = std::env::var_os("EDGEDOCK_DIST_DIR")
         .filter(|d| !d.is_empty())
         .map(std::path::PathBuf::from)
         .or_else(crate::util::bundled_dist_dir)
         .unwrap_or_else(|| project_root().join("dist"));
     // Started by the desktop app: stdin is a pipe the app holds open for as long as it runs.
     // End of input means the app is gone (quit or crash), so the server goes too.
-    if std::env::var("VIBEPLAN_PARENT_PIPE").as_deref() == Ok("1") {
+    if std::env::var("EDGEDOCK_PARENT_PIPE").as_deref() == Ok("1") {
         std::thread::spawn(|| {
             let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
             eprintln!("[server] desktop app closed; exiting");
@@ -140,7 +140,7 @@ pub fn serve() -> i32 {
             guarded("claude-usage", || telemetry::refresh_claude_usage(60_000.0));
             std::thread::sleep(Duration::from_secs(300));
         });
-        // Codex asks again for trust in VibePlan's hook after some updates: fix it, or say where.
+        // Codex asks again for trust in EdgeDock's hook after some updates: fix it, or say where.
         let trust_store = shared.clone();
         std::thread::spawn(move || crate::codex_trust::watch(trust_store));
         let poll_store = shared.clone();
@@ -157,13 +157,13 @@ pub fn serve() -> i32 {
         });
     }
 
-    println!("VibePlan Studio listening at http://127.0.0.1:{port}");
+    println!("EdgeDock listening at http://127.0.0.1:{port}");
     for conn in listener.incoming() {
         let Ok(stream) = conn else { continue };
         let shared = shared.clone();
         let dist_dir = dist_dir.clone();
         let spawned = std::thread::Builder::new()
-            .name("vibeplan-conn".into())
+            .name("edgedock-conn".into())
             .spawn(move || handle_connection(stream, &shared, &dist_dir, port));
         if let Err(err) = spawned {
             eprintln!("[server] cannot start connection thread: {err}");
@@ -382,9 +382,9 @@ fn is_request_allowed(req: &Request, port: u16) -> bool {
     }
 }
 
-/// `VIBEPLAN_ALLOWED_ORIGINS` (comma separated) lets a developer admit e.g. the Vite dev server.
+/// `EDGEDOCK_ALLOWED_ORIGINS` (comma separated) lets a developer admit e.g. the Vite dev server.
 fn extra_allowed_origins() -> Vec<String> {
-    std::env::var("VIBEPLAN_ALLOWED_ORIGINS")
+    std::env::var("EDGEDOCK_ALLOWED_ORIGINS")
         .unwrap_or_default()
         .split(',')
         .map(|o| o.trim().trim_end_matches('/').to_string())
@@ -446,7 +446,7 @@ fn send(stream: &mut TcpStream, reply: Reply) {
             200,
             &[
                 ("Content-Type", "text/markdown; charset=utf-8"),
-                ("Content-Disposition", "attachment; filename=\"vibeplan-roadmap.md\""),
+                ("Content-Disposition", "attachment; filename=\"edgedock-roadmap.md\""),
                 ("Cache-Control", "no-store"),
             ],
             md.as_bytes(),
@@ -486,7 +486,7 @@ fn serve_static(dist_dir: &Path, pathname: &str) -> Reply {
         return Reply::Text(
             200,
             "text/plain; charset=utf-8",
-            "VibePlan API server running. Run `npm run build` to build the frontend.".into(),
+            "EdgeDock API server running. Run `npm run build` to build the frontend.".into(),
         );
     }
     let relative = percent_decode(pathname.trim_start_matches('/'), false);
@@ -583,7 +583,7 @@ fn route(req: &Request, shared: &Shared, dist_dir: &Path, writer: &mut TcpStream
     // Lets a client tell this board from some other server that took over a port.
     if get && path == "/api/whoami" {
         return ok(serde_json::json!({
-            "app": "vibeplan",
+            "app": "edgedock",
             "dataDir": crate::util::data_dir().canonicalize().unwrap_or_else(|_| crate::util::data_dir()).to_string_lossy(),
         }));
     }
