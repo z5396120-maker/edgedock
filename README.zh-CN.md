@@ -2,7 +2,19 @@
 
 [English](README.md) · **简体中文**
 
+<p align="center">
+  <a href="https://github.com/z5396120-maker/edgedock/releases/latest"><img alt="下载 Mac 版" src="https://img.shields.io/github/v/release/z5396120-maker/edgedock?label=%E4%B8%8B%E8%BD%BD%20Mac%20%E7%89%88&logo=apple&color=0a84ff"></a>
+  <img alt="macOS 13+ · Apple silicon" src="https://img.shields.io/badge/macOS-13%2B%20%C2%B7%20Apple%20silicon-333">
+  <img alt="Works with Claude Code, Codex, Antigravity" src="https://img.shields.io/badge/works%20with-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Antigravity-d97757">
+  <img alt="MCP server" src="https://img.shields.io/badge/MCP-server-6e56cf">
+  <a href="LICENSE"><img alt="License: PolyForm Noncommercial" src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-555"></a>
+</p>
+
 **把 Mac 上所有 AI 编程会话，收进屏幕边上的一条侧栏。**
+
+<p align="center">
+  <img src="docs/media/zh/overview.webp" alt="依次看书签、查看额度、打开会话" width="640" />
+</p>
 
 EdgeDock 在屏幕边缘停靠一条细细的侧栏。你开着的每个 Claude Code、Codex、Antigravity 会话，都在上面有一个书签。扫一眼就知道：每个会话做到哪一步了、哪个在等你、各家额度还剩多少。会话需要你的时候（要批准一个操作、要回答一个问题、要验收结果），对应书签会亮起来，你直接在侧栏里处理，不用再满屏找窗口。
 
@@ -10,10 +22,6 @@ EdgeDock 在屏幕边缘停靠一条细细的侧栏。你开着的每个 Claude 
 
 <p align="center">
   <img src="docs/media/zh/01-rail.png" alt="EdgeDock 侧栏停在屏幕右边，旁边是代码编辑器" width="900" />
-</p>
-
-<p align="center">
-  <img src="docs/media/zh/overview.webp" alt="依次看书签、查看额度、打开会话" width="640" />
 </p>
 
 ## 能做什么

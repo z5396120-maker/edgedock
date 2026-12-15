@@ -2,7 +2,19 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
+<p align="center">
+  <a href="https://github.com/z5396120-maker/edgedock/releases/latest"><img alt="Download for Mac" src="https://img.shields.io/github/v/release/z5396120-maker/edgedock?label=Download%20for%20Mac&logo=apple&color=0a84ff"></a>
+  <img alt="macOS 13+ · Apple silicon" src="https://img.shields.io/badge/macOS-13%2B%20%C2%B7%20Apple%20silicon-333">
+  <img alt="Works with Claude Code, Codex, Antigravity" src="https://img.shields.io/badge/works%20with-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Antigravity-d97757">
+  <img alt="MCP server" src="https://img.shields.io/badge/MCP-server-6e56cf">
+  <a href="LICENSE"><img alt="License: PolyForm Noncommercial" src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-555"></a>
+</p>
+
 **Every AI coding session on your Mac, on one rail at the edge of your screen.**
+
+<p align="center">
+  <img src="docs/media/en/overview.webp" alt="Hovering the bookmarks, checking quota and opening a session" width="640" />
+</p>
 
 EdgeDock keeps a slim rail docked at the screen edge. Each Claude Code, Codex and Antigravity session you have running gets a bookmark on it. At a glance you can see how far each one has got, which one is waiting for you, and how much quota each vendor has left. When a session needs you (a permission to approve, a question to answer, a result to review), its bookmark lights up, and you can answer it right there without hunting for the right window.
 
@@ -10,10 +22,6 @@ You keep working the way you already do. EdgeDock reads your sessions on its own
 
 <p align="center">
   <img src="docs/media/en/01-rail.png" alt="EdgeDock's rail at the right edge of the screen, next to a code editor" width="900" />
-</p>
-
-<p align="center">
-  <img src="docs/media/en/overview.webp" alt="Hovering the bookmarks, checking quota and opening a session" width="640" />
 </p>
 
 ## What it does
