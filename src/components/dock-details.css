@@ -1112,3 +1112,25 @@ html .bookmark-dock-root .dock-tab-card .dock-tab-flyout.dock-tools-flyout { wid
   .bookmark-dock-root.right .master-popover-stack { right: 84px; }
   .bookmark-dock-root.left .master-popover-stack { left: 84px; }
 }
+
+/* The appearance button's label, beside the card: what it is now and what a click gives. */
+.bookmark-dock-root .dock-tab-card { position: relative; }
+.bookmark-dock-root .dock-tone-hint {
+  position: absolute;
+  right: calc(100% + 8px);
+  bottom: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  white-space: nowrap;
+  pointer-events: none;
+  background: var(--bg-elevated, #26242f);
+  color: var(--text);
+  font-size: 12px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  border: 1px solid color-mix(in srgb, var(--text-muted, #8e8e93) 24%, transparent);
+}
+.bookmark-dock-root.left .dock-tone-hint { right: auto; left: calc(100% + 8px); }
+.bookmark-dock-root .dock-tone-hint span { font-size: 11px; color: var(--text-muted); }

@@ -407,6 +407,10 @@ export function SideDockWidget({
   const [showClosedSubs, setShowClosedSubs] = useState(false);
   const [expandedAgents, setExpandedAgents] = useState<Record<string, boolean>>({});
   const [hoveredTab, setHoveredTab] = useState<string | null>(null);
+  // A small label beside the appearance button: shown while hovering it and for a moment after
+  // a click, so the three icons (system / dark / light) are readable.
+  const [toneHover, setToneHover] = useState(false);
+  const [toneFlash, setToneFlash] = useState(0);
   // Dark, white, or whatever the system is using right now.
   const [toneChoice, setToneChoice] = useState<'auto' | 'dark' | 'light'>(() => {
     try {
@@ -438,6 +442,12 @@ export function SideDockWidget({
       return next;
     });
   };
+  useEffect(() => {
+    if (!toneFlash) return;
+    const t = window.setTimeout(() => setToneFlash(0), 1600);
+    return () => window.clearTimeout(t);
+  }, [toneFlash]);
+  const toneNext = toneChoice === 'auto' ? tr('深色', 'Dark') : toneChoice === 'dark' ? tr('白色', 'Light') : tr('跟随系统', 'System');
   const toneLabel =
     toneChoice === 'auto'
       ? tr('外观：跟随系统', 'Appearance: System')
@@ -807,6 +817,7 @@ export function SideDockWidget({
     };
     w.__edgedockPointerLeft = () => {
       setHoveredTab(null);
+      setToneHover(false);
       const focused = document.activeElement;
       if (focused instanceof HTMLElement && focused.closest('.dock-tab')) focused.blur();
     };
@@ -815,7 +826,9 @@ export function SideDockWidget({
     w.__edgedockPointerAt = (x, y) => {
       const el = document.elementFromPoint(x, y);
       // The appearance button sits inside the quota card but opens nothing, as with a real mouse.
-      if (el?.closest('.dock-tone-btn')) {
+      const onTone = Boolean(el?.closest('.dock-tone-btn'));
+      setToneHover(onTone);
+      if (onTone) {
         setHoveredTab(null);
         return;
       }
@@ -2629,14 +2642,31 @@ export function SideDockWidget({
           <button
             type="button"
             className="dock-card-btn dock-tone-btn"
-            onClick={cycleTone}
-            onMouseEnter={() => setHoveredTab(null)}
+            onClick={() => {
+              cycleTone();
+              setToneFlash(Date.now());
+            }}
+            onMouseEnter={() => {
+              setHoveredTab(null);
+              setToneHover(true);
+            }}
+            onMouseLeave={() => setToneHover(false)}
             title={tr(`${toneLabel}（点击切换）`, `${toneLabel} (click to change)`)}
             aria-label={tr(`${toneLabel}（点击切换）`, `${toneLabel} (click to change)`)}
           >
             {toneChoice === 'auto' ? <SunMoon size={12} /> : toneChoice === 'dark' ? <Moon size={12} /> : <Sun size={12} />}
           </button>
           </div>
+          {(toneHover || toneFlash > 0) && (
+            <div className="dock-tone-hint" aria-hidden="true">
+              <strong>
+                {toneLabel}
+                {toneChoice === 'auto' &&
+                  (dockTone === 'dark' ? tr('（现在是深色）', ' (dark now)') : tr('（现在是白色）', ' (light now)'))}
+              </strong>
+              <span>{tr(`点击换成：${toneNext}`, `Click for: ${toneNext}`)}</span>
+            </div>
+          )}
         </div>
       </div>
     </div>
