@@ -157,7 +157,9 @@ fn re_ws_run() -> &'static Regex {
 
 fn re_claude_noise() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"^(?i-u:<(command-|system-|local-command))")
+    // Text Claude Code itself puts in the user's place: slash-command echoes, reminders, and
+    // notices about background tasks and other sessions.
+    re(&R, r"^(?i-u:<(command-|system-|local-command|task-notification|side-sessions-event|ci-monitor-event))")
 }
 
 fn re_codex_noise() -> &'static Regex {
@@ -4217,6 +4219,7 @@ mod tests {
         let tmp = TempDir::new("plan");
         let body = lines(&[
             json!({"uuid":"u0","message":{"role":"user","content":"<system-reminder>noise</system-reminder>"}}),
+            json!({"uuid":"u0b","message":{"role":"user","content":"<task-notification>\n<status>completed</status>\n</task-notification>"}}),
             json!({"uuid":"u1","message":{"role":"user","content":[{"type":"text","text":" 做一个 "},{"type":"text","text":"看板"}]}}),
             json!({"uuid":"a1","message":{"id":"m1","role":"assistant","model":"claude-fable-5-2","content":[{"type":"text","text":"短"}]}}),
             json!({"uuid":"a2","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"更长的结论"}]}}),
