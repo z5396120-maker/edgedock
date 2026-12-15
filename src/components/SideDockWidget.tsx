@@ -407,6 +407,21 @@ export function SideDockWidget({
   const [showClosedSubs, setShowClosedSubs] = useState(false);
   const [expandedAgents, setExpandedAgents] = useState<Record<string, boolean>>({});
   const [hoveredTab, setHoveredTab] = useState<string | null>(null);
+  // The quota, sessions and settings menus all open to the side of the same small card, so the
+  // way from one button to its open menu can cross a neighbouring button. Switching between them
+  // waits a moment; reaching the open menu (it sits inside its own button) cancels the switch.
+  const cardSwitch = useRef<number | undefined>(undefined);
+  const hoveredNow = useRef(hoveredTab);
+  hoveredNow.current = hoveredTab;
+  const hoverCardTab = (tab: 'quota' | 'sessions' | 'settings') => {
+    window.clearTimeout(cardSwitch.current);
+    const cur = hoveredNow.current;
+    if (cur && cur !== tab && ['quota', 'sessions', 'settings'].includes(cur)) {
+      cardSwitch.current = window.setTimeout(() => setHoveredTab(tab), 350);
+    } else {
+      setHoveredTab(tab);
+    }
+  };
   // Dark, white, or whatever the system is using right now.
   const [toneChoice, setToneChoice] = useState<'auto' | 'dark' | 'light'>(() => {
     try {
@@ -2153,6 +2168,7 @@ export function SideDockWidget({
       <div
         className="dock-tabs"
         onMouseLeave={() => {
+          window.clearTimeout(cardSwitch.current);
           setHoveredTab(null);
           setRailMenu(null);
         }}
@@ -2549,7 +2565,7 @@ export function SideDockWidget({
                 return (
                   <span
                     className={`dock-card-meters dock-qh ${items.length ? '' : 'is-empty'}`}
-                    onMouseEnter={() => setHoveredTab('quota')}
+                    onMouseEnter={() => hoverCardTab('quota')}
                     aria-label={tr('额度剩余', 'Usage left')}
                     title={items.length ? undefined : tr('额度 · 侧栏未选任何一家，点开勾选', 'Usage · none shown on the rail, open to pick')}
                   >
@@ -2577,7 +2593,7 @@ export function SideDockWidget({
             <div
               data-tab="sessions"
               className={`dock-card-btn dock-tab-sessions-half ${hoveredTab === 'sessions' ? 'is-on' : ''}`}
-              onMouseEnter={() => setHoveredTab('sessions')}
+              onMouseEnter={() => hoverCardTab('sessions')}
               aria-label={offRailMasters.length ? tr(`会话 · 另有 ${offRailMasters.length} 个`, `Sessions · ${offRailMasters.length} more`) : tr('会话 · 都在侧栏上', 'Sessions · all on the rail')}
             >
               <span className="dock-card-ico">
@@ -2635,7 +2651,7 @@ export function SideDockWidget({
           <div
             data-tab="settings"
             className={`dock-card-btn dock-settings-half ${hoveredTab === 'settings' ? 'is-on' : ''}`}
-            onMouseEnter={() => setHoveredTab('settings')}
+            onMouseEnter={() => hoverCardTab('settings')}
           >
             <button
               type="button"
