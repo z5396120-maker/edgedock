@@ -813,8 +813,13 @@ export function SideDockWidget({
     // While another app is in front the web view gets no mouse-move events at all, so the
     // shell reports where the pointer is and the bookmark under it pops out all the same.
     w.__edgedockPointerAt = (x, y) => {
-      const tab = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-tab]');
-      setHoveredTab(tab?.dataset.tab ?? null);
+      const el = document.elementFromPoint(x, y);
+      // The appearance button sits inside the quota card but opens nothing, as with a real mouse.
+      if (el?.closest('.dock-tone-btn')) {
+        setHoveredTab(null);
+        return;
+      }
+      setHoveredTab(el?.closest<HTMLElement>('[data-tab]')?.dataset.tab ?? null);
     };
     return () => {
       delete w.__edgedockPointerLeft;
