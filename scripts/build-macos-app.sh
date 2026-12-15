@@ -54,7 +54,7 @@ swiftc -O -parse-as-library -target arm64-apple-macos13.0 \
   -framework Speech \
   "$ROOT_DIR/macos/EdgeDockApp.swift" \
   "$ROOT_DIR/macos/VoiceInput.swift" \
-  -o "$MACOS_DIR/EdgeDock"
+  -o "$MACOS_DIR/EdgeDockApp"
 
 EXTRA_PLIST=""
 DEV_PLIST="  <key>EdgeDockProjectDir</key>
@@ -91,7 +91,7 @@ cat >"$CONTENTS_DIR/Info.plist" <<EOF
   <key>CFBundleDisplayName</key>
   <string>$APP_NAME</string>
   <key>CFBundleExecutable</key>
-  <string>EdgeDock</string>
+  <string>EdgeDockApp</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
