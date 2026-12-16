@@ -854,6 +854,7 @@ export function SideDockWidget({
     };
     w.__edgedockPointerLeft = () => {
       setHoveredTab(null);
+      setRailMenu(null);
       setToneHover(false);
       setRailHot(false);
       const focused = document.activeElement;
@@ -2292,7 +2293,9 @@ export function SideDockWidget({
             (sub) => sub.lifecycle !== 'closed' && sub.status === 'working'
           ).length;
           const isOpen = openMasterId === m.id;
-          const isOut = isOpen || hoveredTab === m.id;
+          // A bookmark whose right-click menu is open stays out: the menu hangs off its edge,
+          // and pulling it back in would move the menu out from under the pointer heading to it.
+          const isOut = isOpen || hoveredTab === m.id || railMenu === m.id;
           const rowTitle = primaryTrack?.title || m.name;
           const shortTitle = shortLabel(sessionInfo(m).title || rowTitle);
 
