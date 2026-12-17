@@ -893,6 +893,11 @@ struct ClaudeTail {
     activity: Value,
 }
 
+/// Claude's computer-use access requests, which wait on a confirmation inside the Claude app.
+fn asks_for_computer_control(name: &str) -> bool {
+    name.contains("computer-use__") && (name.ends_with("__request_access") || name.ends_with("__request_full_control"))
+}
+
 /// "运行：跑测试" / "读取 App.tsx": a tool call in a few words, or None for bookkeeping calls
 /// the user does not need to see.
 fn describe_tool_call(name: &str, input: &Value) -> Option<String> {
@@ -911,6 +916,7 @@ fn describe_tool_call(name: &str, input: &Value) -> Option<String> {
         "AskUserQuestion" => crate::util::tr("等你回答问题", "Waiting for your answer").to_string(),
         "ToolSearch" | "TodoWrite" | "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" => return None,
         n if n.contains("ccd_turn__") || n.contains("edgedock__") || n.contains("vibeplan__") || n.contains("ccd_session__mark_chapter") => return None,
+        n if asks_for_computer_control(n) => crate::util::tr("等你在 Claude 里确认电脑控制", "Waiting for you to allow computer control in Claude").to_string(),
         n if n.contains("computer-use__") => crate::util::tr("操作电脑上的 App", "Using an app on this Mac").to_string(),
         n if n.contains("Browser__") || n.contains("claude-in-chrome__") => crate::util::tr("操作浏览器", "Using the browser").to_string(),
         n if n.starts_with("mcp__") => crate::trf!("调用 {}", "Calling {}", n.rsplit("__").next().unwrap_or(n)),
@@ -1157,6 +1163,11 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
                     called = true;
                     if let Some(text) = describe_tool_call(b.s("name"), b.at("input")) {
                         activity = json!({ "text": text, "at": entry.at("timestamp").clone() });
+                        // Asking for control of the Mac: the Claude app shows its own confirmation,
+                        // which only you can answer there.
+                        if asks_for_computer_control(b.s("name")) {
+                            activity.set("confirmInApp", true);
+                        }
                     }
                 }
                 // A reply with no tool call ends the turn.
@@ -4970,6 +4981,9 @@ mod tests {
         let done = raw + &json!({"type":"assistant","message":{"id":"a3","role":"assistant","content":[{"type":"text","text":"测试都过了"}]}}).to_string();
         assert!(parse_claude_tail(&done).activity.is_null());
         assert_eq!(describe_tool_call("Read", &json!({"file_path":"/a/b/App.tsx"})).unwrap(), "读取 App.tsx");
+        assert!(asks_for_computer_control("mcp__computer-use__request_access"));
+        assert!(asks_for_computer_control("mcp__remote-devices__computer-use__request_full_control"));
+        assert!(!asks_for_computer_control("mcp__computer-use__app_click"));
     }
 
     #[test]

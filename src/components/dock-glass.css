@@ -448,8 +448,10 @@ html .bookmark-dock-root.left .dock-tab-pin { left: auto; right: 2px; transform:
 }
 .bookmark-dock-root .ask-other input::placeholder { color: var(--text-dim); }
 .bookmark-dock-root .ask-foot { display: flex; align-items: center; gap: 6px; }
-.bookmark-dock-root .ask-hint { margin-right: auto; font-size: 11px; color: var(--text-dim); }
+.bookmark-dock-root .ask-hint { flex: 1 1 auto; min-width: 0; margin-right: auto; font-size: 11px; line-height: 1.35; color: var(--text-dim); }
 .bookmark-dock-root .ask-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
   height: 28px;
   padding: 0 13px;
   border: 0;
@@ -522,6 +524,7 @@ html .bookmark-dock-root .composer-input-row button.dock-voice-btn.is-on {
   flex: 1;
   font-size: 12px;
 }
+.bookmark-dock-root .dock-approval-note { font-size: 11px; color: var(--text-dim); }
 .bookmark-dock-root .dock-approval-text code {
   font-size: 11px;
   opacity: 0.85;

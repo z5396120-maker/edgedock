@@ -27,10 +27,12 @@ export interface Agent {
   lastActivityAt?: string;
   /** A multiple-choice question this session is waiting on (read from its own log). */
   pendingQuestion?: PendingQuestion;
+  /** Set while a Claude question also waits on the board: answering it there goes through this request. */
+  questionRequestId?: string;
   /** Files it sent you and pictures you sent it in the conversation, newest last. */
   sessionFiles?: { path: string; name: string; image: boolean; from: 'agent' | 'user'; at?: string; caption?: string }[];
   /** What the session is doing right now (its latest tool call), while it works. */
-  activity?: { text: string; at?: string };
+  activity?: { text: string; at?: string; /** It waits on a confirmation only the Claude app can take (computer control). */ confirmInApp?: boolean };
   /** The Claude desktop app's "next step" box for the last turn. */
   nextStep?: { id?: string; at?: string; recap: string; ask?: string; actions?: { label?: string; action?: string }[] };
   /** Something the session waits for you to approve: in its own app (Antigravity), or on the board (Claude Code / Codex, with an id). */

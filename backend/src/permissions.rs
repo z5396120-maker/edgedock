@@ -96,13 +96,24 @@ pub fn create(store: &mut Store, body: &Value) -> Value {
         "createdAt": crate::util::now_iso(),
         "createdMs": crate::util::now_ms(),
     });
+    let mut req = req;
+    // Claude's multiple-choice question also waits here: the board answers it with what you
+    // picked or wrote, handed back as the tool's `answers`.
+    if is_question(&req) {
+        req.set("toolInput", body.at("toolInput").clone());
+    }
     requests(store).push(req);
     mirror_to_agents(store);
     store.broadcast_state();
     json!({ "id": id })
 }
 
-/// `POST /api/permissions/decide`: `{ id, behavior: "allow" | "deny", always? }`.
+fn is_question(req: &Value) -> bool {
+    req.s("client") == "claude" && req.s("tool") == "AskUserQuestion"
+}
+
+/// `POST /api/permissions/decide`: `{ id, behavior: "allow" | "deny", always?, answers? }`.
+/// `answers` (question text → answer) is how a waiting `AskUserQuestion` is answered.
 pub fn decide(store: &mut Store, body: &Value) -> Result<Value, String> {
     let behavior = body.s("behavior");
     if behavior != "allow" && behavior != "deny" {
@@ -118,8 +129,21 @@ pub fn decide(store: &mut Store, body: &Value) -> Result<Value, String> {
         return Err(crate::util::tr("这个请求已经在别处回答过了", "This request was already answered elsewhere").into());
     }
     let always = behavior == "allow" && body.t("always") && req.t("canAlways");
+    let mut decision = json!({ "behavior": behavior, "always": always });
+    if is_question(req) && behavior == "allow" {
+        let answers = body.at("answers");
+        if !answers.as_object().is_some_and(|a| !a.is_empty() && a.values().all(|v| v.as_str().is_some_and(|t| !t.trim().is_empty()))) {
+            return Err(crate::util::tr("每个问题都要有回答", "Every question needs an answer").into());
+        }
+        let mut input = req.at("toolInput").clone();
+        if !input.is_object() {
+            input = json!({});
+        }
+        input.set("answers", answers.clone());
+        decision.set("updatedInput", input);
+    }
     req.set("status", "decided");
-    req.set("decision", json!({ "behavior": behavior, "always": always }));
+    req.set("decision", decision);
     req.set("doneMs", now);
     mirror_to_agents(store);
     store.broadcast_state();
@@ -181,10 +205,24 @@ fn mirror_to_agents(store: &mut Store) -> bool {
         if sid.is_empty() {
             continue;
         }
-        let mine = pending.iter().find(|r| {
+        let ours = |r: &&Value| {
             let rs = r.s("sessionId");
             !rs.is_empty() && (sid == rs || sid == format!("codex-{rs}"))
-        });
+        };
+        // A question waiting on the board: its card answers through this request.
+        let question_id = pending.iter().filter(ours).find(|r| is_question(r)).map(|r| r.s("id").to_string());
+        match question_id {
+            Some(q) if agent.s("questionRequestId") != q => {
+                agent.set("questionRequestId", q);
+                changed = true;
+            }
+            None if agent.t("questionRequestId") => {
+                agent.del("questionRequestId");
+                changed = true;
+            }
+            _ => {}
+        }
+        let mine = pending.iter().filter(ours).find(|r| !is_question(r));
         let want = mine.map(|r| {
             json!({
                 "provider": r.s("client"),
@@ -227,6 +265,9 @@ fn hook_output(client: &str, decision: &Value, suggestions: &Value) -> Value {
         d["message"] = json!(crate::util::tr("用户在 EdgeDock 看板上拒绝了这个操作。", "The user denied this action on the EdgeDock board."));
     } else if client == "claude" && decision.t("always") && suggestions.is_array() {
         d["updatedPermissions"] = suggestions.clone();
+    }
+    if client == "claude" && decision.at("updatedInput").is_object() {
+        d["updatedInput"] = decision.at("updatedInput").clone();
     }
     json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": d } })
 }
@@ -370,5 +411,28 @@ mod tests {
         decide(&mut store, &json!({"id": p1.s("id"), "behavior":"allow"})).unwrap();
         let a1 = store.state.arr("agents").iter().find(|a| a.s("id") == "a1").unwrap().clone();
         assert!(a1.at("pendingApproval").is_null());
+    }
+
+    #[test]
+    fn question_answered_from_the_board() {
+        let mut store = Store::in_memory(crate::store::create_seed_state());
+        store.state.arr_mut("agents").push(json!({"id":"q1","sessionId":"sq"}));
+        let input = json!({"questions":[{"question":"用哪种？","header":"方式","multiSelect":false,"options":[{"label":"A"},{"label":"B"}]}]});
+        let id = create(&mut store, &json!({"client":"claude","sessionId":"sq","toolName":"AskUserQuestion","toolInput":input}))
+            .s("id")
+            .to_string();
+        let agent = store.state.arr("agents").iter().find(|a| a.s("id") == "q1").unwrap().clone();
+        assert_eq!(agent.s("questionRequestId"), id);
+        assert!(agent.at("pendingApproval").is_null(), "a question is not shown as an approval");
+        assert!(decide(&mut store, &json!({"id": id, "behavior":"allow"})).is_err(), "needs answers");
+        assert!(decide(&mut store, &json!({"id": id, "behavior":"allow","answers":{"用哪种？":"  "}})).is_err());
+        decide(&mut store, &json!({"id": id, "behavior":"allow","answers":{"用哪种？":"都不要，我自己写"}})).unwrap();
+        let out = hook_output("claude", status(&mut store, &id).at("decision"), &Value::Null);
+        let d = out.at("hookSpecificOutput").at("decision");
+        assert_eq!(d.s("behavior"), "allow");
+        assert_eq!(d.at("updatedInput").at("answers").s("用哪种？"), "都不要，我自己写");
+        assert_eq!(d.at("updatedInput").at("questions"), input.at("questions"));
+        let agent = store.state.arr("agents").iter().find(|a| a.s("id") == "q1").unwrap().clone();
+        assert!(agent.at("questionRequestId").is_null());
     }
 }

@@ -2000,6 +2000,22 @@ export function SideDockWidget({
                   </div>
                 );
               })()}
+              {master?.status === 'working' && master.activity?.confirmInApp && !master.pendingApproval && (() => {
+                const opener = nativeOpener(master);
+                return (
+                  <div className="dock-approval" role="status">
+                    <span className="dock-approval-text">
+                      <strong>{tr('Claude 想控制电脑上的 App，要你在 Claude 里确认', 'Claude wants to control apps on this Mac. Confirm it in Claude')}</strong>
+                      <span className="dock-approval-note">{tr('这是 Claude 自己的安全确认，只能在 Claude 里点', 'This is Claude’s own safety check; it can only be answered in Claude')}</span>
+                    </span>
+                    {opener && (
+                      <button type="button" className="ask-btn is-primary" onClick={opener.run}>
+                        {tr('去 Claude 确认', 'Confirm in Claude')}
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
               {master?.pendingApproval && (() => {
                 const ask = master.pendingApproval;
                 const opener = nativeOpener(master);
@@ -2052,15 +2068,28 @@ export function SideDockWidget({
                     pending={master.pendingQuestion}
                     disabled={submitting}
                     answerIn={(() => {
-                      // Claude's question dialog takes no answer from outside: a reply sent from
-                      // here only arrives after it is closed. Send the user there instead.
-                      if (master.pendingQuestion.provider) return undefined;
+                      // A Claude question answers from here only while it also waits on the
+                      // board (EdgeDock's approval hook); otherwise send the user to Claude.
+                      if (master.pendingQuestion.provider || master.questionRequestId) return undefined;
                       const opener = nativeOpener(master);
                       return opener ? { app: 'Claude', open: opener.run } : undefined;
                     })()}
                     onSubmit={(text, answers) => {
                       setSubmitting(true);
                       setSendError(null);
+                      const requestId = master.questionRequestId;
+                      if (requestId && master.pendingQuestion) {
+                        const byQuestion: Record<string, string> = {};
+                        master.pendingQuestion.questions.forEach((q, i) => {
+                          const a = answers[i];
+                          byQuestion[q.question] = [...(a?.selected ?? []), ...(a?.other ? [a.other] : [])].join(', ');
+                        });
+                        api
+                          .decidePermission(requestId, 'allow', false, byQuestion)
+                          .catch(() => setSendError(draftKey))
+                          .finally(() => setSubmitting(false));
+                        return;
+                      }
                       api
                         .answerQuestion({
                           agentId: master.id,
@@ -2263,12 +2292,15 @@ export function SideDockWidget({
           );
           const isRunning = m.sessionId ? m.status === 'working' || sessionBusy : scope.mIsWorking;
           const asking = Boolean(m.pendingQuestion);
-          const approving = Boolean(m.pendingApproval);
+          const confirming = !m.pendingApproval && m.status === 'working' && Boolean(m.activity?.confirmInApp);
+          const approving = Boolean(m.pendingApproval) || confirming;
           const tone = hasError ? 'error' : asking || approving || scope.mHasAlert ? 'alert' : isRunning ? 'running' : needsReview ? 'alert' : 'done';
           const statusText = hasError
             ? tr('出错 / 卡住', 'Error / stuck')
             : asking
             ? tr('等你回答选择题', 'Waiting for your answer')
+            : confirming
+            ? tr('等你在 Claude 里确认电脑控制', 'Confirm computer control in Claude')
             : approving
             ? m.pendingApproval?.id
               ? tr('等你批准（点开就能批）', 'Waiting for your approval (open to approve)')
