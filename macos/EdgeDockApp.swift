@@ -556,6 +556,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             }
             return
         }
+        // A short system sound for a session that needs you, finished, or broke.
+        if let sound = body["sound"] as? String {
+            playDockSound(sound)
+            return
+        }
         if let phase = body["sideDrag"] as? String {
             switch phase {
             case "start":
@@ -781,6 +786,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         webView.evaluateJavaScript("window.__edgedockSideDragEnd && window.__edgedockSideDragEnd()", completionHandler: nil)
         if switchSide { sendDesktopCommand("toggleSide") }
         updateClickThrough()
+    }
+
+    private func playDockSound(_ kind: String) {
+        let name: String
+        switch kind {
+        case "error": name = "Basso"
+        case "attention": name = "Ping"
+        default: name = "Glass"
+        }
+        guard let sound = NSSound(named: NSSound.Name(name)) else { return }
+        sound.stop()
+        sound.volume = 0.6
+        sound.play()
     }
 
     private func sendDesktopCommand(_ cmd: String) {

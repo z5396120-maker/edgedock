@@ -995,8 +995,9 @@ html .bookmark-dock-root .dock-tab-card .dock-tab-flyout.dock-tools-flyout { wid
 }
 .bookmark-dock-root .dock-q-eye:hover { color: var(--text); }
 .bookmark-dock-root .dock-q-eye.is-off { opacity: 0.55; background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-muted, #8e8e93) 35%, transparent); }
-.bookmark-dock-root .dock-tone-btn { border: 0; background: transparent; padding: 0; cursor: pointer; }
-.bookmark-dock-root .dock-tone-btn:hover { color: var(--text); background: color-mix(in srgb, var(--text-muted, #8e8e93) 16%, transparent); }
+.bookmark-dock-root .dock-settings-btn { border: 0; background: transparent; padding: 0; cursor: pointer; }
+.bookmark-dock-root .dock-settings-btn:hover,
+.bookmark-dock-root .dock-settings-btn.is-on { color: var(--text); background: color-mix(in srgb, var(--text-muted, #8e8e93) 16%, transparent); }
 
 /* Dragging the rail sideways (in a browser; the desktop app draws its own): an outline
    follows the pointer, and past the middle a dashed spot shows where it lands. */
@@ -1113,33 +1114,61 @@ html .bookmark-dock-root .dock-tab-card .dock-tab-flyout.dock-tools-flyout { wid
   .bookmark-dock-root.left .master-popover-stack { left: 84px; }
 }
 
-/* The appearance button's label, beside the card: what it is now and what a click gives. */
+/* The settings card, opened from the gear at the bottom of the rail. */
 .bookmark-dock-root .dock-tab-card { position: relative; }
-.bookmark-dock-root .dock-tone-hint {
-  position: absolute;
-  right: calc(100% + 8px);
-  bottom: 2px;
+.bookmark-dock-root .dock-tab-flyout.dock-settings {
+  width: 260px;
+  padding: 0 6px 6px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 6px 10px;
-  border-radius: 9px;
-  white-space: nowrap;
-  pointer-events: none;
-  /* Same glass as the other pop-ups; in the app the shell frosts behind it. */
-  background: var(--g-sheet);
+}
+.bookmark-dock-root .dock-settings > .dock-quota-head {
+  padding: 10px 6px 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.bookmark-dock-root .dock-set-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
   color: var(--text);
-  font-size: 12px;
-  border-radius: 12px;
-  box-shadow: inset 0 0 0 0.5px var(--g-line), inset 0 1px 0 var(--g-hi), var(--g-shadow);
-  -webkit-backdrop-filter: blur(30px) saturate(180%);
-  backdrop-filter: blur(30px) saturate(180%);
+  text-align: left;
+  cursor: pointer;
 }
-html.desktop-app .bookmark-dock-root .dock-tone-hint {
-  box-shadow: inset 0 0 0 0.5px var(--g-line), inset 0 1px 0 var(--g-hi);
+.bookmark-dock-root .dock-set-row:hover { background: var(--bg-hover); }
+.bookmark-dock-root .dock-set-ico { display: grid; place-items: center; width: 18px; color: var(--text-muted); flex: 0 0 auto; }
+.bookmark-dock-root .dock-set-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.bookmark-dock-root .dock-set-text strong { font-size: 12px; font-weight: 600; }
+.bookmark-dock-root .dock-set-text span { font-size: 10.5px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bookmark-dock-root .dock-set-val { flex: 0 0 auto; font-size: 10.5px; color: var(--text-dim); white-space: nowrap; }
+.bookmark-dock-root .dock-set-switch {
+  flex: 0 0 auto;
+  position: relative;
+  width: 28px;
+  height: 16px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text-muted, #8e8e93) 35%, transparent);
+  transition: background 0.15s ease;
 }
-.bookmark-dock-root.left .dock-tone-hint { right: auto; left: calc(100% + 8px); }
-.bookmark-dock-root .dock-tone-hint span { font-size: 11px; color: var(--text-muted); }
+.bookmark-dock-root .dock-set-switch i {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 0.15s ease;
+}
+.bookmark-dock-root .dock-set-switch.is-on { background: var(--emerald-accent, #34c759); }
+.bookmark-dock-root .dock-set-switch.is-on i { transform: translateX(12px); }
 
 /* Tucked into the screen edge: each bookmark (and the quota card) slides out of sight but for
    a thin strip in its status colour. The rect the shell hit-tests slides with it, so touching

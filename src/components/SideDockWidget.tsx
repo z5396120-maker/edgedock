@@ -29,6 +29,9 @@ import {
   Eye,
   EyeOff,
   Gauge,
+  Settings,
+  Bell,
+  BellOff,
 } from 'lucide-react';
 import {
   AGENT_STATUS_LABEL,
@@ -350,6 +353,80 @@ function clientOf(m: { name: string; model: string }) {
   return { text: 'CC', cls: 'claude', name: 'Claude', glyph: 'C' };
 }
 
+/** What a rail bookmark is doing, as far as sounds care. */
+type DockSoundKind = 'error' | 'attention' | 'review' | 'running' | 'idle';
+type DockSound = 'error' | 'attention' | 'done';
+const SOUND_KEY = 'edgedock-sound';
+const SOUND_RANK: Record<DockSound, number> = { error: 3, attention: 2, done: 1 };
+
+/** Which sound a change from `prev` to `next` deserves, if any. */
+function soundFor(prev: DockSoundKind, next: DockSoundKind): DockSound | null {
+  if (next === prev) return null;
+  if (next === 'error') return 'error';
+  if (next === 'attention') return 'attention';
+  if (next === 'review' || (next === 'idle' && prev === 'running')) return 'done';
+  return null;
+}
+
+/** A soft tone for the board opened in a browser, where the app cannot play system sounds. */
+function playWebTone(sound: DockSound) {
+  try {
+    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const notes = sound === 'error' ? [330, 247] : sound === 'attention' ? [880, 1175] : [660, 990];
+    notes.forEach((f, i) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      const t = ctx.currentTime + i * 0.14;
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.12, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
+      o.connect(g).connect(ctx.destination);
+      o.start(t);
+      o.stop(t + 0.24);
+    });
+    window.setTimeout(() => void ctx.close(), 800);
+  } catch {
+    /* no sound is fine */
+  }
+}
+
+/**
+ * Plays one short sound when a session on the rail starts waiting on you, finishes, or breaks.
+ * Nothing plays for what was already so when the board opened, the same sound for the same
+ * session stays quiet for a while, and several changes at once give one sound, the most urgent.
+ */
+function useDockSounds(
+  kinds: Record<string, DockSoundKind>,
+  on: boolean,
+  bridge: { postMessage: (b: unknown) => void } | undefined
+) {
+  const seen = useRef<Record<string, DockSoundKind> | null>(null);
+  const lastFor = useRef<Record<string, number>>({});
+  const lastAny = useRef(0);
+  useEffect(() => {
+    const before = seen.current;
+    seen.current = { ...(before || {}), ...kinds };
+    if (!before || !on) return;
+    const now = Date.now();
+    let pick: DockSound | null = null;
+    for (const [id, next] of Object.entries(kinds)) {
+      const sound = soundFor(before[id] ?? 'idle', next);
+      if (!sound) continue;
+      const key = `${id}:${sound}`;
+      if (now - (lastFor.current[key] || 0) < 15000) continue;
+      lastFor.current[key] = now;
+      if (!pick || SOUND_RANK[sound] > SOUND_RANK[pick]) pick = sound;
+    }
+    if (!pick || now - lastAny.current < 1500) return;
+    lastAny.current = now;
+    if (bridge) bridge.postMessage({ sound: pick });
+    else playWebTone(pick);
+  });
+}
+
 export function SideDockWidget({
   dockState,
   dockSide,
@@ -407,10 +484,6 @@ export function SideDockWidget({
   const [showClosedSubs, setShowClosedSubs] = useState(false);
   const [expandedAgents, setExpandedAgents] = useState<Record<string, boolean>>({});
   const [hoveredTab, setHoveredTab] = useState<string | null>(null);
-  // A small label beside the appearance button: shown while hovering it and for a moment after
-  // a click, so the three icons (system / dark / light) are readable.
-  const [toneHover, setToneHover] = useState(false);
-  const [toneFlash, setToneFlash] = useState(0);
   // Dark, white, or whatever the system is using right now.
   const [toneChoice, setToneChoice] = useState<'auto' | 'dark' | 'light'>(() => {
     try {
@@ -442,18 +515,9 @@ export function SideDockWidget({
       return next;
     });
   };
-  useEffect(() => {
-    if (!toneFlash) return;
-    const t = window.setTimeout(() => setToneFlash(0), 1600);
-    return () => window.clearTimeout(t);
-  }, [toneFlash]);
   const toneNext = toneChoice === 'auto' ? tr('深色', 'Dark') : toneChoice === 'dark' ? tr('白色', 'Light') : tr('跟随系统', 'System');
-  const toneLabel =
-    toneChoice === 'auto'
-      ? tr('外观：跟随系统', 'Appearance: System')
-      : toneChoice === 'dark'
-      ? tr('外观：深色', 'Appearance: Dark')
-      : tr('外观：白色', 'Appearance: Light');
+  const toneNow =
+    toneChoice === 'auto' ? tr('跟随系统', 'System') : toneChoice === 'dark' ? tr('深色', 'Dark') : tr('白色', 'Light');
   const [showSteps, setShowSteps] = useState(true);
   const [showOlderRounds, setShowOlderRounds] = useState(false);
   const [railPrefs, setRailPrefs] = useState<RailPrefs>(loadRailPrefs);
@@ -804,6 +868,24 @@ export function SideDockWidget({
     window.addEventListener('edgedock-autotuck', onSet);
     return () => window.removeEventListener('edgedock-autotuck', onSet);
   }, []);
+  // Short sounds when a session needs you, finishes or breaks. On by default; the
+  // right-click menu on the quota meters turns them off.
+  const [soundOn, setSoundOn] = useState(() => {
+    try {
+      return window.localStorage.getItem(SOUND_KEY) !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const toggleSound = () =>
+    setSoundOn((on) => {
+      try {
+        window.localStorage.setItem(SOUND_KEY, on ? '0' : '1');
+      } catch {
+        /* keeps working for this window */
+      }
+      return !on;
+    });
   const [railHot, setRailHot] = useState(false);
   const [tucked, setTucked] = useState(false);
   const wantTuck =
@@ -814,9 +896,7 @@ export function SideDockWidget({
     !railHot &&
     !hoveredTab &&
     !railMenu &&
-    !railDrag &&
-    !toneHover &&
-    !toneFlash;
+    !railDrag;
   useEffect(() => {
     if (!wantTuck) {
       setTucked(false);
@@ -855,7 +935,6 @@ export function SideDockWidget({
     w.__edgedockPointerLeft = () => {
       setHoveredTab(null);
       setRailMenu(null);
-      setToneHover(false);
       setRailHot(false);
       const focused = document.activeElement;
       if (focused instanceof HTMLElement && focused.closest('.dock-tab')) focused.blur();
@@ -882,10 +961,9 @@ export function SideDockWidget({
         }
       }
       setRailHot(Boolean(el?.closest('.dock-tabs, .dock-tab-flyout, .bookmark-popover')));
-      // The appearance button sits inside the quota card but opens nothing, as with a real mouse.
-      const onTone = Boolean(el?.closest('.dock-tone-btn'));
-      setToneHover(onTone);
-      if (onTone) {
+      // The gear and its settings card sit inside the quota card but open no quota rows,
+      // as with a real mouse.
+      if (el?.closest('.dock-settings-btn, .dock-settings')) {
         setHoveredTab(null);
         return;
       }
@@ -1107,6 +1185,10 @@ export function SideDockWidget({
     }
     return m.replace('Claude ', '').replace('Gemini 3 ', 'Gemini ');
   };
+
+  // Filled in while the rail is drawn below; read once it is on screen.
+  const soundKinds: Record<string, DockSoundKind> = {};
+  useDockSounds(soundKinds, soundOn, sideBridge);
 
   return (
     <div className={`bookmark-dock-root ${dockSide} ${showPopover ? 'has-popover' : ''} is-${dockTone} ${tucked ? 'is-tucked' : ''}`}>
@@ -2295,6 +2377,7 @@ export function SideDockWidget({
           const confirming = !m.pendingApproval && m.status === 'working' && Boolean(m.activity?.confirmInApp);
           const approving = Boolean(m.pendingApproval) || confirming;
           const tone = hasError ? 'error' : asking || approving || scope.mHasAlert ? 'alert' : isRunning ? 'running' : needsReview ? 'alert' : 'done';
+          soundKinds[m.id] = hasError ? 'error' : asking || approving || scope.mHasAlert ? 'attention' : isRunning ? 'running' : needsReview ? 'review' : 'idle';
           const statusText = hasError
             ? tr('出错 / 卡住', 'Error / stuck')
             : asking
@@ -2530,7 +2613,7 @@ export function SideDockWidget({
         {/* One card at the bottom: quota meters on top (touch for the full rows), then the
             sessions list and the tools as two small icons. */}
         <div data-tab="quota" className="dock-tab dock-tab-quota dock-tab-card">
-            {hoveredTab === 'quota' && (
+            {hoveredTab === 'quota' && railMenu !== 'settings' && (
               <div className="dock-tab-flyout">
                 <div className="dock-quota-footer">
                   <div className="dock-quota-head">
@@ -2734,30 +2817,41 @@ export function SideDockWidget({
           )}
           <button
             type="button"
-            className="dock-card-btn dock-tone-btn"
-            onClick={() => {
-              cycleTone();
-              setToneFlash(Date.now());
-            }}
-            onMouseEnter={() => {
-              setHoveredTab(null);
-              setToneHover(true);
-            }}
-            onMouseLeave={() => setToneHover(false)}
-            title={tr(`${toneLabel}（点击切换）`, `${toneLabel} (click to change)`)}
-            aria-label={tr(`${toneLabel}（点击切换）`, `${toneLabel} (click to change)`)}
+            className={`dock-card-btn dock-settings-btn ${railMenu === 'settings' ? 'is-on' : ''}`}
+            onClick={() => setRailMenu((cur) => (cur === 'settings' ? null : 'settings'))}
+            onMouseEnter={() => setHoveredTab(null)}
+            title={tr('设置', 'Settings')}
+            aria-label={tr('设置', 'Settings')}
+            aria-expanded={railMenu === 'settings'}
           >
-            {toneChoice === 'auto' ? <SunMoon size={12} /> : toneChoice === 'dark' ? <Moon size={12} /> : <Sun size={12} />}
+            <Settings size={12} />
           </button>
           </div>
-          {(toneHover || toneFlash > 0) && (
-            <div className="dock-tone-hint" aria-hidden="true">
-              <strong>
-                {toneLabel}
-                {toneChoice === 'auto' &&
-                  (dockTone === 'dark' ? tr('（现在是深色）', ' (dark now)') : tr('（现在是白色）', ' (light now)'))}
-              </strong>
-              <span>{tr(`点击换成：${toneNext}`, `Click for: ${toneNext}`)}</span>
+          {/* Settings for the whole rail. New ones go here. */}
+          {railMenu === 'settings' && (
+            <div className="dock-tab-flyout dock-settings" role="dialog" aria-label={tr('设置', 'Settings')}>
+              <div className="dock-quota-head"><span>{tr('设置', 'Settings')}</span></div>
+              <button type="button" className="dock-set-row" onClick={cycleTone}>
+                <span className="dock-set-ico">
+                  {toneChoice === 'auto' ? <SunMoon size={13} /> : toneChoice === 'dark' ? <Moon size={13} /> : <Sun size={13} />}
+                </span>
+                <span className="dock-set-text">
+                  <strong>{tr('外观', 'Appearance')}</strong>
+                  <span>
+                    {toneNow}
+                    {toneChoice === 'auto' && (dockTone === 'dark' ? tr('（现在是深色）', ' (dark now)') : tr('（现在是白色）', ' (light now)'))}
+                  </span>
+                </span>
+                <span className="dock-set-val">{tr(`点击换成${toneNext}`, `Click for ${toneNext}`)}</span>
+              </button>
+              <button type="button" className="dock-set-row" role="switch" aria-checked={soundOn} onClick={toggleSound}>
+                <span className="dock-set-ico">{soundOn ? <Bell size={13} /> : <BellOff size={13} />}</span>
+                <span className="dock-set-text">
+                  <strong>{tr('提示音', 'Sounds')}</strong>
+                  <span>{tr('等你、跑完、出错时响一声', 'When a session needs you, finishes or fails')}</span>
+                </span>
+                <span className={`dock-set-switch ${soundOn ? 'is-on' : ''}`} aria-hidden="true"><i /></span>
+              </button>
             </div>
           )}
         </div>
