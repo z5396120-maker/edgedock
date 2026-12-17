@@ -1,6 +1,6 @@
 [package]
 name = "edgedock"
-version = "2.0.3"
+version = "2.0.4"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 description = "EdgeDock backend: HTTP/SSE server, stdio MCP server and CLI in one binary."
