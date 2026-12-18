@@ -2742,6 +2742,89 @@ fn alnum_prefix(s: &str, n: usize) -> String {
     s.chars().filter(char::is_ascii_alphanumeric).take(n).collect()
 }
 
+/// The short id a session's agent and task are named after. Codex ids start with the time, so
+/// two sessions opened close together share the first ten characters: then the whole id is used,
+/// so each session keeps its own bookmark.
+fn auto_short_id(state: &Value, sid: &str) -> String {
+    let short = alnum_prefix(sid, 10);
+    let taken_by_other = |key: &str, id: String| {
+        state.arr(key).iter().any(|x| x.at("id").as_str() == Some(id.as_str()) && x.at("sessionId").as_str() != Some(sid))
+    };
+    let provider_taken = state.arr("agents").iter().any(|a| {
+        a.s("id").starts_with("agent-auto-")
+            && a.s("id").ends_with(&format!("-{short}"))
+            && a.at("sessionId").as_str() != Some(sid)
+    });
+    if provider_taken || taken_by_other("tracks", format!("track-auto-{short}")) {
+        alnum_prefix(sid, usize::MAX)
+    } else {
+        short
+    }
+}
+
+/// Older versions named a session's agent and task after the first ten characters of its id, and
+/// two Codex sessions opened close together could end up with the same name: the rail then drew
+/// one session several times and lost the other. Give each such session back its own name.
+fn split_colliding_auto_ids(state: &mut Value) -> bool {
+    let mut changed = false;
+    for (key, prefix) in [("agents", "agent-auto-"), ("tracks", "track-auto-")] {
+        let mut first_sid: HashMap<String, String> = HashMap::new();
+        let mut renames: Vec<(usize, String, String, String)> = Vec::new();
+        for (i, x) in state.arr(key).iter().enumerate() {
+            let id = x.s("id");
+            let Some(sid) = x.at("sessionId").as_str() else { continue };
+            if !id.starts_with(prefix) || sid.is_empty() {
+                continue;
+            }
+            match first_sid.get(id) {
+                None => {
+                    first_sid.insert(id.to_string(), sid.to_string());
+                }
+                Some(first) if first != sid => {
+                    let full = alnum_prefix(sid, usize::MAX);
+                    let new_id = match id.rsplit_once('-') {
+                        Some((head, _)) => format!("{head}-{full}"),
+                        None => format!("{id}-{full}"),
+                    };
+                    renames.push((i, id.to_string(), new_id, sid.to_string()));
+                }
+                _ => {}
+            }
+        }
+        for (i, old, new_id, sid) in renames {
+            state.arr_mut(key)[i].set("id", new_id.clone());
+            if key == "agents" {
+                for t in state.arr_mut("tracks").iter_mut() {
+                    if t.at("sessionId").as_str() == Some(sid.as_str()) && t.s("ownerAgentId") == old {
+                        t.set("ownerAgentId", new_id.clone());
+                    }
+                }
+            } else {
+                let full = alnum_prefix(&sid, usize::MAX);
+                state.arr_mut(key)[i].set("lineageId", format!("lineage-auto-{full}"));
+                // Its steps get rebuilt under the new name on the next pass.
+                let msgs_sid = sid.clone();
+                for m in state.arr_mut("masterMessages").iter_mut() {
+                    if m.at("sessionId").as_str() == Some(msgs_sid.as_str()) && m.s("relatedTrackId") == old {
+                        m.set("relatedTrackId", new_id.clone());
+                    }
+                }
+            }
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Scopes a synced message to its session. Older versions used the first eight characters only,
+/// which every Codex session shares ("codex-01"): such ids still count, for their own session.
+fn scoped_message_id(sid: &str, ext: &str) -> String {
+    format!("{sid}:{ext}")
+}
+fn legacy_scoped_message_id(sid: &str, ext: &str) -> String {
+    format!("{}:{}", u16_prefix(sid, 8), ext)
+}
+
 /// Creates the master agent (if needed), the track and its first steps for a session nobody
 /// registered through MCP. Returns the new track's index.
 fn auto_upsert_passive_track(state: &mut Value, session: &Session, clock: &Clock) -> Option<usize> {
@@ -2775,7 +2858,7 @@ fn auto_upsert_passive_track(state: &mut Value, session: &Session, clock: &Clock
     };
     let is_busy = session.is_busy();
     let cwd = session.cwd.as_deref().filter(|c| !c.is_empty());
-    let short_id = alnum_prefix(sid, 10);
+    let short_id = auto_short_id(state, sid);
 
     let existing_master = state.arr("agents").iter().position(|a| {
         a.at("role").as_str() == Some("master") && a.t("sessionId") && a.at("sessionId").as_str() == Some(sid)
@@ -3054,6 +3137,9 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
 
     let mut changed = prev_sessions_json != next_sessions_value.to_string();
     state.set("harnessSessions", next_sessions_value);
+    if split_colliding_auto_ids(state) {
+        changed = true;
+    }
     let primary = next_sessions
         .iter()
         .find(|s| s.at("provider").as_str() == Some("claude"))
@@ -3260,11 +3346,12 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
         // Of this session's synced replies, keep only the last of each round (the session went
         // on working after the others), and drop tool echoes saved by older versions.
         {
-            let prefix = format!("{}:", u16_prefix(sid, 8));
+            let prefix = format!("{sid}:");
+            let legacy_prefix = format!("{}:", u16_prefix(sid, 8));
             let mine = |m: &Value| {
                 m.at("source").as_str() == Some("harness-sync")
                     && m.at("sessionId").as_str() == Some(sid)
-                    && m.s("externalId").starts_with(&prefix)
+                    && (m.s("externalId").starts_with(&prefix) || m.s("externalId").starts_with(&legacy_prefix))
             };
             let mut order: Vec<(f64, usize)> = state
                 .arr("masterMessages")
@@ -3305,14 +3392,20 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
             }
         }
         for item in &extracted {
-            let scoped_ext_id = format!("{}:{}", u16_prefix(sid, 8), item.external_id);
-            if existing_ext_ids.contains(&scoped_ext_id) || existing_ext_ids.contains(&item.external_id) {
+            let scoped_ext_id = scoped_message_id(sid, &item.external_id);
+            let legacy_ext_id = legacy_scoped_message_id(sid, &item.external_id);
+            let saved_here = |m: &Value| {
+                let ext = m.s("externalId");
+                ext == scoped_ext_id
+                    || ((ext == legacy_ext_id || ext == item.external_id) && m.at("sessionId").as_str() == Some(sid))
+            };
+            let already = existing_ext_ids.contains(&scoped_ext_id)
+                || ((existing_ext_ids.contains(&legacy_ext_id) || existing_ext_ids.contains(&item.external_id))
+                    && state.arr("masterMessages").iter().any(|m| saved_here(m)));
+            if already {
                 // A reply saved while it was still being written, or cut by an older version:
                 // keep the whole of it.
-                if let Some(saved) = state.arr_mut("masterMessages").iter_mut().find(|m| {
-                    let ext = m.s("externalId");
-                    ext == scoped_ext_id || ext == item.external_id
-                }) {
+                if let Some(saved) = state.arr_mut("masterMessages").iter_mut().find(|m| saved_here(m)) {
                     let old = saved.s("content").to_string();
                     if u16_len(&item.content) > u16_len(&old) && item.content.starts_with(js_trim(&old)) {
                         saved.set("content", item.content.clone());
@@ -4542,7 +4635,7 @@ mod tests {
         assert_eq!(alpha[0].s("content"), "Alpha final conclusion");
         assert_eq!(beta.len(), 1);
         assert_eq!(beta[0].s("content"), "Beta final conclusion");
-        assert_eq!(beta[0].s("externalId"), "sid-beta:claude-a:mb1");
+        assert_eq!(beta[0].s("externalId"), "sid-beta-222:claude-a:mb1");
         let keys: Vec<&String> = beta[0].as_object().unwrap().keys().collect();
         assert_eq!(
             keys,
@@ -4779,6 +4872,50 @@ mod tests {
 
     /// e2e test 19: zero-prompt discovery of all three providers, noise filtered.
     #[test]
+    fn two_codex_sessions_with_the_same_start_keep_their_own_bookmarks() {
+        let a = "codex-01a284f9-7a50-7df1-95db-5acc1d07109c";
+        let b = "codex-01a2883f-e5fd-7911-9fb2-35fe4abc74c8";
+        // What an older version left behind: both sessions under one name.
+        let mut state = json!({
+            "agents": [
+                {"id": "agent-auto-codex-codex01a28", "role": "master", "sessionId": a},
+                {"id": "agent-auto-codex-codex01a28", "role": "master", "sessionId": b},
+            ],
+            "tracks": [
+                {"id": "track-auto-codex01a28", "ownerAgentId": "agent-auto-codex-codex01a28", "sessionId": a},
+                {"id": "track-auto-codex01a28", "ownerAgentId": "agent-auto-codex-codex01a28", "sessionId": b},
+            ],
+            "masterMessages": [
+                {"externalId": "codex-01:codex-u:1", "sessionId": b, "relatedTrackId": "track-auto-codex01a28"},
+            ],
+        });
+        assert!(split_colliding_auto_ids(&mut state));
+        let agents: Vec<&str> = state.arr("agents").iter().map(|x| x.s("id")).collect();
+        assert_eq!(agents, ["agent-auto-codex-codex01a28", "agent-auto-codex-codex01a2883fe5fd79119fb235fe4abc74c8"]);
+        let tracks: Vec<(&str, &str)> = state.arr("tracks").iter().map(|x| (x.s("id"), x.s("ownerAgentId"))).collect();
+        assert_eq!(
+            tracks,
+            [
+                ("track-auto-codex01a28", "agent-auto-codex-codex01a28"),
+                ("track-auto-codex01a2883fe5fd79119fb235fe4abc74c8", "agent-auto-codex-codex01a2883fe5fd79119fb235fe4abc74c8"),
+            ]
+        );
+        assert_eq!(state.arr("masterMessages")[0].s("relatedTrackId"), "track-auto-codex01a2883fe5fd79119fb235fe4abc74c8");
+        assert!(!split_colliding_auto_ids(&mut state), "a second pass changes nothing");
+
+        // A new session whose start is already taken gets its whole id.
+        let mut fresh = json!({"agents": [{"id": "agent-auto-codex-codex01a28", "sessionId": a}], "tracks": []});
+        assert_eq!(auto_short_id(&fresh, b), "codex01a2883fe5fd79119fb235fe4abc74c8");
+        assert_eq!(auto_short_id(&fresh, a), "codex01a28");
+        fresh.set("agents", json!([]));
+        assert_eq!(auto_short_id(&fresh, b), "codex01a28");
+
+        // Messages are told apart by the whole session id; old ids still count for their own session.
+        assert_eq!(scoped_message_id(b, "codex-u:1"), format!("{b}:codex-u:1"));
+        assert_eq!(legacy_scoped_message_id(b, "codex-u:1"), "codex-01:codex-u:1");
+    }
+
+    #[test]
     fn passive_auto_discovery_of_three_providers() {
         let tmp = TempDir::new("auto");
         let opts = discovery_fixture(&tmp);
@@ -4847,7 +4984,7 @@ mod tests {
 
         // Messages from every provider, scoped ids.
         let ext: Vec<&str> = state.arr("masterMessages").iter().map(|m| m.s("externalId")).collect();
-        assert_eq!(ext, ["agy-conv:agy-u:1", "codex-co:codex-u:3", "codex-co:codex-a:4"]);
+        assert_eq!(ext, ["agy-conv-main-001:agy-u:1", "codex-codex-main-99:codex-u:3", "codex-codex-main-99:codex-a:4"]);
         assert!(state.arr("masterMessages")[0].get("kind").is_none());
         assert_eq!(state.arr("masterMessages")[2].s("kind"), "brief");
         assert_eq!(rx.try_iter().count(), 1);
