@@ -36,6 +36,13 @@ export const api = {
   /** Bring a session up in the app it runs in (Codex, Claude). */
   openSession: (sessionId: string) =>
     request<{ ok: boolean }>('/api/sessions/open', { method: 'POST', body: JSON.stringify({ sessionId }) }),
+  /** Ask a session to bring other agents in on its task (it leads and writes their briefs). */
+  inviteTeam: (sessionId: string, providers: string[], mode: string, note: string) =>
+    request<{ ok: boolean; team?: unknown }>('/api/teams/invite', { method: 'POST', body: JSON.stringify({ sessionId, providers, mode, note }) }),
+  setCrewRole: (sessionId: string, role: string, clear = false) =>
+    request<{ ok: boolean }>('/api/crew/role', { method: 'POST', body: JSON.stringify({ sessionId, role, by: 'user', clear }) }),
+  finishTeam: (teamId: string) =>
+    request<{ ok: boolean }>('/api/teams/finish', { method: 'POST', body: JSON.stringify({ teamId }) }),
   refreshQuota: () => request('/api/quota/refresh', { method: 'POST', body: '{}' }),
   createDepartment: (payload: {
     name: string;

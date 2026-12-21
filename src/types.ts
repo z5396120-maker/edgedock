@@ -330,6 +330,57 @@ export interface BusPeerCapability {
   mode: 'bus+wake' | 'bus-only';
 }
 
+export type TeamProvider = 'codex' | 'claude' | 'antigravity';
+export type TeamMode = 'split' | 'solo' | 'race';
+
+/** One session that joined a team: its own session, its own copy of the project. */
+export interface TeamMember {
+  id: string;
+  provider: TeamProvider;
+  sessionId?: string | null;
+  status: 'starting' | 'working' | 'idle' | 'failed' | string;
+  cwd: string;
+  branch?: string;
+  brief?: string;
+  error?: string;
+}
+
+/** Sessions working on one task together: a lead (the session it started from) and members. */
+export interface Team {
+  id: string;
+  title: string;
+  mode: TeamMode;
+  status: 'running' | 'done';
+  cwd: string;
+  sharedDir: string;
+  isGit: boolean;
+  lead: { provider: TeamProvider; sessionId: string };
+  members: TeamMember[];
+  log?: { at: string; text: string }[];
+  createdAt: string;
+}
+
+/** What one session says its role is right now (or what you set on the rail). */
+export interface CrewRole {
+  role: string;
+  doing?: string;
+  /** Session id (or name) it waits on. */
+  waitingOn?: string;
+  by?: 'agent' | 'user';
+  at?: string;
+}
+
+/** One hand-off between sessions of a crew, for the rail to animate. */
+export interface CrewEvent {
+  id: string;
+  at: string;
+  from: string;
+  /** A session id, or "all". */
+  to: string;
+  kind: 'msg' | 'review' | 'report';
+  label: string;
+}
+
 export interface WorkspaceState {
   projectName: string;
   llmConfig: LLMConfig;
@@ -348,6 +399,9 @@ export interface WorkspaceState {
   quotaBalanceEnabled?: boolean;
   harnessSession?: HarnessSession | null;
   harnessSessions?: HarnessSession[];
+  teams?: Team[];
+  crewRoles?: Record<string, CrewRole>;
+  crewEvents?: CrewEvent[];
   pendingAlignment?: PendingAlignment | null;
 }
 

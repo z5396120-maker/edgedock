@@ -3517,7 +3517,7 @@ fn is_executable_file(path: &str) -> bool {
 }
 
 /// First executable `claude` on `PATH`, with `~/.local/bin` tried first when it is not listed.
-fn find_claude_bin(home: &str) -> Option<String> {
+pub(crate) fn find_claude_bin(home: &str) -> Option<String> {
     let path_var = std::env::var("PATH").unwrap_or_default();
     let mut dirs: Vec<String> = path_var.split(':').filter(|d| !d.is_empty()).map(str::to_string).collect();
     let local_bin = node_join(&node_join(home, ".local"), "bin");
@@ -3836,7 +3836,7 @@ fn run_forward_cli(bin: &str, args: &[&str], cwd: Option<&str>, timeout_ms: u64)
 /// A long turn (a review, a build) must not be cut off half way.
 const FORWARD_CLI_TIMEOUT_MS: u64 = 30 * 60_000;
 
-fn find_agent_cli(names: &[&str], extra: &[String]) -> Option<String> {
+pub(crate) fn find_agent_cli(names: &[&str], extra: &[String]) -> Option<String> {
     let path_var = std::env::var("PATH").unwrap_or_default();
     for name in names {
         for dir in path_var.split(':').filter(|d| !d.is_empty()) {

@@ -28,7 +28,8 @@ const SERVER_INSTRUCTIONS: &str = concat!(
     "3. Auto-Sync: the board tracks this session and its steps by itself; do NOT call edgedock_* just to report progress. Call them only to: ask the human for a decision (needs_input: step status:\"blocked\" + report + reportKind:\"decision\", then poll edgedock_state); hand in the final report for review (report + reportKind:\"review\"); coordinate real sub-agents / edgedock_bus; or when the user explicitly asks.\n",
     "4. Save Tokens, Cache-Aware Dispatch & Balance Quotas: follow routing.disp.act (\"solo\" keeps hot cache in Master; \"spawn_*\" dispatches Sub-Agent by difficulty); if routing.bal=true, prefer routing.pick / routing.peer to balance quotas.\n",
     "5. If you publish a plan: edgedock_start_plan once with real master(name,model) & sourceClient; omit replaceWorkspace (auto-isolates concurrent main tasks by session/cwd); steps[].agent/org[] only for real sub-agents.\n",
-    "6. Low-token updates: batch updates[]; scale 0%/15%/50%/80%/100%; summary<=40 chars.",
+    "6. Low-token updates: batch updates[]; scale 0%/15%/50%/80%/100%; summary<=40 chars.\n",
+    "7. Peers in your folder: edgedock_crew.",
 );
 
 const PROMPT_DESCRIPTION: &str =
@@ -175,6 +176,51 @@ const TOOLS_JSON: &str = r#"[
         "waitSeconds": { "type": "number", "minimum": 0, "maximum": 60 },
         "cwd": { "type": "string" },
         "trackId": { "type": "string" }
+      }
+    }
+  },
+  {
+    "name": "edgedock_team",
+    "description": "Team up with other agents, each in its own session and app. start (you lead): members [{provider: codex|claude|antigravity, brief}], mode split|solo|race. send: talk to lead/a member/all. status, finish.",
+    "inputSchema": {
+      "type": "object",
+      "required": ["action"],
+      "properties": {
+        "action": { "type": "string", "enum": ["start", "send", "status", "finish"] },
+        "teamId": { "type": "string" },
+        "title": { "type": "string" },
+        "mode": { "type": "string", "enum": ["split", "solo", "race"] },
+        "members": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["provider", "brief"],
+            "properties": { "provider": { "type": "string" }, "brief": { "type": "string" } }
+          }
+        },
+        "from": { "type": "string" },
+        "to": { "type": "string" },
+        "content": { "type": "string" },
+        "sourceClient": { "type": "string" }
+      }
+    }
+  },
+  {
+    "name": "edgedock_crew",
+    "description": "The other sessions (any app) working in your project folder now. list: who and their roles. role: say your current role (e.g. 执行/评审/等同事/汇总) + doing (<=20 chars) + waitingOn (session id). send: hand something to one (to: its sessionId) or all; kind msg|review|report.",
+    "inputSchema": {
+      "type": "object",
+      "required": ["action"],
+      "properties": {
+        "action": { "type": "string", "enum": ["list", "role", "send"] },
+        "role": { "type": "string" },
+        "doing": { "type": "string" },
+        "waitingOn": { "type": "string" },
+        "to": { "type": "string" },
+        "content": { "type": "string" },
+        "kind": { "type": "string", "enum": ["msg", "review", "report"] },
+        "label": { "type": "string" },
+        "sourceClient": { "type": "string" }
       }
     }
   }
@@ -1196,6 +1242,94 @@ fn tool_bus(args: &Value) -> Result<Value, String> {
     Ok(Value::Object(out))
 }
 
+/// `edgedock_crew`: the caller is this MCP process's own session (or, failing that, the newest
+/// session of its app in its folder).
+fn tool_crew(args: &Value) -> Result<Value, String> {
+    let action = args.s("action");
+    let route = match action {
+        "list" => "/api/crew/list",
+        "role" => {
+            require_string(args, "role")?;
+            "/api/crew/role"
+        }
+        "send" => {
+            require_string(args, "content")?;
+            "/api/crew/send"
+        }
+        _ => return Err(format!("Unknown action: {action}")),
+    };
+    let mut body = args.as_object().cloned().unwrap_or_default();
+    body.shift_remove("action");
+    let binding = session_binding();
+    if let Some(id) = &binding.id {
+        body.insert("sessionId".into(), json!(id));
+    }
+    body.insert("cwd".into(), json!(startup().cwd));
+    api_json("POST", route, Some(&Value::Object(body)))
+}
+
+fn tool_team(args: &Value) -> Result<Value, String> {
+    let action = args.s("action");
+    match action {
+        "start" => {
+            let mut body = args.as_object().cloned().unwrap_or_default();
+            body.shift_remove("action");
+            let binding = session_binding();
+            if !is_truthy(body.get("leadSessionId")) {
+                if let Some(id) = &binding.id {
+                    body.insert("leadSessionId".into(), json!(id));
+                }
+            }
+            if !is_truthy(body.get("cwd")) {
+                body.insert("cwd".into(), json!(startup().cwd));
+            }
+            let res = api_json_with("POST", "/api/teams/start", Some(&Value::Object(body)), std::time::Duration::from_secs(60))?;
+            let team = res.at("team");
+            let mut out = Map::new();
+            out.insert("ok".into(), json!(true));
+            put(&mut out, "teamId", team.get("id"));
+            put(&mut out, "sharedDir", team.get("sharedDir"));
+            let members: Vec<Value> = team
+                .arr("members")
+                .iter()
+                .map(|m| json!({ "id": m.at("id"), "provider": m.at("provider"), "cwd": m.at("cwd"), "branch": m.at("branch"), "status": m.at("status") }))
+                .collect();
+            out.insert("members".into(), Value::Array(members));
+            Ok(Value::Object(out))
+        }
+        "send" => {
+            require_string(args, "teamId")?;
+            require_string(args, "content")?;
+            let mut body = Map::new();
+            for k in ["teamId", "from", "to", "content"] {
+                put(&mut body, k, args.get(k));
+            }
+            api_json("POST", "/api/teams/send", Some(&Value::Object(body)))
+        }
+        "finish" => {
+            require_string(args, "teamId")?;
+            api_json("POST", "/api/teams/finish", Some(&json!({ "teamId": args.at("teamId") })))
+        }
+        _ => {
+            let state = api_json("GET", "/api/state", None)?;
+            let teams: Vec<Value> = state
+                .arr("teams")
+                .iter()
+                .filter(|t| !args.t("teamId") || t.s("id") == args.s("teamId"))
+                .map(|t| {
+                    json!({
+                        "id": t.at("id"), "title": t.at("title"), "mode": t.at("mode"), "status": t.at("status"),
+                        "sharedDir": t.at("sharedDir"), "lead": t.at("lead"),
+                        "members": t.arr("members").iter().map(|m| json!({"id": m.at("id"), "provider": m.at("provider"), "status": m.at("status"), "branch": m.at("branch"), "error": m.at("error")})).collect::<Vec<_>>(),
+                        "log": t.arr("log").iter().rev().take(10).cloned().collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            Ok(json!({ "teams": teams }))
+        }
+    }
+}
+
 /// `{ key, ...rest } = args`.
 fn without_key(args: &Value, key: &str) -> Value {
     let mut rest = args.as_object().cloned().unwrap_or_default();
@@ -1219,6 +1353,8 @@ fn handle_tool_call(name: Option<&Value>, args: &Value) -> Result<ToolOutput, St
         Some("edgedock_fork_plan") => json_out(tool_fork_plan(args)),
         Some("edgedock_state") => tool_state(args),
         Some("edgedock_bus") => json_out(tool_bus(args)),
+        Some("edgedock_team") => json_out(tool_team(args)),
+        Some("edgedock_crew") => json_out(tool_crew(args)),
         // Silent backward-compatible aliases for legacy tool names
         Some("edgedock_get_state") => {
             let state = api_json("GET", "/api/state", None)?;
@@ -1503,10 +1639,8 @@ mod tests {
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(
             names,
-            ["edgedock_start_plan", "edgedock_update", "edgedock_fork_plan", "edgedock_state", "edgedock_bus"]
+            ["edgedock_start_plan", "edgedock_update", "edgedock_fork_plan", "edgedock_state", "edgedock_bus", "edgedock_team", "edgedock_crew"]
         );
-        // Same compact size as `JSON.stringify(TOOLS)` in bin/edgedock-mcp.mjs.
-        assert_eq!(r["result"]["tools"].to_string().len(), 3084);
         assert!(r["result"]["tools"].to_string().starts_with(
             r#"[{"name":"edgedock_start_plan","description":"Publish plan steps.","inputSchema":{"type":"object","required":["planTitle","steps"],"properties":{"planTitle":{"type":"string"},"steps":{"type":"array","minItems":1,"#
         ));

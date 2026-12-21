@@ -334,6 +334,9 @@ export default function App() {
             quotaBalanceEnabled={Boolean(state.quotaBalanceEnabled)}
             harnessSession={state.harnessSession || null}
             harnessSessions={state.harnessSessions || []}
+            teams={state.teams || []}
+            crewRoles={state.crewRoles || {}}
+            crewEvents={state.crewEvents || []}
             onToggleQuotaBalance={async () => {
               await api.toggleQuotaBalance();
             }}

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { api } from '../api';
 import { MessageText } from './MessageText';
 import { QuestionCard } from './QuestionCard';
+import { CrewStrip, type CrewSeat } from './CrewStrip';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -32,6 +33,7 @@ import {
   Settings,
   Bell,
   BellOff,
+  Users,
 } from 'lucide-react';
 import {
   AGENT_STATUS_LABEL,
@@ -47,6 +49,10 @@ import {
   type NotificationItem,
   type RevisionEvent,
   type Task,
+  type Team,
+  type CrewRole,
+  type CrewEvent,
+  type TeamProvider,
   type Track,
   type UiSkin,
   indexQuotasByModel,
@@ -80,6 +86,9 @@ interface SideDockWidgetProps {
   quotaBalanceEnabled?: boolean;
   harnessSession?: HarnessSession | null;
   harnessSessions?: HarnessSession[];
+  teams?: Team[];
+  crewRoles?: Record<string, CrewRole>;
+  crewEvents?: CrewEvent[];
   onToggleQuotaBalance?: () => Promise<void>;
   onChangeDockState: (state: DockState) => void;
   onToggleSide: () => void;
@@ -353,6 +362,27 @@ function clientOf(m: { name: string; model: string }) {
   return { text: 'CC', cls: 'claude', name: 'Claude', glyph: 'C' };
 }
 
+/** A session that wrote nothing for this long leaves its crew. */
+const CREW_ACTIVE_MS = 2 * 60 * 60 * 1000;
+type TabTone = 'error' | 'alert' | 'running' | 'done';
+/** A crew's bookmark shows the most urgent of its members' states. */
+function crewTone(tones: string[]): TabTone {
+  for (const t of ['error', 'alert', 'running'] as const) if (tones.includes(t)) return t;
+  return 'done';
+}
+function crewStatus(states: { tone: string; asking: boolean; approving: boolean }[]): string {
+  const n = states.length;
+  const waiting = states.filter((x) => x.tone === 'alert' || x.tone === 'error').length;
+  const running = states.filter((x) => x.tone === 'running').length;
+  return [
+    tr(`${n} 个会话`, `${n} sessions`),
+    waiting ? tr(`${waiting} 个等你`, `${waiting} waiting for you`) : '',
+    running ? tr(`${running} 个在干活`, `${running} working`) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 /** What a rail bookmark is doing, as far as sounds care. */
 type DockSoundKind = 'error' | 'attention' | 'review' | 'running' | 'idle';
 type DockSound = 'error' | 'attention' | 'done';
@@ -446,6 +476,9 @@ export function SideDockWidget({
   quotaBalanceEnabled = false,
   harnessSession = null,
   harnessSessions = [],
+  teams = [],
+  crewRoles = {},
+  crewEvents = [],
   onToggleQuotaBalance,
   onChangeDockState,
   onToggleSide,
@@ -478,6 +511,18 @@ export function SideDockWidget({
     }
   }, [doneSteps]);
   const [submitting, setSubmitting] = useState(false);
+  // "拉人协作": bring other agents in on the open session's task.
+  const [teamFormOpen, setTeamFormOpen] = useState(false);
+  const [teamPick, setTeamPick] = useState<TeamProvider[]>([]);
+  const [teamMode, setTeamMode] = useState<'split' | 'solo' | 'race'>('split');
+  const [teamNote, setTeamNote] = useState('');
+  const [teamSending, setTeamSending] = useState(false);
+  const [teamNotice, setTeamNotice] = useState<string | null>(null);
+  // Who can be pulled in: the other two apps (a session doesn't pull in its own kind).
+  const teamCandidates = (sid?: string): TeamProvider[] => {
+    const own: TeamProvider = (sid || '').startsWith('codex-') ? 'codex' : (sid || '').startsWith('agy-') ? 'antigravity' : 'claude';
+    return (['codex', 'claude', 'antigravity'] as TeamProvider[]).filter((p) => p !== own);
+  };
   const [selectedMasterId, setSelectedMasterId] = useState<string | null>(null);
   const [expandedTracks, setExpandedTracks] = useState<Record<string, boolean>>({});
   const [showHistoryStages, setShowHistoryStages] = useState(false);
@@ -751,9 +796,14 @@ export function SideDockWidget({
     const at =
       Date.parse(hs?.updatedAt || '') ||
       Math.max(Date.parse(m.lastActivityAt || '') || 0, Date.parse(tr?.updatedAt || '') || 0, Date.parse(m.createdAt || '') || 0);
-    return { title, folder: cwd.split('/').filter(Boolean).pop() || '', at };
+    return { title, folder: cwd.split('/').filter(Boolean).pop() || '', cwd, at };
   };
   const lastActive = (m: Agent) => sessionInfo(m).at;
+  /** The running team a session leads or belongs to. */
+  const teamOf = (sid?: string | null): Team | undefined =>
+    sid
+      ? teams.find((t) => t.status === 'running' && (t.lead.sessionId === sid || t.members.some((mem) => mem.sessionId === sid)))
+      : undefined;
   const pinnedMasters = railPrefs.pinned
     .map((id) => effectiveMasters.find((m) => m.id === id))
     .filter((m): m is Agent => Boolean(m));
@@ -766,6 +816,72 @@ export function SideDockWidget({
     .sort((a, b) => lastActive(b) - lastActive(a))
     .slice(0, RAIL_AUTO_MAX);
   let railIds = [...pinnedMasters, ...autoMasters].map((m) => m.id);
+  // A team's members sit right below its lead, so the sessions of one task read as one group.
+  const masterOfSession = (sid?: string | null) => (sid ? effectiveMasters.find((m) => m.sessionId === sid) : undefined);
+  for (const team of teams.filter((t) => t.status === 'running')) {
+    const lead = masterOfSession(team.lead.sessionId);
+    if (!lead || !railIds.includes(lead.id)) continue;
+    const memberIds = team.members
+      .map((mem) => masterOfSession(mem.sessionId)?.id)
+      .filter((id): id is string => Boolean(id) && !railPrefs.hidden.includes(id as string));
+    railIds = railIds.filter((id) => !memberIds.includes(id));
+    railIds.splice(railIds.indexOf(lead.id) + 1, 0, ...memberIds);
+  }
+  // Crews: the sessions on the rail that work in one project folder right now (or on one
+  // running team) share one bookmark, whichever app each runs in. Each session stays its own
+  // avatar inside it, two of the same app included.
+  const crewKeyOf = (m: Agent): string | null => {
+    const team = teamOf(m.sessionId);
+    if (team) return `team:${team.id}`;
+    const cwd = sessionInfo(m).cwd.replace(/\/+$/, '');
+    if (!cwd) return null;
+    const live =
+      m.status === 'working' ||
+      m.status === 'waiting_human' ||
+      Boolean(m.pendingApproval || m.pendingQuestion) ||
+      nowMs - lastActive(m) < CREW_ACTIVE_MS;
+    if (!live) return null;
+    const t = teams.find((x) => x.status === 'running' && x.cwd.replace(/\/+$/, '') === cwd);
+    return t ? `team:${t.id}` : `cwd:${cwd}`;
+  };
+  const crewByKey = new Map<string, Agent[]>();
+  for (const id of railIds) {
+    const m = effectiveMasters.find((x) => x.id === id);
+    const key = m ? crewKeyOf(m) : null;
+    if (m && key) crewByKey.set(key, [...(crewByKey.get(key) || []), m]);
+  }
+  /** Crew of each member, avatars in a steady order (a team's lead first, then by start). */
+  const crewOfMember = new Map<string, Agent[]>();
+  const crewKeyOfMember = new Map<string, string>();
+  for (const [key, list] of crewByKey) {
+    if (list.length < 2) continue;
+    const team = key.startsWith('team:') ? teams.find((t) => `team:${t.id}` === key) : undefined;
+    const sorted = [...list].sort((a, b) => {
+      const la = team && team.lead.sessionId === a.sessionId ? 0 : 1;
+      const lb = team && team.lead.sessionId === b.sessionId ? 0 : 1;
+      return la - lb || Date.parse(a.createdAt || '') - Date.parse(b.createdAt || '') || a.id.localeCompare(b.id);
+    });
+    for (const x of list) {
+      crewOfMember.set(x.id, sorted);
+      crewKeyOfMember.set(x.id, key);
+    }
+  }
+  // The crew's bookmark takes the place of whichever member sits highest on the rail.
+  const crewOfRep = new Map<string, Agent[]>();
+  railIds = railIds.filter((id) => {
+    const crew = crewOfMember.get(id);
+    if (!crew) return true;
+    const first = railIds.find((x) => crewOfMember.get(x) === crew);
+    if (first !== id) return false;
+    crewOfRep.set(id, crew);
+    return true;
+  });
+  /** What a crew is called: its team's title, else its project folder. */
+  const crewTitle = (crew: Agent[]) => {
+    const key = crewKeyOfMember.get(crew[0].id) || '';
+    const team = key.startsWith('team:') ? teams.find((t) => `team:${t.id}` === key) : undefined;
+    return team?.title || key.replace(/^cwd:/, '').split('/').filter(Boolean).pop() || sessionInfo(crew[0]).title;
+  };
   // While the pointer is on the rail or a chat is open, nothing jumps: keep the order the
   // user is looking at and only drop or append what came and went.
   if (hoveredTab !== null || dockState === 'expanded') {
@@ -808,6 +924,117 @@ export function SideDockWidget({
     updateRail((p) => ({ ...p, pinned: p.pinned.filter((x) => x !== id), hidden: [...p.hidden.filter((x) => x !== id), id] }));
   const restoreToRail = (id: string) =>
     updateRail((p) => ({ ...p, pinned: [...p.pinned.filter((x) => x !== id), id], hidden: p.hidden.filter((x) => x !== id) }));
+
+  /** Everything a bookmark shows about one session: its tone (ring colour), status line, steps. */
+  const tabState = (m: Agent) => {
+          const scope = getMasterScope(m);
+          const client = clientOf(m);
+          const primaryTrack =
+            scope.mActiveTracks.find((tr) => tr.status === 'needs_input' || tr.status === 'running') ||
+            [...scope.mActiveTracks].sort(
+              (a, b) => Date.parse(b.updatedAt || b.createdAt || '') - Date.parse(a.updatedAt || a.createdAt || '')
+            )[0];
+          const current = scope.mTasks.filter((task) => scope.mCurrentStageIds?.has(task.trackId));
+          const doneTasks = current.filter((t) => t.status === 'done').length;
+          const totalTasks = current.length;
+          const hasError = scope.mTasks.some((t) => t.status === 'blocked');
+          // A review card counts only while it is the latest thing its session touched: once the
+          // same session has worked on another task since, the old card is not waiting on you.
+          const sessionOf = (tr: (typeof scope.mActiveTracks)[number]) =>
+            (tr as { sessionId?: string; harnessSession?: { sessionId?: string } }).sessionId ||
+            (tr as { harnessSession?: { sessionId?: string } }).harnessSession?.sessionId ||
+            '';
+          const outdated = (tr: (typeof scope.mActiveTracks)[number]) =>
+            sessionOf(tr) !== '' &&
+            tracks.some(
+              (other) =>
+                other.id !== tr.id &&
+                sessionOf(other as typeof tr) === sessionOf(tr) &&
+                Date.parse(other.updatedAt || other.createdAt || '') > Date.parse(tr.updatedAt || tr.createdAt || '')
+            );
+          const needsReview = scope.mActiveTracks.some((tr) => tr.status === 'review_ready' && !outdated(tr));
+          // A master bound to a live session is running only while that session is busy;
+          // a step left "running" by a session that went quiet does not count.
+          // Only the newest task of a session carries its live state; older ones keep a snapshot.
+          const sessionBusy = scope.mActiveTracks.some(
+            (tr) => !outdated(tr) && (tr as { harnessSession?: { status?: string } }).harnessSession?.status === 'busy'
+          );
+          const isRunning = m.sessionId ? m.status === 'working' || sessionBusy : scope.mIsWorking;
+          const asking = Boolean(m.pendingQuestion);
+          const confirming = !m.pendingApproval && m.status === 'working' && Boolean(m.activity?.confirmInApp);
+          const approving = Boolean(m.pendingApproval) || confirming;
+          const tone = hasError ? 'error' : asking || approving || scope.mHasAlert ? 'alert' : isRunning ? 'running' : needsReview ? 'alert' : 'done';
+          const soundKind: DockSoundKind = hasError ? 'error' : asking || approving || scope.mHasAlert ? 'attention' : isRunning ? 'running' : needsReview ? 'review' : 'idle';
+          const statusText = hasError
+            ? tr('出错 / 卡住', 'Error / stuck')
+            : asking
+            ? tr('等你回答选择题', 'Waiting for your answer')
+            : confirming
+            ? tr('等你在 Claude 里确认电脑控制', 'Confirm computer control in Claude')
+            : approving
+            ? m.pendingApproval?.id
+              ? tr('等你批准（点开就能批）', 'Waiting for your approval (open to approve)')
+              : tr('等你在原 app 批准', 'Waiting for your approval in the app')
+            : scope.mHasAlert
+            ? tr('等你回复', 'Waiting for your reply')
+            : isRunning
+            ? tr('进行中', 'Working')
+            : needsReview
+            ? tr('等你验收', 'Ready for review')
+            : isRunning
+            ? tr('进行中', 'Working')
+            : totalTasks > 0 && doneTasks === totalTasks
+            ? tr('已完成', 'Done')
+            : lastActive(m)
+            ? tr(
+                `空闲 · 最后活动 ${formatAgo(new Date(lastActive(m)).toISOString(), nowMs)}`,
+                `Idle · active ${formatAgo(new Date(lastActive(m)).toISOString(), nowMs)}`
+              )
+            : tr('空闲', 'Idle');
+          const runningSubs = scope.mSubs.filter(
+            (sub) => sub.lifecycle !== 'closed' && sub.status === 'working'
+          ).length;
+          return { scope, client, primaryTrack, doneTasks, totalTasks, tone, soundKind, statusText, runningSubs, isRunning, asking, approving };
+  };
+
+  /** The avatars of the open session's crew, if it works with others right now. */
+  const openCrew = master ? crewOfMember.get(master.id) : undefined;
+  const crewSeats: CrewSeat[] = (openCrew || []).map((x) => {
+    const st = tabState(x);
+    const sid = x.sessionId || '';
+    const role = crewRoles[sid];
+    const app = clientOf(x).cls as CrewSeat['app'];
+    const sameApp = (openCrew || []).filter((y) => clientOf(y).cls === app);
+    const team = teamOf(sid);
+    const waiting = Boolean(role?.waitingOn) || /等|wait/i.test(role?.role || '');
+    const state: CrewSeat['state'] =
+      st.tone === 'alert' || st.tone === 'error' ? 'ask' : st.tone === 'running' ? 'work' : waiting ? 'wait' : 'done';
+    const fallbackRole =
+      team && team.lead.sessionId === sid
+        ? tr('组长', 'Lead')
+        : state === 'ask'
+        ? tr('等你', 'Needs you')
+        : state === 'work'
+        ? tr('在干活', 'Working')
+        : tr('空闲', 'Idle');
+    // A reported "doing" goes stale once the session has moved on since.
+    const fresh = role?.doing && Date.parse(role.at || '') >= lastActive(x) - 10 * 60 * 1000;
+    const doing =
+      state === 'ask'
+        ? st.statusText
+        : (fresh && role?.doing) || (state === 'work' && x.activity?.text) || sessionInfo(x).title;
+    return {
+      id: x.id,
+      sessionId: sid,
+      app,
+      num: sameApp.length > 1 ? sameApp.indexOf(x) + 1 : undefined,
+      state,
+      role: role?.role || fallbackRole,
+      roleByUser: role?.by === 'user',
+      doing,
+      name: sessionInfo(x).title,
+    };
+  });
 
   // Resolve the EXACT bound live session & scoped messages for the currently selected Main Thread
   const currentPrimaryTrack =
@@ -1551,7 +1778,7 @@ export function SideDockWidget({
                 ? 'running'
                 : 'done';
             return (
-            <section className="bookmark-popover master-chat-subcard">
+            <section className={`bookmark-popover master-chat-subcard ${openCrew ? 'has-crew' : ''}`}>
               <div className="chat-head">
                 {/* The same icon and ring as this session's bookmark, so the two read as one. */}
                 <span
@@ -1587,6 +1814,19 @@ export function SideDockWidget({
                     </button>
                   );
                 })()}
+                {master?.sessionId && !teamOf(master.sessionId) && (
+                  <button
+                    className={`chat-head-btn ${teamFormOpen ? 'is-on' : ''}`}
+                    title={tr('把 Codex / Claude / Antigravity 拉进来一起做这个任务', 'Bring Codex / Claude / Antigravity in on this task')}
+                    onClick={() => {
+                      setTeamPick(teamCandidates(master.sessionId));
+                      setTeamNotice(null);
+                      setTeamFormOpen((v) => !v);
+                    }}
+                  >
+                    <Users size={11} /> {tr('拉人协作', 'Team up')}
+                  </button>
+                )}
                 <button
                   className="chat-head-btn"
                   disabled={submitting}
@@ -1604,6 +1844,144 @@ export function SideDockWidget({
                 </button>
               </div>
 
+              {openCrew && (
+                <CrewStrip
+                  seats={crewSeats}
+                  selectedId={master?.id || null}
+                  events={crewEvents}
+                  onSelect={(id) => {
+                    if (id === master?.id) return;
+                    setSelectedMasterId(id);
+                    setShowHistoryStages(false);
+                    onSelectTrack(null);
+                  }}
+                  onSetRole={(sid, role) => void api.setCrewRole(sid, role || '', role === null).catch(() => undefined)}
+                />
+              )}
+              {teamFormOpen && master?.sessionId && !teamOf(master.sessionId) && (
+                <div className="team-form">
+                  <div className="team-form-label">{tr('拉谁进来', 'Who joins')}</div>
+                  <div className="team-form-row">
+                    {teamCandidates(master.sessionId).map((p) => (
+                      <label key={p} className={`team-chip ${teamPick.includes(p) ? 'is-on' : ''}`}>
+                        <input
+                          type="checkbox"
+                          checked={teamPick.includes(p)}
+                          onChange={() => setTeamPick((cur) => (cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p]))}
+                        />
+                        <img src={`/app-icons/${p === 'antigravity' ? 'agy' : p}.png`} alt="" draggable={false} />
+                        {p === 'codex' ? 'Codex' : p === 'claude' ? 'Claude' : 'Antigravity'}
+                      </label>
+                    ))}
+                  </div>
+                  <div className="team-form-label">{tr('怎么合作', 'How')}</div>
+                  <div className="team-form-row">
+                    {(
+                      [
+                        ['split', tr('分工合作', 'Split the work')],
+                        ['solo', tr('各干各的', 'Each on their own')],
+                        ['race', tr('都做一遍再讨论', 'All do it, then agree')],
+                      ] as const
+                    ).map(([mode, text]) => (
+                      <label key={mode} className={`team-chip ${teamMode === mode ? 'is-on' : ''}`}>
+                        <input type="radio" name="team-mode" checked={teamMode === mode} onChange={() => setTeamMode(mode)} />
+                        {text}
+                      </label>
+                    ))}
+                  </div>
+                  <textarea
+                    className="team-form-note-input"
+                    rows={2}
+                    value={teamNote}
+                    placeholder={tr('补充说明（可不填），比如谁重点做什么', 'Anything to add (optional), e.g. who focuses on what')}
+                    onChange={(e) => setTeamNote(e.target.value)}
+                  />
+                  <div className="team-form-actions">
+                    <span className="team-form-hint">
+                      {tr('这个会话当组长：它写好分工后，组员会在各自的 App 里开出新会话。', 'This session leads: once it writes the briefs, each member opens a new session in its own app.')}
+                    </span>
+                    <button className="chat-head-btn" onClick={() => setTeamFormOpen(false)}>
+                      {tr('取消', 'Cancel')}
+                    </button>
+                    <button
+                      className="chat-head-btn is-primary"
+                      disabled={teamSending || teamPick.length === 0}
+                      onClick={async () => {
+                        setTeamSending(true);
+                        setTeamNotice(null);
+                        try {
+                          await api.inviteTeam(master.sessionId!, teamPick, teamMode, teamNote);
+                          setTeamNote('');
+                          setTeamFormOpen(false);
+                        } catch (err) {
+                          setTeamNotice(err instanceof Error ? err.message : String(err));
+                        } finally {
+                          setTeamSending(false);
+                        }
+                      }}
+                    >
+                      {teamSending ? tr('正在开组…', 'Starting the team…') : tr('发起', 'Start')}
+                    </button>
+                  </div>
+                  {teamNotice && <div className="team-form-error">{teamNotice}</div>}
+                </div>
+              )}
+              {master?.sessionId && teamOf(master.sessionId) && (() => {
+                const team = teamOf(master.sessionId)!;
+                const people = [
+                  { key: 'lead', name: tr('组长', 'Lead'), provider: team.lead.provider, sessionId: team.lead.sessionId, status: 'lead', branch: '', error: '' },
+                  ...team.members.map((mem) => ({
+                    key: mem.id,
+                    name: mem.id,
+                    provider: mem.provider,
+                    sessionId: mem.sessionId || '',
+                    status: mem.status,
+                    branch: mem.branch || '',
+                    error: mem.error || '',
+                  })),
+                ];
+                const statusText: Record<string, string> = {
+                  starting: tr('启动中', 'Starting'),
+                  working: tr('工作中', 'Working'),
+                  idle: tr('本轮完成', 'Turn done'),
+                  failed: tr('没启动成功', 'Failed'),
+                };
+                const modeText = team.mode === 'race' ? tr('都做一遍再讨论', 'All do it, then agree') : team.mode === 'solo' ? tr('各干各的', 'Each on their own') : tr('分工合作', 'Split the work');
+                return (
+                  <div className="team-strip">
+                    <div className="team-strip-head">
+                      <Users size={12} />
+                      <span className="team-strip-title" title={team.sharedDir}>
+                        {tr('协作组', 'Team')} · {team.title} · {modeText}
+                      </span>
+                      {team.lead.sessionId === master.sessionId && (
+                        <button className="team-strip-end" onClick={() => void api.finishTeam(team.id).catch(() => undefined)}>
+                          {tr('结束协作', 'End team')}
+                        </button>
+                      )}
+                    </div>
+                    {!openCrew && <div className="team-strip-people">
+                      {people.map((pp) => {
+                        const target = masterOfSession(pp.sessionId);
+                        const isMe = pp.sessionId === master.sessionId;
+                        return (
+                          <button
+                            key={pp.key}
+                            className={`team-person is-${pp.status} ${isMe ? 'is-me' : ''}`}
+                            disabled={!target || isMe}
+                            title={[pp.branch && tr(`分支 ${pp.branch}`, `Branch ${pp.branch}`), pp.error].filter(Boolean).join('\n') || undefined}
+                            onClick={() => target && toggleBookmark(target.id)}
+                          >
+                            <img src={`/app-icons/${pp.provider === 'antigravity' ? 'agy' : pp.provider}.png`} alt="" draggable={false} />
+                            <span>{pp.name}</span>
+                            {pp.status !== 'lead' && <em>{statusText[pp.status] || pp.status}</em>}
+                          </button>
+                        );
+                      })}
+                    </div>}
+                  </div>
+                );
+              })()}
               <div className="chat-fold-area">
             <button type="button" className="dock-fold-line" aria-expanded={showSteps} onClick={() => setShowSteps((v) => !v)}>
               <span className="dock-section-title">{tr('当前进度', 'Progress')}</span>
@@ -2340,79 +2718,23 @@ export function SideDockWidget({
         }}
       >
         {orderedMasters.map((m) => {
-          const scope = getMasterScope(m);
-          const client = clientOf(m);
-          const primaryTrack =
-            scope.mActiveTracks.find((tr) => tr.status === 'needs_input' || tr.status === 'running') ||
-            [...scope.mActiveTracks].sort(
-              (a, b) => Date.parse(b.updatedAt || b.createdAt || '') - Date.parse(a.updatedAt || a.createdAt || '')
-            )[0];
-          const current = scope.mTasks.filter((task) => scope.mCurrentStageIds?.has(task.trackId));
-          const doneTasks = current.filter((t) => t.status === 'done').length;
-          const totalTasks = current.length;
-          const hasError = scope.mTasks.some((t) => t.status === 'blocked');
-          // A review card counts only while it is the latest thing its session touched: once the
-          // same session has worked on another task since, the old card is not waiting on you.
-          const sessionOf = (tr: (typeof scope.mActiveTracks)[number]) =>
-            (tr as { sessionId?: string; harnessSession?: { sessionId?: string } }).sessionId ||
-            (tr as { harnessSession?: { sessionId?: string } }).harnessSession?.sessionId ||
-            '';
-          const outdated = (tr: (typeof scope.mActiveTracks)[number]) =>
-            sessionOf(tr) !== '' &&
-            tracks.some(
-              (other) =>
-                other.id !== tr.id &&
-                sessionOf(other as typeof tr) === sessionOf(tr) &&
-                Date.parse(other.updatedAt || other.createdAt || '') > Date.parse(tr.updatedAt || tr.createdAt || '')
-            );
-          const needsReview = scope.mActiveTracks.some((tr) => tr.status === 'review_ready' && !outdated(tr));
-          // A master bound to a live session is running only while that session is busy;
-          // a step left "running" by a session that went quiet does not count.
-          // Only the newest task of a session carries its live state; older ones keep a snapshot.
-          const sessionBusy = scope.mActiveTracks.some(
-            (tr) => !outdated(tr) && (tr as { harnessSession?: { status?: string } }).harnessSession?.status === 'busy'
-          );
-          const isRunning = m.sessionId ? m.status === 'working' || sessionBusy : scope.mIsWorking;
-          const asking = Boolean(m.pendingQuestion);
-          const confirming = !m.pendingApproval && m.status === 'working' && Boolean(m.activity?.confirmInApp);
-          const approving = Boolean(m.pendingApproval) || confirming;
-          const tone = hasError ? 'error' : asking || approving || scope.mHasAlert ? 'alert' : isRunning ? 'running' : needsReview ? 'alert' : 'done';
-          soundKinds[m.id] = hasError ? 'error' : asking || approving || scope.mHasAlert ? 'attention' : isRunning ? 'running' : needsReview ? 'review' : 'idle';
-          const statusText = hasError
-            ? tr('出错 / 卡住', 'Error / stuck')
-            : asking
-            ? tr('等你回答选择题', 'Waiting for your answer')
-            : confirming
-            ? tr('等你在 Claude 里确认电脑控制', 'Confirm computer control in Claude')
-            : approving
-            ? m.pendingApproval?.id
-              ? tr('等你批准（点开就能批）', 'Waiting for your approval (open to approve)')
-              : tr('等你在原 app 批准', 'Waiting for your approval in the app')
-            : scope.mHasAlert
-            ? tr('等你回复', 'Waiting for your reply')
-            : isRunning
-            ? tr('进行中', 'Working')
-            : needsReview
-            ? tr('等你验收', 'Ready for review')
-            : isRunning
-            ? tr('进行中', 'Working')
-            : totalTasks > 0 && doneTasks === totalTasks
-            ? tr('已完成', 'Done')
-            : lastActive(m)
-            ? tr(
-                `空闲 · 最后活动 ${formatAgo(new Date(lastActive(m)).toISOString(), nowMs)}`,
-                `Idle · active ${formatAgo(new Date(lastActive(m)).toISOString(), nowMs)}`
-              )
-            : tr('空闲', 'Idle');
-          const runningSubs = scope.mSubs.filter(
-            (sub) => sub.lifecycle !== 'closed' && sub.status === 'working'
-          ).length;
-          const isOpen = openMasterId === m.id;
+          const { scope, primaryTrack, doneTasks, totalTasks, statusText: ownStatus, runningSubs, tone: ownTone } = tabState(m);
+          const crew = crewOfRep.get(m.id);
+          for (const x of crew || [m]) soundKinds[x.id] = tabState(x).soundKind;
+          const crewStates = crew?.map(tabState);
+          const tone = crewStates ? crewTone(crewStates.map((c) => c.tone)) : ownTone;
+          const statusText = crew && crewStates ? crewStatus(crewStates) : ownStatus;
+          const isOpen = crew ? crew.some((x) => x.id === openMasterId) : openMasterId === m.id;
+          // The member a crew's bookmark opens on: whoever waits on you, else the newest.
+          const crewLead = crew && crewStates
+            ? crew[crewStates.findIndex((c) => c.tone === 'alert' || c.tone === 'error')] ||
+              [...crew].sort((a, b) => lastActive(b) - lastActive(a))[0]
+            : m;
           // A bookmark whose right-click menu is open stays out: the menu hangs off its edge,
           // and pulling it back in would move the menu out from under the pointer heading to it.
           const isOut = isOpen || hoveredTab === m.id || railMenu === m.id;
-          const rowTitle = primaryTrack?.title || m.name;
-          const shortTitle = shortLabel(sessionInfo(m).title || rowTitle);
+          const rowTitle = crew ? crewTitle(crew) : primaryTrack?.title || m.name;
+          const shortTitle = shortLabel(crew ? rowTitle : sessionInfo(m).title || rowTitle);
 
           const pinnedAt = railPrefs.pinned.indexOf(m.id);
           const slotIndex = orderedMasters.indexOf(m);
@@ -2437,7 +2759,7 @@ export function SideDockWidget({
             <button
               type="button"
               data-tab={m.id}
-              className={`dock-tab is-${tone} app-${client.cls} ${isOut ? 'is-out' : ''} ${isOpen ? 'is-open' : ''}`}
+              className={`dock-tab is-${tone} app-${clientOf(crewLead).cls} ${isOut ? 'is-out' : ''} ${isOpen ? 'is-open' : ''} ${crew ? 'is-crew' : teamOf(m.sessionId) ? (teamOf(m.sessionId)!.lead.sessionId === m.sessionId ? 'is-team-lead' : 'is-team-member') : ''}`}
               aria-expanded={isOpen}
               onMouseEnter={() => setHoveredTab(m.id)}
               onFocus={(e) => {
@@ -2515,7 +2837,8 @@ export function SideDockWidget({
                   return;
                 }
                 setRailMenu(null);
-                toggleBookmark(m.id);
+                // Same as any bookmark: the open one closes, otherwise it opens on its lead.
+                toggleBookmark(crew && isOpen && openMasterId ? openMasterId : crewLead.id);
               }}
               onContextMenu={(e) => {
                 e.preventDefault();
@@ -2529,8 +2852,9 @@ export function SideDockWidget({
               {(
                 // The app's icon inside a ring: the ring's colour is the status, how far
                 // round it goes is how much of the plan is done. Same when it slides out.
-                <span className="dock-tab-ring" aria-hidden="true" style={{ '--p': scope.mProgress } as CSSProperties}>
-                  <img src={`/app-icons/${client.cls}.png`} alt="" draggable={false} />
+                <span className="dock-tab-ring" aria-hidden="true" style={{ '--p': crew ? 100 : scope.mProgress } as CSSProperties}>
+                  <img src={`/app-icons/${clientOf(crewLead).cls}.png`} alt="" draggable={false} />
+                  {crew && <span className="dock-tab-crew-count">{crew.length}</span>}
                   {pinnedAt >= 0 && (
                     <span className="dock-tab-pin-badge">
                       <Pin size={7} strokeWidth={2.8} />
@@ -2541,6 +2865,16 @@ export function SideDockWidget({
               {!isOut && <span className="dock-tab-short" aria-hidden="true">{shortTitle}</span>}
               <span className="dock-tab-body" aria-hidden={!isOut}>
                 <span className="dock-tab-title">{rowTitle}</span>
+                {crew && crewStates ? (
+                  <span className="dock-tab-detail dock-tab-crew-row">
+                    {crew.map((x, i) => (
+                      <span key={x.id} className={`dock-tab-crew-mini is-${crewStates[i].tone}`}>
+                        <img src={`/app-icons/${clientOf(x).cls}.png`} alt="" draggable={false} />
+                      </span>
+                    ))}
+                    <span className="dock-tab-status">{statusText}</span>
+                  </span>
+                ) : (
                 <span className="dock-tab-detail">
                   <span className="dock-tab-status">{statusText}</span>
                   {' · '}
@@ -2548,8 +2882,9 @@ export function SideDockWidget({
                   {totalTasks > 0 ? ` · ${doneTasks}/${totalTasks}` : ''}
                   {runningSubs > 0 ? tr(` · 子 Agent ${runningSubs}`, ` · ${runningSubs} subagent${runningSubs === 1 ? '' : 's'}`) : ''}
                 </span>
+                )}
               </span>
-              {isOut && totalTasks > 0 && <span className="dock-tab-pct">{scope.mProgress}%</span>}
+              {isOut && !crew && totalTasks > 0 && <span className="dock-tab-pct">{scope.mProgress}%</span>}
             </button>
             {railMenu === m.id && (
               <div className="dock-tab-flyout dock-rail-menu" role="menu">

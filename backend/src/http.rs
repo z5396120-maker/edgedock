@@ -706,6 +706,27 @@ fn route(req: &Request, shared: &Shared, dist_dir: &Path, writer: &mut TcpStream
     if post && path == "/api/master/answer" {
         return ok(orchestrator::answer_question(shared, &req.json()?)?);
     }
+    if post && path == "/api/teams/start" {
+        return ok(crate::team::start_team(shared, &req.json()?)?);
+    }
+    if post && path == "/api/teams/send" {
+        return ok(crate::team::send_team_message(shared, &req.json()?)?);
+    }
+    if post && path == "/api/teams/invite" {
+        return ok(crate::team::invite(shared, &req.json()?)?);
+    }
+    if post && path == "/api/teams/finish" {
+        return ok(crate::team::finish_team(shared, &req.json()?)?);
+    }
+    if post && path == "/api/crew/list" {
+        return ok(crate::crew::list(shared, &req.json()?)?);
+    }
+    if post && path == "/api/crew/role" {
+        return ok(crate::crew::set_role(shared, &req.json()?)?);
+    }
+    if post && path == "/api/crew/send" {
+        return ok(crate::crew::send(shared, &req.json()?)?);
+    }
     if post && path == "/api/master/chat" {
         return ok(orchestrator::chat_with_master(shared, &req.json()?)?);
     }

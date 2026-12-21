@@ -640,3 +640,254 @@ html .bookmark-dock-root .composer-input-row button.dock-voice-btn.is-on {
   cursor: pointer;
 }
 .bookmark-dock-root .ask-other-send:disabled { opacity: 0.5; cursor: default; }
+
+/* ---------- Teams: "拉人协作" form, the team strip in a chat, grouped bookmarks ---------- */
+.bookmark-dock-root .chat-head-btn.is-on { background: var(--g-fill-hover); }
+.bookmark-dock-root .chat-head-btn.is-primary { background: var(--g-accent); color: #fff; box-shadow: none; }
+.bookmark-dock-root .chat-head-btn.is-primary:disabled { opacity: 0.5; }
+.bookmark-dock-root .team-form {
+  margin: 0 12px 10px 18px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--g-fill);
+  box-shadow: inset 0 0 0 0.5px var(--g-line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+.bookmark-dock-root .team-form-label { font-size: 11px; font-weight: 600; opacity: 0.7; }
+.bookmark-dock-root .team-form-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.bookmark-dock-root .team-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 0.5px var(--g-line);
+  user-select: none;
+}
+.bookmark-dock-root .team-chip input { display: none; }
+.bookmark-dock-root .team-chip img { width: 14px; height: 14px; border-radius: 4px; }
+.bookmark-dock-root .team-chip.is-on { background: var(--g-accent); color: #fff; box-shadow: none; }
+.bookmark-dock-root .team-form-note-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: none;
+  border: 0;
+  border-radius: 8px;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 12px;
+  color: inherit;
+  background: var(--g-fill-hover);
+  outline: none;
+}
+.bookmark-dock-root .team-form-actions { display: flex; align-items: center; gap: 6px; }
+.bookmark-dock-root .team-form-hint { flex: 1; font-size: 11px; opacity: 0.65; line-height: 1.35; }
+.bookmark-dock-root .team-form-error { font-size: 11.5px; color: #ef4444; }
+.bookmark-dock-root .team-strip {
+  margin: 0 12px 8px 18px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--g-fill);
+  box-shadow: inset 0 0 0 0.5px var(--g-line);
+  font-size: 12px;
+}
+.bookmark-dock-root .team-strip-head { display: flex; align-items: center; gap: 6px; }
+.bookmark-dock-root .team-strip-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.bookmark-dock-root .team-strip-end { border: 0; background: none; color: inherit; opacity: 0.6; font: inherit; font-size: 11px; cursor: pointer; }
+.bookmark-dock-root .team-strip-end:hover { opacity: 1; }
+.bookmark-dock-root .team-strip-people { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.bookmark-dock-root .team-person {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px 0 5px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--g-fill-hover);
+  color: inherit;
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.bookmark-dock-root .team-person:disabled { cursor: default; }
+.bookmark-dock-root .team-person.is-me { box-shadow: inset 0 0 0 1px var(--g-accent); }
+.bookmark-dock-root .team-person img { width: 15px; height: 15px; border-radius: 4px; }
+.bookmark-dock-root .team-person em { font-style: normal; opacity: 0.6; }
+.bookmark-dock-root .team-person.is-failed em { color: #ef4444; opacity: 1; }
+.bookmark-dock-root .team-person.is-working em { color: #38bdf8; opacity: 1; }
+/* Bookmarks of one team: members sit right below their lead, and their edge (the part that
+ * shows when the rail is tucked) is dashed, so the group reads as one even tucked away. */
+.bookmark-dock-root.right .dock-tab.is-team-member { border-left-style: dashed; }
+.bookmark-dock-root.left .dock-tab.is-team-member { border-right-style: dashed; }
+
+/* ===== Crews: sessions of one project folder (or team) in one bookmark ===== */
+.bookmark-dock-root .dock-tab-crew-count {
+  position: absolute;
+  right: -4px;
+  top: -4px;
+  min-width: 12px;
+  height: 12px;
+  padding: 0 3px;
+  border-radius: 6px;
+  font-size: 8.5px;
+  line-height: 12px;
+  font-weight: 700;
+  text-align: center;
+  background: #e5e5ea;
+  color: #1c1c1e;
+  box-shadow: 0 0 0 1.5px #2c2c2e;
+}
+.bookmark-dock-root.is-light .dock-tab-crew-count { background: #3a3a3c; color: #fff; box-shadow: 0 0 0 1.5px #fff; }
+.bookmark-dock-root .dock-tab-crew-row { display: flex; align-items: center; gap: 2px; }
+.bookmark-dock-root .dock-tab-crew-row .dock-tab-status { margin-left: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bookmark-dock-root .dock-tab-crew-mini {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  padding: 1.5px;
+  box-shadow: inset 0 0 0 1.3px var(--c, #8e8e93);
+  display: grid;
+  place-items: center;
+}
+.bookmark-dock-root .dock-tab-crew-mini img { width: 9px; height: 9px; border-radius: 2.5px; }
+.bookmark-dock-root .dock-tab-crew-mini.is-running { --c: var(--s-blue); }
+.bookmark-dock-root .dock-tab-crew-mini.is-alert,
+.bookmark-dock-root .dock-tab-crew-mini.is-error { --c: var(--s-red); }
+.bookmark-dock-root .dock-tab-crew-mini.is-done { --c: var(--s-green); }
+
+.bookmark-dock-root .crew { margin: 2px 12px 8px; }
+.bookmark-dock-root .crew-row {
+  position: relative;
+  display: flex;
+  gap: 2px;
+  overflow: visible;
+  padding: 12px 2px 0;
+}
+.bookmark-dock-root .crew-row::-webkit-scrollbar { display: none; }
+.bookmark-dock-root .crew-links { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 2; }
+.bookmark-dock-root .crew-arc { fill: none; stroke-width: 1.2; }
+.bookmark-dock-root .crew-seat {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 96px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  padding: 3px 2px 4px;
+  border-radius: 11px;
+  cursor: pointer;
+  text-align: center;
+  transition: background 0.2s;
+  --c: var(--text-muted, #8e8e93);
+}
+.bookmark-dock-root .crew-seat:hover { background: var(--g-fill); }
+.bookmark-dock-root .crew-seat.is-sel { background: var(--g-fill-hover); }
+.bookmark-dock-root .crew-seat.is-work { --c: var(--s-blue); }
+.bookmark-dock-root .crew-seat.is-ask { --c: var(--s-red); }
+.bookmark-dock-root .crew-seat.is-wait { --c: var(--s-amber); }
+.bookmark-dock-root .crew-seat.is-done { --c: var(--s-green); }
+.bookmark-dock-root .crew-av { position: relative; display: block; width: 34px; height: 34px; margin: 0 auto; }
+.bookmark-dock-root .crew-av svg { position: absolute; inset: 0; width: 34px; height: 34px; }
+.bookmark-dock-root .crew-av img { position: absolute; inset: 6px; width: 22px; height: 22px; border-radius: 6px; }
+.bookmark-dock-root .crew-ring-bg { fill: none; stroke: var(--g-line); stroke-width: 2.2; }
+.bookmark-dock-root .crew-ring { fill: none; stroke: var(--c); stroke-width: 2.4; stroke-linecap: round; transform-origin: 22px 22px; }
+.bookmark-dock-root .crew-seat.is-work .crew-ring { stroke-dasharray: 34 104; animation: crew-spin 1.6s linear infinite; }
+.bookmark-dock-root .crew-seat.is-ask .crew-ring { animation: crew-blink 1s ease-in-out infinite; }
+.bookmark-dock-root .crew-seat.is-ask .crew-av::before {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  box-shadow: 0 0 12px color-mix(in srgb, var(--s-red) 60%, transparent);
+  animation: crew-blink 1s ease-in-out infinite;
+}
+.bookmark-dock-root .crew-seat.is-wait .crew-ring { stroke-dasharray: 3 6; }
+.bookmark-dock-root .crew-seat.is-hit .crew-av { animation: crew-hit 0.5s; }
+@keyframes crew-spin { to { transform: rotate(360deg); } }
+@keyframes crew-blink { 50% { opacity: 0.25; } }
+@keyframes crew-hit { 30% { transform: scale(1.14); } }
+@media (prefers-reduced-motion: reduce) {
+  .bookmark-dock-root .crew-seat .crew-ring, .bookmark-dock-root .crew-seat .crew-av::before { animation: none !important; }
+}
+.bookmark-dock-root .crew-num {
+  position: absolute;
+  right: -3px;
+  top: -2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  font-size: 9px;
+  line-height: 14px;
+  font-weight: 700;
+  background: var(--g-sheet);
+  box-shadow: inset 0 0 0 0.5px var(--g-line);
+  color: var(--text-muted);
+}
+.bookmark-dock-root .crew-role { display: block; margin-top: 3px; font-size: 10.5px; font-weight: 650; color: var(--c); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bookmark-dock-root .crew-doing {
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: var(--text-muted);
+  min-height: 14px;
+  padding: 0 2px;
+}
+.bookmark-dock-root .crew-foot { display: flex; gap: 6px; align-items: center; margin-top: 4px; }
+.bookmark-dock-root .crew-role-btn {
+  flex: none;
+  border: 0;
+  font: inherit;
+  font-size: 11px;
+  padding: 4px 9px;
+  border-radius: 9px;
+  background: var(--g-fill);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.bookmark-dock-root .crew-role-btn:hover, .bookmark-dock-root .crew-role-btn.is-on { background: var(--g-fill-hover); color: var(--text); }
+.bookmark-dock-root .crew-ticker {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 9px;
+  border-radius: 9px;
+  background: var(--g-fill);
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  animation: crew-in 0.35s ease-out;
+}
+.bookmark-dock-root .crew-ticker b { color: var(--text); font-weight: 600; }
+.bookmark-dock-root .crew-ticker i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; box-shadow: inset 0 0 0 0.5px var(--g-line); }
+@keyframes crew-in { from { transform: translateY(6px); opacity: 0; } }
+.bookmark-dock-root .crew-roles { display: flex; align-items: center; gap: 5px; margin-top: 6px; font-size: 11px; color: var(--text-muted); flex-wrap: wrap; }
+.bookmark-dock-root .crew-roles button {
+  border: 0;
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--g-fill);
+  box-shadow: inset 0 0 0 0.5px var(--g-line);
+  color: var(--text);
+  cursor: pointer;
+}
+.bookmark-dock-root .crew-roles button:hover { background: var(--g-fill-hover); }
+.bookmark-dock-root .crew-roles button.is-on { background: var(--g-accent); color: var(--g-accent-ink, #fff); box-shadow: none; }
+.bookmark-dock-root .crew-roles em { font-style: normal; margin-left: auto; opacity: 0.8; }
+
+/* With a crew on top, the steps give up some room so the chat still shows. */
+.bookmark-dock-root .master-chat-subcard.has-crew .chat-fold-area { max-height: 28%; }
+.bookmark-dock-root .crew { flex: none; }
