@@ -12,6 +12,12 @@
 
 **Every AI coding session on your Mac, on one rail at the edge of your screen.**
 
+> **Before you install**
+> - **macOS blocks the first launch**: the app has no paid Apple signature. Step 3 of [Get it](#get-it-mac) shows how to let it open.
+> - **"Connect" edits your AI tools' settings**: it registers EdgeDock with Claude Code, Codex and Antigravity, and adds an approval hook and a short rules block. The exact files are [listed here](#what-connect-changes). Each file is first backed up as `<file>.edgedock.bak`.
+> - **Your data stays on this Mac**: the board listens only on `127.0.0.1`, uploads nothing, and keeps its data in `~/Library/Application Support/EdgeDock`.
+> - **You can undo it any time**: see [Removing EdgeDock](#removing-edgedock).
+
 <p align="center">
   <img src="docs/media/en/overview.webp" alt="Hovering the bookmarks, checking quota and opening a session" width="640" />
 </p>
@@ -68,9 +74,20 @@ The board runs at `http://127.0.0.1:3456/` (another free port if that one is tak
 
 - **Claude Code**: registers the `edgedock` MCP server in `~/.claude.json`, adds a status line (for the official quota) and a `PermissionRequest` hook in `~/.claude/settings.json`, and adds a short rules block to `~/.claude/CLAUDE.md`.
 - **Codex**: registers the MCP server and the `PermissionRequest` hook in `~/.codex/config.toml`, and adds the rules block to `~/.codex/AGENTS.md`. Codex runs a hook only once it is trusted. EdgeDock trusts its own hook the way Codex's `/hooks` screen does: it uses the hook fingerprint that Codex itself reports. Your other hooks still wait for your review. If a Codex update asks again, the board fixes it, or tells you once where to click.
-- **Antigravity**: registers the MCP server in `~/.gemini/config/mcp_config.json`.
+- **Antigravity**: registers the MCP server in `~/.gemini/config/mcp_config.json`, and adds the rules block to `~/.gemini/GEMINI.md`.
 
 Your own status line, hooks and servers are kept. With the board closed, the hooks step aside at once and the apps ask you as usual.
+
+### Removing EdgeDock
+
+The hooks, the status line and the MCP server all run the program inside the app, so clean the settings first, then delete the app.
+
+1. Open the files listed above and delete the entries named `edgedock`, everything between `# >>> edgedock` and `# <<< edgedock`, and the rules between `<!-- edgedock-mcp-rules:start -->` and `<!-- edgedock-mcp-rules:end -->`.
+   - Or put the backup `<file>.edgedock.bak` back in place. It is the file as it was before EdgeDock first touched it, so changes you made to that file since then are lost.
+2. Quit EdgeDock and drag it from Applications to the Trash.
+3. To delete the data, remove `~/Library/Application Support/EdgeDock`.
+
+To pause it, just quit EdgeDock: with the board closed, the hooks step aside at once and the apps ask you as usual.
 
 ## Build from source
 

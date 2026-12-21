@@ -12,6 +12,12 @@
 
 **把 Mac 上所有 AI 编程会话，收进屏幕边上的一条侧栏。**
 
+> **装之前先知道**
+> - **第一次打开会被 macOS 拦一下**：这个 App 没有付费的苹果签名，按[下载使用](#下载使用mac)第 3 步放行就行。
+> - **「一键接入」会改 AI 工具的设置**：给 Claude Code、Codex、Antigravity 登记 EdgeDock，加一个批准钩子和一小段协作规则。具体改了哪几个文件见[这里](#一键接入改了什么)。改之前先把原文件备份成 `原文件名.edgedock.bak`。
+> - **数据只在你这台 Mac 上**：看板只开在本机 `127.0.0.1`，不上传任何东西，数据在 `~/Library/Application Support/EdgeDock`。
+> - **随时可以撤销**：见[不想用了怎么恢复](#不想用了怎么恢复)。
+
 <p align="center">
   <img src="docs/media/zh/overview.webp" alt="依次看书签、查看额度、打开会话" width="640" />
 </p>
@@ -68,9 +74,20 @@ EdgeDock 在屏幕边缘停靠一条细细的侧栏。你开着的每个 Claude 
 
 - **Claude Code**：在 `~/.claude.json` 登记 `edgedock` MCP 服务；在 `~/.claude/settings.json` 加一个状态栏（用来读官方额度）和一个 `PermissionRequest` 钩子；在 `~/.claude/CLAUDE.md` 加一小段协作规则。
 - **Codex**：在 `~/.codex/config.toml` 登记 MCP 服务和 `PermissionRequest` 钩子，在 `~/.codex/AGENTS.md` 加协作规则。Codex 只运行你信任过的钩子。EdgeDock 会像 Codex 的 `/hooks` 界面那样，用 Codex 自己给出的钩子指纹，信任 EdgeDock 自己这一个钩子，你其他的钩子仍由你在 Codex 里审核。Codex 升级后如果又要确认，看板会自动修好；修不好就提醒你一次去哪里点。
-- **Antigravity**：在 `~/.gemini/config/mcp_config.json` 登记 MCP 服务。
+- **Antigravity**：在 `~/.gemini/config/mcp_config.json` 登记 MCP 服务，在 `~/.gemini/GEMINI.md` 加协作规则。
 
 你自己的状态栏、钩子和其他服务都会保留。看板没开时，钩子立即让开，各 App 照常自己问你。
+
+### 不想用了怎么恢复
+
+钩子、状态栏和 MCP 服务都指向 App 里的程序，所以先清设置，再删 App。
+
+1. 打开上面列的那几个文件，删掉名字带 `edgedock` 的那几项、`# >>> edgedock` 到 `# <<< edgedock` 之间的内容，以及 `<!-- edgedock-mcp-rules:start -->` 到 `<!-- edgedock-mcp-rules:end -->` 之间的规则。
+   - 也可以用备份 `原文件名.edgedock.bak` 整个换回去。备份是第一次接入前的样子，之后你自己对这个文件的改动会一起丢掉。
+2. 退出 EdgeDock，把它从「应用程序」拖进废纸篓。
+3. 删掉数据：`~/Library/Application Support/EdgeDock`。
+
+只是暂时不用的话，退出 EdgeDock 就行：看板没开时，钩子立即让开，各 App 照常自己问你。
 
 ## 从源码构建
 
