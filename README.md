@@ -10,54 +10,74 @@
   <a href="LICENSE"><img alt="License: PolyForm Noncommercial" src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-555"></a>
 </p>
 
-**Every AI coding session on your Mac, on one rail at the edge of your screen.**
+## Be the boss of your coding agents. It's easy.
+
+EdgeDock is a **control desk for running many AI coding sessions at once** on your Mac. Claude Code, Codex and Antigravity work in parallel; you watch them all, make the calls, hand out work and review the results from one slim rail at the screen edge.
+
+<p align="center">
+  <img src="docs/media/en/overview.webp" alt="Hovering the bookmarks, checking quota and opening a session" width="640" />
+</p>
+
+Once you run three or five agents, the slow part is often no longer them. It is you, going from window to window: which one is done, which one stopped to wait for you, which ones are changing the same project. EdgeDock puts that in one place, so you can get on with deciding.
+
+- **It is not another coding agent**, and it does not replace your tools. Keep using the apps you have; EdgeDock finds their sessions on its own.
+- **It is for** people who keep several AI coding sessions open, or use more than one vendor's agent.
+
+[Get it for Mac](#get-it-mac) · Before installing, see [which settings it changes](#what-connect-changes) and [how to undo it](#removing-edgedock)
+
+<p align="center">
+  <img src="docs/media/en/01-rail.png" alt="EdgeDock's rail at the right edge of the screen, next to a code editor" width="900" />
+</p>
+
+## Being the boss takes four things
+
+### 1. See everyone: who is doing what, at a glance
+
+| | |
+|---|---|
+| **One bookmark per session.** Claude Code, Codex and Antigravity sessions are found automatically. Each shows its step progress, what it is doing right now, and whether it waits for you. | <img src="docs/media/en/02-bookmark.png" width="420" /> |
+| **Quota for every vendor.** The 5-hour and 7-day windows of OpenAI, Google and Anthropic, read from the tools' own data, with reset times. | <img src="docs/media/en/07-quota.png" width="420" /> |
+
+- **One project, one group.** Sessions working in the same folder share a bookmark, with a row of avatars showing each one's state. Click an avatar to talk to that session.
+- **They come and go by themselves.** New sessions appear on their own; archive or delete one in its app and it leaves the rail too.
+- **Out of the way when idle.** When the pointer leaves, the rail tucks into the screen edge, with a thin strip per session in its status colour. A strip slowly pulses when that session waits for you. Turn it off under the EdgeDock menu bar icon ("Tuck Into Edge When Idle").
+
+### 2. Make the calls: you are asked only when it matters
+
+| | |
+|---|---|
+| **Approve.** When Claude Code or Codex asks to run a command or edit a file, click Allow / Deny (or Claude's own "always allow") on the rail. The app's own prompt stays; whichever you answer first counts. | <img src="docs/media/en/04-approval.png" width="420" /> |
+| **Answer.** Multiple-choice questions from the sessions show as a card with the options. | <img src="docs/media/en/05-question.png" width="420" /> |
+
+<p align="center"><img src="docs/media/en/approve.webp" alt="A Codex session asks to run a command; it is approved from the rail" width="640" /></p>
+
+### 3. Lead a team: several vendors' agents on one task
+
+Tell a session that is already working "bring Codex in on this". It becomes the **lead**: it brings members in, hands out the work and manages their permissions. You can also click **Team up** on the rail.
+
+- **Across vendors.** Members can be Codex, Claude or Antigravity. Each has a session of its own that you can open and talk to at any time.
+- **Three ways to work.** Split the task, each take a separate part, or all do the same task and then discuss their way to the best result.
+- **No overwriting each other.** In a Git project each member edits its own copy, and the lead and you decide what gets merged. Without Git they share one folder and tell each other which files they are about to change.
+- **No one outranks the lead.** A member never gets more permission than its lead has. Ordinary requests from Claude and Codex members go to the lead first; deleting, publishing or touching files outside the project still comes to you.
+
+### 4. Review the results: see what got done
+
+| | |
+|---|---|
+| **Recap and next step.** A finished turn shows its recap and the next step it suggests. | <img src="docs/media/en/06-next-step.png" width="420" /> |
+| **Session panel.** Steps, the conversation with Markdown, the current activity ("Running: npm test"), and a box to send a message to the real session. It opens on the latest three rounds. | <img src="docs/media/en/03-session.png" width="420" /> |
+
+- **Open the results in one click.** Web addresses and file paths in the chat are clickable; right-click to copy the full path or show the file in Finder.
+
+The interface is in Chinese or English, following your Mac's language. *All screenshots and videos use a made-up demo workspace.*
+
+## Get it (Mac)
 
 > **Before you install**
 > - **macOS blocks the first launch**: the app has no paid Apple signature. Step 3 of [Get it](#get-it-mac) shows how to let it open.
 > - **"Connect" edits your AI tools' settings**: it registers EdgeDock with Claude Code, Codex and Antigravity, and adds an approval hook and a short rules block. The exact files are [listed here](#what-connect-changes). Each file is first backed up as `<file>.edgedock.bak`.
 > - **Your data stays on this Mac**: the board listens only on `127.0.0.1`, uploads nothing, and keeps its data in `~/Library/Application Support/EdgeDock`.
 > - **You can undo it any time**: see [Removing EdgeDock](#removing-edgedock).
-
-<p align="center">
-  <img src="docs/media/en/overview.webp" alt="Hovering the bookmarks, checking quota and opening a session" width="640" />
-</p>
-
-EdgeDock keeps a slim rail docked at the screen edge. Each Claude Code, Codex and Antigravity session you have running gets a bookmark on it. At a glance you can see how far each one has got, which one is waiting for you, and how much quota each vendor has left. When a session needs you (a permission to approve, a question to answer, a result to review), its bookmark lights up, and you can answer it right there without hunting for the right window.
-
-You keep working the way you already do. EdgeDock reads your sessions on its own and needs no new commands.
-
-<p align="center">
-  <img src="docs/media/en/01-rail.png" alt="EdgeDock's rail at the right edge of the screen, next to a code editor" width="900" />
-</p>
-
-## What it does
-
-| | |
-|---|---|
-| **One rail for every session.** Claude Code, Codex and Antigravity sessions are found automatically. Each bookmark shows its step progress, what it is doing right now, and whether it waits for you. | <img src="docs/media/en/02-bookmark.png" width="420" /> |
-| **A session panel that reads like the apps.** Steps, the conversation with Markdown, the current activity ("Running: npm test"), and a box to send a message to the real session. | <img src="docs/media/en/03-session.png" width="420" /> |
-| **Approve from the rail.** When Claude Code or Codex asks to run a command or edit a file, click Allow / Deny (or Claude's own "always allow") on the rail. The app's own prompt stays; whichever you answer first counts. | <img src="docs/media/en/04-approval.png" width="420" /> |
-| **Answer questions in place.** Multiple-choice questions from the sessions show as a card with the options. | <img src="docs/media/en/05-question.png" width="420" /> |
-| **See what finished.** A finished turn shows its recap and the next step it suggests. | <img src="docs/media/en/06-next-step.png" width="420" /> |
-| **Quota for every vendor.** The 5-hour and 7-day windows of OpenAI, Google and Anthropic, read from the tools' own data, with reset times. | <img src="docs/media/en/07-quota.png" width="420" /> |
-
-When the pointer is away, the rail tucks into the screen edge and leaves only a thin strip per session in its status colour; a strip slowly pulses when that session waits for you, and touching the edge brings the rail back. Turn it off under the EdgeDock menu bar icon ("Tuck Into Edge When Idle").
-
-The interface is in Chinese or English, following your Mac's language.
-
-### Approving a command in one click
-
-<p align="center"><img src="docs/media/en/approve.webp" alt="A Codex session asks to run a command; it is approved from the rail" width="640" /></p>
-
-### A question waiting for you
-
-<p align="center"><img src="docs/media/en/question.webp" alt="An Antigravity session asks which colors to use" width="640" /></p>
-
-Full-length videos are attached to each [release](https://github.com/z5396120-maker/edgedock/releases/latest).
-
-*All screenshots and videos use a made-up demo workspace.*
-
-## Get it (Mac)
 
 No Node, Rust or terminal needed.
 
@@ -105,8 +125,10 @@ The backend is a single Rust program (`backend/`). Node is only used to build th
 
 ## For agents and other tools
 
-EdgeDock is also an MCP server with five small tools, so agents can report plans and progress themselves, hand work to each other, or ask which vendor has quota left:
+EdgeDock is also an MCP server with seven small tools, so agents can team up, hand work to each other, report plans and progress, or ask which vendor has quota left:
 
+- `edgedock_team`: bring other agents in, hand out work, answer members' requests, finish
+- `edgedock_crew`: see who else is working in the project, state your role, hand something over
 - `edgedock_start_plan`: a plan with real steps and sub-agents
 - `edgedock_update`: progress, extra steps, reports (`updates[]` for batches; `watch: { pid, logPath, total }` to follow a long command with no tokens)
 - `edgedock_fork_plan`: a new version of a plan when the approach changes
