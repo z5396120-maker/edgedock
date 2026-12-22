@@ -2,7 +2,7 @@
 name = "edgedock"
 version = "2.1.0"
 edition = "2021"
-license = "PolyForm-Noncommercial-1.0.0"
+license = "MIT"
 description = "EdgeDock backend: HTTP/SSE server, stdio MCP server and CLI in one binary."
 
 [[bin]]

@@ -7,7 +7,7 @@
   <img alt="macOS 13+ · Apple silicon" src="https://img.shields.io/badge/macOS-13%2B%20%C2%B7%20Apple%20silicon-333">
   <img alt="Works with Claude Code, Codex, Antigravity" src="https://img.shields.io/badge/works%20with-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Antigravity-d97757">
   <img alt="MCP server" src="https://img.shields.io/badge/MCP-server-6e56cf">
-  <a href="LICENSE"><img alt="License: PolyForm Noncommercial" src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-555"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2ea44f"></a>
 </p>
 
 ## Be the boss of your coding agents. It's easy.
@@ -145,4 +145,4 @@ There is also an HTTP API (`POST /api/plans/quick-start`, `POST /api/tasks/:id/p
 
 ## License
 
-[PolyForm Noncommercial 1.0.0](LICENSE). The source is available: you may read, change and share it for personal, study, research and non-profit use. Commercial use needs the author's permission. Earlier versions released under MIT stay under MIT.
+[MIT](LICENSE). EdgeDock is open source: use it, change it and share it, commercial use included. Just keep the copyright notice.

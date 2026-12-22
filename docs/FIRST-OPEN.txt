@@ -28,7 +28,7 @@ EdgeDock · 安装与第一次打开
 需要：Apple 芯片（M 系列）的 Mac，macOS 13 或更新；
      至少装了 Claude Code、Codex、Antigravity 其中一个。
 
-协议：PolyForm Noncommercial 1.0.0，可免费个人、学习、研究使用，不可商用。
+协议：MIT，完全开源，可自由使用、修改和分发，包括商用。
 项目主页：https://github.com/z5396120-maker/edgedock
 
 
@@ -65,5 +65,5 @@ EdgeDock · Install and first launch
 Needs: a Mac with Apple silicon (M series), macOS 13 or later,
        and at least one of Claude Code, Codex or Antigravity.
 
-License: PolyForm Noncommercial 1.0.0 — free for personal, study and research use, not for commercial use.
+License: MIT. Open source; free to use, change and share, commercial use included.
 Home page: https://github.com/z5396120-maker/edgedock

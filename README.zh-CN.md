@@ -7,7 +7,7 @@
   <img alt="macOS 13+ · Apple silicon" src="https://img.shields.io/badge/macOS-13%2B%20%C2%B7%20Apple%20silicon-333">
   <img alt="Works with Claude Code, Codex, Antigravity" src="https://img.shields.io/badge/works%20with-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Antigravity-d97757">
   <img alt="MCP server" src="https://img.shields.io/badge/MCP-server-6e56cf">
-  <a href="LICENSE"><img alt="License: PolyForm Noncommercial" src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-555"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2ea44f"></a>
 </p>
 
 ## 轻松做 Agents 的领导
@@ -145,4 +145,4 @@ EdgeDock 同时是一个 MCP 服务，只有 7 个精简工具。AI 可以用它
 
 ## 许可协议
 
-[PolyForm Noncommercial 1.0.0](LICENSE)：源码公开。个人、学习、研究和公益用途可以自由查看、修改、转发；**商用需要先取得作者授权**。此前按 MIT 发布的旧版本仍适用 MIT。
+[MIT](LICENSE)：完全开源。可以自由使用、修改、转发，包括商用，只需保留版权声明。
