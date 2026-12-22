@@ -23,6 +23,13 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Store> {
     shared.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// A session's own title. A session whose newest prompt was a message relayed by EdgeDock
+/// gets that message as its title, which says nothing about the session: drop it.
+fn own_title(title: &str) -> String {
+    let t = title.trim();
+    if t.starts_with("[EdgeDock") { String::new() } else { t.to_string() }
+}
+
 /// One session the board knows: its newest folder, when it last did anything, its title.
 #[derive(Debug, Clone)]
 pub struct Seat {
@@ -47,7 +54,7 @@ fn seats(state: &Value) -> Vec<Seat> {
             .filter_map(|s| parse_iso_ms(s))
             .max()
             .unwrap_or(0);
-        let seat = Seat { sid: sid.to_string(), cwd, at, title: t.s("title").to_string(), busy: hs.s("status") == "busy" };
+        let seat = Seat { sid: sid.to_string(), cwd, at, title: own_title(t.s("title")), busy: hs.s("status") == "busy" };
         match out.iter_mut().find(|s| s.sid == sid) {
             Some(s) if s.at < seat.at => {
                 let keep_cwd = if seat.cwd.is_empty() { s.cwd.clone() } else { seat.cwd.clone() };
@@ -86,25 +93,80 @@ fn team_sids(team: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The sessions working with `sid` right now, `sid` first: its running team, else every
-/// session active in the same folder.
+/// The sessions you grouped with `sid` on the rail (`crewLinks`: session id → group id).
+fn linked_sids(state: &Value, sid: &str) -> Vec<String> {
+    let links = state.at("crewLinks");
+    let Some(group) = links.get(sid).and_then(Value::as_str) else { return Vec::new() };
+    links
+        .as_object()
+        .map(|m| m.iter().filter(|(k, v)| k.as_str() != sid && v.as_str() == Some(group)).map(|(k, _)| k.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// The sessions working with `sid` right now, `sid` first: its running team, the sessions you
+/// grouped it with (active or not: you put them there), and every session active in the same
+/// folder.
 pub fn crew_of(state: &Value, sid: &str, now: i64) -> Vec<Seat> {
     let all = seats(state);
     let Some(me) = all.iter().find(|s| s.sid == sid).cloned() else { return Vec::new() };
     let active = |s: &Seat| s.busy || now - s.at < ACTIVE_MS;
     let mut out = vec![me.clone()];
     let team = running_team_of(state, sid).map(team_sids).unwrap_or_default();
+    let linked = linked_sids(state, sid);
     for s in &all {
         if s.sid == sid {
             continue;
         }
         let same_team = team.contains(&s.sid);
         let same_folder = !me.cwd.is_empty() && s.cwd == me.cwd && active(s);
-        if same_team || same_folder {
+        if same_team || same_folder || linked.contains(&s.sid) {
             out.push(s.clone());
         }
     }
     out
+}
+
+/// Drops the sessions of `group` when fewer than two are left in it.
+fn prune_group(links: &mut Map<String, Value>, group: &Value) {
+    let left: Vec<String> = links.iter().filter(|(_, v)| *v == group).map(|(k, _)| k.clone()).collect();
+    if left.len() < 2 {
+        for k in left {
+            links.shift_remove(&k);
+        }
+    }
+}
+
+/// `POST /api/crew/link`: `{ sessionId, with }` puts both sessions in one group (joining the one
+/// `with` is in, else the one `sessionId` is in, else a new one). `{ sessionId, unlink: true }`
+/// takes it out again; a group left with one session goes away.
+pub fn link(shared: &Shared, body: &Value) -> Result<Value, String> {
+    let mut store = lock(shared);
+    let all = seats(&store.state);
+    let known = |sid: &str| all.iter().any(|s| s.sid == sid);
+    let me = body.s("sessionId").trim().to_string();
+    if !known(&me) {
+        return Err(crate::util::tr("看板上找不到这个会话", "This session isn't on the board").to_string());
+    }
+    let with = body.s("with").trim().to_string();
+    if !body.t("unlink") && (with == me || !known(&with)) {
+        return Err(crate::util::tr("要合并的会话不在看板上", "The other session isn't on the board").to_string());
+    }
+    let links = store.state.obj_mut("crewLinks");
+    if body.t("unlink") {
+        if let Some(group) = links.shift_remove(&me) {
+            prune_group(links, &group);
+        }
+    } else {
+        let group = links.get(&with).or_else(|| links.get(&me)).cloned().unwrap_or_else(|| json!(uid("crew")));
+        if let Some(old) = links.get(&me).cloned().filter(|g| *g != group) {
+            links.shift_remove(&me);
+            prune_group(links, &old);
+        }
+        links.insert(me, group.clone());
+        links.insert(with, group);
+    }
+    store.broadcast_state();
+    Ok(json!({ "ok": true }))
 }
 
 /// The session a call comes from: its id when the board knows it, else the most recently
@@ -254,11 +316,16 @@ pub fn send_with(shared: &Shared, body: &Value, spawner: &Spawner) -> Result<Val
         "report" => crate::util::tr("报告", "a report"),
         _ => crate::util::tr("消息", "a message"),
     };
+    let title = take_chars(my_title.trim(), 30);
+    let who = if title.is_empty() {
+        app_label(&me).to_string()
+    } else {
+        crate::trf!("{}「{}」", "{} \"{}\"", app_label(&me), title)
+    };
     let text = crate::trf!(
-        "[EdgeDock · 同项目的 {}「{}」（{}）发来{}]\n{}\n\n（回复：edgedock_crew action \"send\"，to \"{}\"）",
-        "[EdgeDock · {} \"{}\" ({}) in your project sent you {}]\n{}\n\n(Reply: edgedock_crew action \"send\", to \"{}\")",
-        app_label(&me),
-        take_chars(my_title.trim(), 30),
+        "[EdgeDock · 同项目的 {}（{}）发来{}]\n{}\n\n（回复：edgedock_crew action \"send\"，to \"{}\"）",
+        "[EdgeDock · {} ({}) in your project sent you {}]\n{}\n\n(Reply: edgedock_crew action \"send\", to \"{}\")",
+        who,
         me,
         what,
         content,
@@ -294,6 +361,25 @@ mod tests {
             "teams": [], "masterMessages": [],
         }))
         .into_shared()
+    }
+
+    #[test]
+    fn linked_sessions_form_one_crew_until_unlinked() {
+        let shared = board();
+        link(&shared, &json!({ "sessionId": "aaaa-1", "with": "dddd-2" })).unwrap();
+        let state = lock(&shared).state.clone();
+        let ids: Vec<String> = crew_of(&state, "dddd-2", now_ms()).into_iter().map(|s| s.sid).collect();
+        assert_eq!(ids, vec!["dddd-2", "aaaa-1"]);
+        // An idle session you grouped yourself still counts.
+        link(&shared, &json!({ "sessionId": "agy-cccc", "with": "dddd-2" })).unwrap();
+        let state = lock(&shared).state.clone();
+        assert_eq!(crew_of(&state, "dddd-2", now_ms()).len(), 3);
+        link(&shared, &json!({ "sessionId": "agy-cccc", "unlink": true })).unwrap();
+        link(&shared, &json!({ "sessionId": "aaaa-1", "unlink": true })).unwrap();
+        let state = lock(&shared).state.clone();
+        assert!(state.at("crewLinks").as_object().map_or(true, |m| m.is_empty()), "{:?}", state.at("crewLinks"));
+        assert_eq!(crew_of(&state, "dddd-2", now_ms()).len(), 1);
+        assert!(link(&shared, &json!({ "sessionId": "aaaa-1", "with": "nope" })).is_err());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import { createPortal } from 'react-dom';
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { api } from '../api';
-import { MessageText } from './MessageText';
+import { LinkMenu, MessageText, type LinkAction } from './MessageText';
 import { QuestionCard } from './QuestionCard';
 import { CrewStrip, type CrewSeat } from './CrewStrip';
 import {
@@ -89,6 +89,7 @@ interface SideDockWidgetProps {
   teams?: Team[];
   crewRoles?: Record<string, CrewRole>;
   crewEvents?: CrewEvent[];
+  crewLinks?: Record<string, string>;
   onToggleQuotaBalance?: () => Promise<void>;
   onChangeDockState: (state: DockState) => void;
   onToggleSide: () => void;
@@ -165,6 +166,8 @@ interface RailPrefs {
 }
 const RAIL_KEY = 'edgedock-rail';
 const RAIL_AUTO_MAX = 8;
+/** Rounds of a conversation shown without asking for earlier ones. */
+const CHAT_ROUNDS_OPEN = 3;
 const RAIL_RECENT_MS = 24 * 60 * 60_000;
 
 function loadRailPrefs(): RailPrefs {
@@ -364,6 +367,8 @@ function clientOf(m: { name: string; model: string }) {
 
 /** A session that wrote nothing for this long leaves its crew. */
 const CREW_ACTIVE_MS = 2 * 60 * 60 * 1000;
+const PANEL_SIZE_KEY = 'edgedock.chatPanelSize';
+const CREW_ORDER_KEY = 'edgedock.crewOrder';
 type TabTone = 'error' | 'alert' | 'running' | 'done';
 /** A crew's bookmark shows the most urgent of its members' states. */
 function crewTone(tones: string[]): TabTone {
@@ -479,6 +484,7 @@ export function SideDockWidget({
   teams = [],
   crewRoles = {},
   crewEvents = [],
+  crewLinks = {},
   onToggleQuotaBalance,
   onChangeDockState,
   onToggleSide,
@@ -564,9 +570,105 @@ export function SideDockWidget({
   const toneNow =
     toneChoice === 'auto' ? tr('跟随系统', 'System') : toneChoice === 'dark' ? tr('深色', 'Dark') : tr('白色', 'Light');
   const [showSteps, setShowSteps] = useState(true);
+  /** The file card whose right-click menu is open, and the one whose path was just copied. */
+  const [fileMenu, setFileMenu] = useState<{ path: string; at: { x: number; y: number }; within: DOMRect } | null>(null);
+  const [copiedFile, setCopiedFile] = useState<string | null>(null);
+  const onFileMenu = (action: LinkAction) => {
+    const path = fileMenu?.path;
+    setFileMenu(null);
+    if (!path) return;
+    if (action !== 'copy') {
+      void api.openSessionFile(path, action === 'reveal').catch(() => undefined);
+      return;
+    }
+    void api
+      .copySessionFilePath(path)
+      .then((r) => {
+        if (!r.ok) return;
+        setCopiedFile(path);
+        window.setTimeout(() => setCopiedFile((p) => (p === path ? null : p)), 1800);
+      })
+      .catch(() => undefined);
+  };
   const [showOlderRounds, setShowOlderRounds] = useState(false);
   const [railPrefs, setRailPrefs] = useState<RailPrefs>(loadRailPrefs);
   const [railMenu, setRailMenu] = useState<string | null>(null);
+  const [railMerge, setRailMerge] = useState(false);
+  // The chat panel's size, set by dragging its edges and kept between openings.
+  const [panelSize, setPanelSize] = useState<{ w?: number; h?: number }>(() => {
+    try {
+      return JSON.parse(window.localStorage.getItem(PANEL_SIZE_KEY) || '{}') || {};
+    } catch {
+      return {};
+    }
+  });
+  const fitPanel = (size: { w?: number; h?: number }) => ({
+    w: size.w == null ? undefined : Math.round(Math.min(Math.max(size.w, 360), Math.max(360, window.innerWidth - 110))),
+    h: size.h == null ? undefined : Math.round(Math.min(Math.max(size.h, 360), Math.max(360, window.innerHeight - 24))),
+  });
+  /** Drag one edge (or corner) of the chat panel. The panel sits beside the rail, centred top
+   *  to bottom, so the far side moves 1:1 and a top or bottom edge moves both ends (×2). */
+  const startPanelResize = (edges: { x?: boolean; top?: boolean; bottom?: boolean }) => (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const stack = (e.currentTarget as HTMLElement).closest('.master-popover-stack') as HTMLElement | null;
+    const card = stack?.querySelector('.master-chat-subcard') as HTMLElement | null;
+    if (!stack || !card) return;
+    const start = { x: e.clientX, y: e.clientY, w: stack.getBoundingClientRect().width, h: card.getBoundingClientRect().height };
+    const away = dockSide === 'right' ? -1 : 1;
+    let last = { w: panelSize.w, h: panelSize.h };
+    const move = (ev: PointerEvent) => {
+      const dx = ev.clientX - start.x;
+      const dy = ev.clientY - start.y;
+      last = fitPanel({
+        w: edges.x ? start.w + away * dx : panelSize.w,
+        h: edges.top ? start.h - 2 * dy : edges.bottom ? start.h + 2 * dy : panelSize.h,
+      });
+      setPanelSize(last);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      document.body.classList.remove('is-panel-resizing');
+      try {
+        window.localStorage.setItem(PANEL_SIZE_KEY, JSON.stringify(last));
+      } catch {
+        /* private mode: the size just isn't kept */
+      }
+    };
+    document.body.classList.add('is-panel-resizing');
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  const resetPanelSize = () => {
+    setPanelSize({});
+    try {
+      window.localStorage.removeItem(PANEL_SIZE_KEY);
+    } catch {
+      /* ignore */
+    }
+  };
+  const fittedPanel = fitPanel(panelSize);
+  // The order you dragged each crew's avatars into, by crew (kept between openings).
+  const [crewOrder, setCrewOrder] = useState<Record<string, string[]>>(() => {
+    try {
+      return JSON.parse(window.localStorage.getItem(CREW_ORDER_KEY) || '{}') || {};
+    } catch {
+      return {};
+    }
+  });
+  const saveCrewOrder = (key: string, ids: string[]) => {
+    setCrewOrder((cur) => {
+      const next = { ...cur, [key]: ids };
+      try {
+        window.localStorage.setItem(CREW_ORDER_KEY, JSON.stringify(next));
+      } catch {
+        /* not kept */
+      }
+      return next;
+    });
+  };
   const railOrderRef = useRef<string[]>([]);
   // Dragging a bookmark up or down the rail: where it started, and where it would land.
   const [railDrag, setRailDrag] = useState<{
@@ -813,8 +915,7 @@ export function SideDockWidget({
       const sc = getMasterScope(m);
       return sc.mHasAlert || m.status === 'working' || nowMs - lastActive(m) < RAIL_RECENT_MS;
     })
-    .sort((a, b) => lastActive(b) - lastActive(a))
-    .slice(0, RAIL_AUTO_MAX);
+    .sort((a, b) => lastActive(b) - lastActive(a));
   let railIds = [...pinnedMasters, ...autoMasters].map((m) => m.id);
   // A team's members sit right below its lead, so the sessions of one task read as one group.
   const masterOfSession = (sid?: string | null) => (sid ? effectiveMasters.find((m) => m.sessionId === sid) : undefined);
@@ -844,11 +945,39 @@ export function SideDockWidget({
     const t = teams.find((x) => x.status === 'running' && x.cwd.replace(/\/+$/, '') === cwd);
     return t ? `team:${t.id}` : `cwd:${cwd}`;
   };
+  // Sessions you grouped by hand join, with everything their own crews hold: one key per
+  // connected set (a tiny union-find over the keys).
+  const keyParent = new Map<string, string>();
+  const findKey = (k: string): string => {
+    const p = keyParent.get(k);
+    if (!p || p === k) return k;
+    const root = findKey(p);
+    keyParent.set(k, root);
+    return root;
+  };
+  const joinKeys = (a: string, b: string) => {
+    const ra = findKey(a);
+    const rb = findKey(b);
+    if (ra !== rb) keyParent.set(rb, ra);
+  };
+  const baseKeys = new Map<string, string>();
+  for (const id of railIds) {
+    const m = effectiveMasters.find((x) => x.id === id);
+    if (!m) continue;
+    const base = crewKeyOf(m);
+    const group = m.sessionId ? crewLinks[m.sessionId] : undefined;
+    const key = group ? `link:${group}` : base;
+    if (!key) continue;
+    if (group && base) joinKeys(key, base);
+    baseKeys.set(id, key);
+  }
   const crewByKey = new Map<string, Agent[]>();
   for (const id of railIds) {
     const m = effectiveMasters.find((x) => x.id === id);
-    const key = m ? crewKeyOf(m) : null;
-    if (m && key) crewByKey.set(key, [...(crewByKey.get(key) || []), m]);
+    const key = baseKeys.get(id);
+    if (!m || !key) continue;
+    const root = findKey(key);
+    crewByKey.set(root, [...(crewByKey.get(root) || []), m]);
   }
   /** Crew of each member, avatars in a steady order (a team's lead first, then by start). */
   const crewOfMember = new Map<string, Agent[]>();
@@ -856,10 +985,21 @@ export function SideDockWidget({
   for (const [key, list] of crewByKey) {
     if (list.length < 2) continue;
     const team = key.startsWith('team:') ? teams.find((t) => `team:${t.id}` === key) : undefined;
+    // Your dragged order first; sessions it doesn't name yet go after, oldest first.
+    const saved = crewOrder[key] || [];
+    const rank = (x: Agent) => {
+      const i = saved.indexOf(x.sessionId || '');
+      return i < 0 ? saved.length : i;
+    };
     const sorted = [...list].sort((a, b) => {
       const la = team && team.lead.sessionId === a.sessionId ? 0 : 1;
       const lb = team && team.lead.sessionId === b.sessionId ? 0 : 1;
-      return la - lb || Date.parse(a.createdAt || '') - Date.parse(b.createdAt || '') || a.id.localeCompare(b.id);
+      return (
+        rank(a) - rank(b) ||
+        la - lb ||
+        Date.parse(a.createdAt || '') - Date.parse(b.createdAt || '') ||
+        a.id.localeCompare(b.id)
+      );
     });
     for (const x of list) {
       crewOfMember.set(x.id, sorted);
@@ -876,12 +1016,29 @@ export function SideDockWidget({
     crewOfRep.set(id, crew);
     return true;
   });
+  // The limit is on bookmarks, not sessions: a crew counts once and never loses a member to it.
+  let autoShown = 0;
+  railIds = railIds.filter((id) => {
+    const held = (crewOfRep.get(id) || []).map((x) => x.id).concat(id);
+    if (held.some((x) => railPrefs.pinned.includes(x))) return true;
+    autoShown += 1;
+    return autoShown <= RAIL_AUTO_MAX;
+  });
   /** What a crew is called: its team's title, else its project folder. */
   const crewTitle = (crew: Agent[]) => {
     const key = crewKeyOfMember.get(crew[0].id) || '';
     const team = key.startsWith('team:') ? teams.find((t) => `team:${t.id}` === key) : undefined;
-    return team?.title || key.replace(/^cwd:/, '').split('/').filter(Boolean).pop() || sessionInfo(crew[0]).title;
+    if (team?.title) return team.title;
+    // A hand-made group may span folders: name each once.
+    const folders = [...new Set(crew.map((x) => sessionInfo(x).cwd.replace(/\/+$/, '').split('/').filter(Boolean).pop() || ''))].filter(Boolean);
+    return folders.join(' + ') || sessionInfo(crew[0]).title;
   };
+  /** Rail bookmarks a session (or crew) can be merged with: every other one. */
+  const mergeTargets = (crew: Agent[] | undefined, self: Agent) =>
+    railIds
+      .filter((id) => id !== self.id && !(crew || []).some((x) => x.id === id))
+      .map((id) => effectiveMasters.find((x) => x.id === id))
+      .filter((x): x is Agent => Boolean(x && x.sessionId));
   // While the pointer is on the rail or a chat is open, nothing jumps: keep the order the
   // user is looking at and only drop or append what came and went.
   if (hoveredTab !== null || dockState === 'expanded') {
@@ -1060,18 +1217,18 @@ export function SideDockWidget({
     if (activeThreadSession?.sessionId && m.sessionId === activeThreadSession.sessionId) return true;
     if (master?.sessionId && m.sessionId === master.sessionId) return true;
     return false;
-  });
+  })
+    // A message picked up late still belongs where it was said.
+    .sort((a, b) => (Date.parse(a.timestamp) || 0) - (Date.parse(b.timestamp) || 0));
 
-  // One round = what you said plus the answers that followed it. The latest round stays open;
-  // earlier ones fold away until asked for.
-  const lastRoundStart = (() => {
-    for (let i = scopedMasterMessages.length - 1; i >= 0; i -= 1) {
-      if (scopedMasterMessages[i].role === 'user') return i;
-    }
-    return 0;
-  })();
-  const olderRounds = scopedMasterMessages.slice(0, lastRoundStart).filter((m) => m.role === 'user').length;
-  const visibleMessages = showOlderRounds ? scopedMasterMessages : scopedMasterMessages.slice(lastRoundStart);
+  // One round = what you said (in one message or several in a row) plus the answers that
+  // followed it. The latest three stay open; earlier ones fold away until asked for.
+  const roundStarts = scopedMasterMessages.flatMap((m, i) =>
+    m.role === 'user' && scopedMasterMessages[i - 1]?.role !== 'user' ? [i] : []
+  );
+  const olderRounds = Math.max(0, roundStarts.length - CHAT_ROUNDS_OPEN);
+  const visibleMessages =
+    showOlderRounds || olderRounds === 0 ? scopedMasterMessages : scopedMasterMessages.slice(roundStarts[olderRounds]);
   useEffect(() => setShowOlderRounds(false), [master?.id, currentPrimaryTrack?.id]);
   // Opening the quota card asks Antigravity for a fresh figure (the server limits it to once a minute).
   useEffect(() => {
@@ -1421,7 +1578,7 @@ export function SideDockWidget({
     <div className={`bookmark-dock-root ${dockSide} ${showPopover ? 'has-popover' : ''} is-${dockTone} ${tucked ? 'is-tucked' : ''}`}>
       {/* State 3: Compact Floating Popover beside the Bookmark Stack */}
       {showPopover && effectiveBookmark?.kind === 'master' && (
-        <div className="master-popover-stack">
+        <div className="master-popover-stack" style={fittedPanel.w ? { width: fittedPanel.w } : undefined}>
           {selectedTrack && (
           <section className="bookmark-popover plan-card">
           {/* Popover A2: Selected Track Plan Detail inside Master Atlas */}
@@ -1778,7 +1935,16 @@ export function SideDockWidget({
                 ? 'running'
                 : 'done';
             return (
-            <section className={`bookmark-popover master-chat-subcard ${openCrew ? 'has-crew' : ''}`}>
+            <section
+              className={`bookmark-popover master-chat-subcard ${openCrew ? 'has-crew' : ''}`}
+              style={fittedPanel.h ? { height: fittedPanel.h, maxHeight: 'none' } : undefined}
+            >
+              {/* Drag the far side, the top or the bottom (or a far corner) to resize; double-click resets. */}
+              <div className="panel-resize is-x" onPointerDown={startPanelResize({ x: true })} onDoubleClick={resetPanelSize} aria-hidden="true" />
+              <div className="panel-resize is-top" onPointerDown={startPanelResize({ top: true })} onDoubleClick={resetPanelSize} aria-hidden="true" />
+              <div className="panel-resize is-bottom" onPointerDown={startPanelResize({ bottom: true })} onDoubleClick={resetPanelSize} aria-hidden="true" />
+              <div className="panel-resize is-corner is-c-top" onPointerDown={startPanelResize({ x: true, top: true })} onDoubleClick={resetPanelSize} aria-hidden="true" />
+              <div className="panel-resize is-corner is-c-bottom" onPointerDown={startPanelResize({ x: true, bottom: true })} onDoubleClick={resetPanelSize} aria-hidden="true" />
               <div className="chat-head">
                 {/* The same icon and ring as this session's bookmark, so the two read as one. */}
                 <span
@@ -1856,6 +2022,7 @@ export function SideDockWidget({
                     onSelectTrack(null);
                   }}
                   onSetRole={(sid, role) => void api.setCrewRole(sid, role || '', role === null).catch(() => undefined)}
+                  onReorder={(sids) => saveCrewOrder(crewKeyOfMember.get(openCrew[0].id) || '', sids)}
                 />
               )}
               {teamFormOpen && master?.sessionId && !teamOf(master.sessionId) && (
@@ -2019,7 +2186,10 @@ export function SideDockWidget({
                 const isRework = Boolean(stage.supersedesTrackId) && stage.status === 'running';
                 // A stage marked done with steps still open is not done: say what is happening.
                 const stageStopped = Boolean(selectedMaster?.sessionId) && selectedMaster?.status !== 'working';
-                const openDone = stage.status === 'done' && stageDone < stageTasks.length;
+                // Nor is one marked running while its session sits idle.
+                const openDone =
+                  (stage.status === 'done' && stageDone < stageTasks.length) ||
+                  (stage.status === 'running' && stageStopped);
                 const badgeKind = isRework ? 'rework' : openDone ? (stageStopped ? 'paused' : 'running') : stage.status;
                 const badgeLabel = isRework
                   ? tr('修订中', 'Revising')
@@ -2308,7 +2478,7 @@ export function SideDockWidget({
                         })}
                       </span>
                     </div>
-                    <MessageText text={msg.content} markdown={msg.role === 'master'} />
+                    <MessageText id={msg.id} text={msg.content} markdown={msg.role === 'master'} />
 
                     {msg.role === 'master' &&
                       msg.kind === 'decision' &&
@@ -2390,19 +2560,26 @@ export function SideDockWidget({
                       type="button"
                       className={`dock-file ${f.image ? 'is-image' : ''}`}
                       title={tr(
-                        `${f.from === 'user' ? '你发的' : '它发的'}：${f.caption || f.name}\n点一下打开，按住 ⌥ 点在访达里显示`,
-                        `${f.from === 'user' ? 'From you' : 'From the agent'}: ${f.caption || f.name}\nClick to open, ⌥-click to show in Finder`
+                        `${f.from === 'user' ? '你发的' : '它发的'}：${f.caption || f.name}\n点一下打开，右键可复制路径`,
+                        `${f.from === 'user' ? 'From you' : 'From the agent'}: ${f.caption || f.name}\nClick to open, right-click to copy its path`
                       )}
                       onClick={(e) => void api.openSessionFile(f.path, e.altKey).catch(() => undefined)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        const row = e.currentTarget.parentElement!;
+                        const chat = row.parentElement!.getBoundingClientRect();
+                        setFileMenu({ path: f.path, at: { x: e.clientX, y: e.clientY }, within: chat });
+                      }}
                     >
                       {f.image ? (
                         <img src={api.sessionFileUrl(f.path)} alt={f.name} loading="lazy" />
                       ) : (
                         <span className="dock-file-icon">{(f.name.split('.').pop() || tr('文件', 'File')).slice(0, 4).toUpperCase()}</span>
                       )}
-                      <span className="dock-file-name">{f.caption || f.name}</span>
+                      <span className="dock-file-name">{copiedFile === f.path ? tr('已复制路径', 'Path copied') : f.caption || f.name}</span>
                     </button>
                   ))}
+                  {fileMenu && <LinkMenu link={fileMenu.path} at={fileMenu.at} within={fileMenu.within} onPick={onFileMenu} onClose={() => setFileMenu(null)} />}
                 </div>
               )}
               {master?.nextStep && !master.pendingQuestion && !doneSteps.includes(master.nextStep.id || master.nextStep.recap) && (() => {
@@ -2732,7 +2909,12 @@ export function SideDockWidget({
             : m;
           // A bookmark whose right-click menu is open stays out: the menu hangs off its edge,
           // and pulling it back in would move the menu out from under the pointer heading to it.
-          const isOut = isOpen || hoveredTab === m.id || railMenu === m.id;
+          // One bookmark slides out at a time: pointing at (or opening the menu of) another one
+          // tucks the open one back in, so two never cover each other.
+          const otherPointed =
+            (hoveredTab !== null && hoveredTab !== m.id && railIds.includes(hoveredTab)) ||
+            (railMenu !== null && railMenu !== m.id && railIds.includes(railMenu));
+          const isOut = hoveredTab === m.id || railMenu === m.id || (isOpen && !otherPointed);
           const rowTitle = crew ? crewTitle(crew) : primaryTrack?.title || m.name;
           const shortTitle = shortLabel(crew ? rowTitle : sessionInfo(m).title || rowTitle);
 
@@ -2842,6 +3024,7 @@ export function SideDockWidget({
               }}
               onContextMenu={(e) => {
                 e.preventDefault();
+                setRailMerge(false);
                 setRailMenu((cur) => (cur === m.id ? null : m.id));
               }}
               aria-label={`${rowTitle} · ${statusText}${pinnedAt >= 0 ? tr(' · 已固定', ' · Pinned') : ''}`}
@@ -2886,8 +3069,54 @@ export function SideDockWidget({
               </span>
               {isOut && !crew && totalTasks > 0 && <span className="dock-tab-pct">{scope.mProgress}%</span>}
             </button>
-            {railMenu === m.id && (
+            {railMenu === m.id && railMerge && (
+              <div className="dock-tab-flyout dock-rail-menu dock-rail-merge" role="menu">
+                <div className="dock-rail-menu-head">{tr('和哪个会话合成一组？', 'Group with which session?')}</div>
+                {mergeTargets(crew, m).map((x) => {
+                  const xc = crewOfRep.get(x.id);
+                  return (
+                    <button
+                      key={x.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const target = (xc ? xc[0] : x).sessionId as string;
+                        void api.linkCrew(crewLead.sessionId as string, target).catch(() => undefined);
+                        setRailMenu(null);
+                        setRailMerge(false);
+                      }}
+                    >
+                      <img src={`/app-icons/${clientOf(xc ? xc[0] : x).cls}.png`} alt="" draggable={false} />
+                      <span>{xc ? crewTitle(xc) : sessionInfo(x).title}</span>
+                    </button>
+                  );
+                })}
+                {mergeTargets(crew, m).length === 0 && (
+                  <button type="button" disabled>{tr('侧栏上没有别的会话', 'No other session on the rail')}</button>
+                )}
+              </div>
+            )}
+            {railMenu === m.id && !railMerge && (
               <div className="dock-tab-flyout dock-rail-menu" role="menu">
+                {crewLead.sessionId && (
+                  <button type="button" role="menuitem" onClick={() => setRailMerge(true)}>
+                    {tr('合并到…', 'Group with…')}
+                  </button>
+                )}
+                {(crew || [m]).some((x) => x.sessionId && crewLinks[x.sessionId]) && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      for (const x of crew || [m]) {
+                        if (x.sessionId && crewLinks[x.sessionId]) void api.unlinkCrew(x.sessionId).catch(() => undefined);
+                      }
+                      setRailMenu(null);
+                    }}
+                  >
+                    {tr('拆开手动合并', 'Ungroup')}
+                  </button>
+                )}
                 <button type="button" role="menuitem" onClick={() => { togglePin(m.id); setRailMenu(null); }}>
                   {pinnedAt >= 0 ? tr('取消固定', 'Unpin') : tr('固定在侧栏', 'Pin to rail')}
                 </button>

@@ -26,6 +26,17 @@ if (typeof document !== 'undefined') {
   document.title = tr('EdgeDock · 多智能体工程计划看板', 'EdgeDock · Multi-agent plan board');
 }
 
+/** Sessions archived or deleted in their own app, and their tasks, are left out everywhere. */
+function withoutPutAway(next: WorkspaceState): WorkspaceState {
+  const away = new Set((next.agents || []).filter((a) => a.putAway).map((a) => a.sessionId));
+  if (!away.size) return next;
+  return {
+    ...next,
+    agents: next.agents.filter((a) => !a.putAway),
+    tracks: next.tracks.filter((t) => !t.sessionId || !away.has(t.sessionId)),
+  };
+}
+
 export default function App() {
   const [state, setState] = useState<WorkspaceState | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -185,12 +196,16 @@ export default function App() {
     const acceptState = (next: WorkspaceState) => {
       if (!mounted) return;
       if (!receivedState) {
-        const first = next.notifications.find((n) => !n.resolved);
+        // Old review notes between agents are history; only an open question is worth repeating.
+        const dayAgo = Date.now() - 24 * 60 * 60_000;
+        const first = next.notifications.find(
+          (n) => !n.resolved && (n.kind === 'needs_input' || Date.parse(n.createdAt) > dayAgo)
+        );
         if (first) setToasts((prev) => prev.length ? prev : [first]);
       }
       receivedState = true;
       setError(null);
-      setState(next);
+      setState(withoutPutAway(next));
     };
     api
       .getState()
@@ -337,6 +352,7 @@ export default function App() {
             teams={state.teams || []}
             crewRoles={state.crewRoles || {}}
             crewEvents={state.crewEvents || []}
+            crewLinks={state.crewLinks || {}}
             onToggleQuotaBalance={async () => {
               await api.toggleQuotaBalance();
             }}

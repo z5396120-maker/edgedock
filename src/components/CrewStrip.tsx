@@ -1,3 +1,4 @@
+import type React from 'react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CrewEvent } from '../types';
 import { tr } from '../i18n';
@@ -52,12 +53,15 @@ export function CrewStrip({
   events,
   onSelect,
   onSetRole,
+  onReorder,
 }: {
   seats: CrewSeat[];
   selectedId: string | null;
   events: CrewEvent[];
   onSelect: (id: string) => void;
   onSetRole: (sessionId: string, role: string | null) => void;
+  /** The new order (session ids) after you drag an avatar to another place. */
+  onReorder?: (sessionIds: string[]) => void;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -65,6 +69,59 @@ export function CrewStrip({
   const [hit, setHit] = useState<Record<string, number>>({});
   const [now, setNow] = useState(() => Date.now());
   const [rolesOpen, setRolesOpen] = useState(false);
+  // Dragging an avatar: the order shown while you drag, and which one you hold.
+  const [dragOrder, setDragOrder] = useState<string[] | null>(null);
+  const [held, setHeld] = useState<string | null>(null);
+  const dragged = useRef(false);
+  const startDrag = (sid: string) => (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 || !onReorder || seats.length < 2) return;
+    const x0 = e.clientX;
+    const y0 = e.clientY;
+    const base = seats.map((s) => s.sessionId);
+    let order = base;
+    let moving = false;
+    dragged.current = false;
+    const move = (ev: PointerEvent) => {
+      if (!moving) {
+        if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 5) return;
+        moving = true;
+        dragged.current = true;
+        setHeld(sid);
+      }
+      // Drop spot: the avatar whose middle the pointer has passed.
+      const row = boxRef.current;
+      if (!row) return;
+      const others = base.filter((id) => id !== sid);
+      let at = others.length;
+      for (let i = 0; i < others.length; i++) {
+        const el = row.querySelector(`[data-sid="${CSS.escape(others[i])}"]`) as HTMLElement | null;
+        if (!el) continue;
+        const r = el.getBoundingClientRect();
+        if (ev.clientX < r.left + r.width / 2) {
+          at = i;
+          break;
+        }
+      }
+      const next = [...others.slice(0, at), sid, ...others.slice(at)];
+      if (next.join() !== order.join()) {
+        order = next;
+        setDragOrder(next);
+      }
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      if (moving && order.join() !== base.join()) onReorder(order);
+      setHeld(null);
+      // Keep the dragged order on screen until the saved one comes back down.
+      window.setTimeout(() => setDragOrder(null), 0);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  const shown = dragOrder
+    ? (dragOrder.map((id) => seats.find((s) => s.sessionId === id)).filter(Boolean) as CrewSeat[])
+    : seats;
   useEffect(() => {
     const t = window.setInterval(() => setNow(Date.now()), 15_000);
     return () => window.clearInterval(t);
@@ -98,13 +155,21 @@ export function CrewStrip({
     <div className="crew">
       <div className="crew-row" ref={boxRef}>
         <svg className="crew-links" ref={svgRef} aria-hidden="true" />
-        {seats.map((s) => (
+        {shown.map((s) => (
           <button
             key={s.id}
             type="button"
             data-sid={s.sessionId}
-            className={`crew-seat is-${s.state} ${s.id === selectedId ? 'is-sel' : ''} ${hit[s.sessionId] ? 'is-hit' : ''}`}
-            onClick={() => onSelect(s.id)}
+            className={`crew-seat is-${s.state} ${s.id === selectedId ? 'is-sel' : ''} ${hit[s.sessionId] ? 'is-hit' : ''} ${held === s.sessionId ? 'is-held' : ''}`}
+            onPointerDown={startDrag(s.sessionId)}
+            onClick={() => {
+              // The click that ends a drag doesn't also switch the chat.
+              if (dragged.current) {
+                dragged.current = false;
+                return;
+              }
+              onSelect(s.id);
+            }}
             title={`${seatName(s)} · ${s.name}`}
           >
             <span className="crew-av" key={hit[s.sessionId] || 0}>

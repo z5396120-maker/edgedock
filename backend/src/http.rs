@@ -151,16 +151,39 @@ pub fn serve() -> i32 {
         let trust_store = shared.clone();
         std::thread::spawn(move || crate::codex_trust::watch(trust_store));
         let poll_store = shared.clone();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_secs(3));
-            guarded("task-watcher", || {
-                let mut store = lock(&poll_store);
-                watcher::poll_task_watchers(&mut store, None);
-                session_sync::sync_harness_session_into_store(&mut store, &Value::Null);
-                if crate::permissions::tidy(&mut store) {
-                    store.broadcast_state();
+        // Look for new log entries several times a second; do the full pass when something moved,
+        // and every 3 s regardless (statuses also change with time alone).
+        std::thread::spawn(move || {
+            let (mut seen, mut last_full, mut agy_busy) = (0u64, Instant::now(), false);
+            let mut last_away: Option<Instant> = None;
+            loop {
+                std::thread::sleep(Duration::from_millis(300));
+                guarded("team", || crate::team::tend(&poll_store));
+                let stamp = session_sync::activity_stamp();
+                let full = last_full.elapsed() >= Duration::from_secs(if agy_busy { 1 } else { 3 });
+                if stamp == seen && !full {
+                    continue;
                 }
-            });
+                seen = stamp;
+                guarded("task-watcher", || {
+                    let mut store = lock(&poll_store);
+                    if full {
+                        last_full = Instant::now();
+                        watcher::poll_task_watchers(&mut store, None);
+                    }
+                    session_sync::sync_harness_session_into_store(&mut store, &Value::Null);
+                    agy_busy = session_sync::antigravity_busy(&store.state);
+                    if last_away.map_or(true, |t| t.elapsed() >= Duration::from_secs(5)) {
+                        last_away = Some(Instant::now());
+                        if session_sync::mark_put_away(&mut store.state) {
+                            store.broadcast_state();
+                        }
+                    }
+                    if crate::permissions::tidy(&mut store) {
+                        store.broadcast_state();
+                    }
+                });
+            }
         });
     }
 
@@ -331,7 +354,7 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Result<Request, ReadError>
 }
 
 /// `decodeURIComponent` (and `+` → space for query strings). Invalid escapes are kept verbatim.
-fn percent_decode(input: &str, plus_as_space: bool) -> String {
+pub(crate) fn percent_decode(input: &str, plus_as_space: bool) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -578,7 +601,13 @@ fn route(req: &Request, shared: &Shared, dist_dir: &Path, writer: &mut TcpStream
         return ok(crate::permissions::create(&mut lock(shared), &req.json()?));
     }
     if post && path == "/api/permissions/decide" {
-        return ok(crate::permissions::decide(&mut lock(shared), &req.json()?)?);
+        let body = req.json()?;
+        if body.s("id").starts_with("agy:") {
+            session_sync::answer_antigravity_permission(body.s("id"), body.s("behavior") == "allow")?;
+            session_sync::sync_harness_session_into_store(&mut lock(shared), &Value::Null);
+            return ok(json!({ "ok": true }));
+        }
+        return ok(crate::permissions::decide(&mut lock(shared), &body)?);
     }
     if post && path == "/api/permissions/withdraw" {
         return ok(crate::permissions::withdraw(&mut lock(shared), req.json()?.s("id")));
@@ -715,6 +744,12 @@ fn route(req: &Request, shared: &Shared, dist_dir: &Path, writer: &mut TcpStream
     if post && path == "/api/teams/invite" {
         return ok(crate::team::invite(shared, &req.json()?)?);
     }
+    if post && path == "/api/teams/approve" {
+        return ok(crate::team::approve(shared, &req.json()?)?);
+    }
+    if post && path == "/api/teams/news" {
+        return ok(crate::team::news(shared, &req.json()?)?);
+    }
     if post && path == "/api/teams/finish" {
         return ok(crate::team::finish_team(shared, &req.json()?)?);
     }
@@ -723,6 +758,9 @@ fn route(req: &Request, shared: &Shared, dist_dir: &Path, writer: &mut TcpStream
     }
     if post && path == "/api/crew/role" {
         return ok(crate::crew::set_role(shared, &req.json()?)?);
+    }
+    if post && path == "/api/crew/link" {
+        return ok(crate::crew::link(shared, &req.json()?)?);
     }
     if post && path == "/api/crew/send" {
         return ok(crate::crew::send(shared, &req.json()?)?);
@@ -769,12 +807,38 @@ fn route(req: &Request, shared: &Shared, dist_dir: &Path, writer: &mut TcpStream
         if !session_sync::is_shown_file(&lock(shared).state, &file) {
             return ok(json!({ "ok": false }));
         }
+        if body.t("copy") {
+            return ok(json!({ "ok": crate::links::copy(&file) }));
+        }
         let mut cmd = std::process::Command::new("/usr/bin/open");
         if body.t("reveal") {
             cmd.arg("-R");
         }
         let opened = cmd.arg(&file).status().map(|s| s.success()).unwrap_or(false);
         return ok(json!({ "ok": opened }));
+    }
+    // A link or file path written in a conversation.
+    if post && path == "/api/links/open" {
+        let body = req.json()?;
+        let (id, link, home) = (body.s("messageId"), body.s("link"), crate::util::home_dir());
+        if body.s("action") == "copy" {
+            let text = crate::links::copy_text(&lock(shared).state, id, link, &home);
+            return ok(match text {
+                Ok(t) if crate::links::copy(&t) => json!({ "ok": true }),
+                Ok(_) => json!({ "ok": false, "reason": crate::util::tr("没能复制", "Could not copy it") }),
+                Err(reason) => json!({ "ok": false, "reason": reason }),
+            });
+        }
+        let target = if body.s("action") == "reveal" {
+            crate::links::reveal(&lock(shared).state, id, link, &home)
+        } else {
+            crate::links::resolve(&lock(shared).state, id, link, &home)
+        };
+        return ok(match target {
+            Ok(t) if crate::links::open(&t) => json!({ "ok": true }),
+            Ok(_) => json!({ "ok": false, "reason": crate::util::tr("没能打开", "Could not open it") }),
+            Err(reason) => json!({ "ok": false, "reason": reason }),
+        });
     }
     // "回到原会话": open the session in the app it runs in.
     if post && path == "/api/sessions/open" {

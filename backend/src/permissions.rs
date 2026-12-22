@@ -102,6 +102,12 @@ pub fn create(store: &mut Store, body: &Value) -> Value {
     if is_question(&req) {
         req.set("toolInput", body.at("toolInput").clone());
     }
+    if !is_question(&req) {
+        let raw = body.s("sessionId");
+        let sid = if body.s("client") == "codex" { format!("codex-{raw}") } else { raw.to_string() };
+        let detail = req.s("detail").to_string();
+        crate::team::take_approval(&mut store.state, &id, &sid, &tool, body.at("toolInput"), &detail);
+    }
     requests(store).push(req);
     mirror_to_agents(store);
     store.broadcast_state();
@@ -129,7 +135,7 @@ pub fn decide(store: &mut Store, body: &Value) -> Result<Value, String> {
         return Err(crate::util::tr("这个请求已经在别处回答过了", "This request was already answered elsewhere").into());
     }
     let always = behavior == "allow" && body.t("always") && req.t("canAlways");
-    let mut decision = json!({ "behavior": behavior, "always": always });
+    let mut decision = json!({ "behavior": behavior, "always": always, "by": body.at("by").clone(), "reason": body.at("reason").clone() });
     if is_question(req) && behavior == "allow" {
         let answers = body.at("answers");
         if !answers.as_object().is_some_and(|a| !a.is_empty() && a.values().all(|v| v.as_str().is_some_and(|t| !t.trim().is_empty()))) {
@@ -198,7 +204,9 @@ pub fn tidy(store: &mut Store) -> bool {
 /// The session's bookmark shows its oldest waiting request (`pendingApproval` with an `id`).
 /// Codex sessions are `codex-<thread id>` on the board.
 fn mirror_to_agents(store: &mut Store) -> bool {
-    let pending: Vec<Value> = requests(store).iter().filter(|r| r.s("status") == "pending").cloned().collect();
+    let mut pending: Vec<Value> = requests(store).iter().filter(|r| r.s("status") == "pending").cloned().collect();
+    // Still with the team's lead: not yours to answer yet.
+    pending.retain(|r| !crate::team::held_for_lead(&store.state, r.s("id")));
     let mut changed = false;
     for agent in store.state.arr_mut("agents") {
         let sid = agent.s("sessionId").to_string();
@@ -239,7 +247,8 @@ fn mirror_to_agents(store: &mut Store) -> bool {
                 agent.set("pendingApproval", w);
                 changed = true;
             }
-            None if agent.at("pendingApproval").t("id") => {
+            // Antigravity's own cards ("agy:…") come and go with its session, not from here.
+            None if agent.at("pendingApproval").t("id") && !agent.at("pendingApproval").s("id").starts_with("agy:") => {
                 agent.del("pendingApproval");
                 changed = true;
             }
@@ -254,6 +263,14 @@ pub fn clear_on_start(store: &mut Store) {
     if store.state.at("permissionRequests").as_array().is_some_and(|a| !a.is_empty()) {
         store.state.set("permissionRequests", json!([]));
     }
+    if store.state.at("teamApprovals").is_array() {
+        store.state.set("teamApprovals", json!([]));
+    }
+}
+
+/// Whether request `id` is still waiting for an answer.
+pub fn is_pending(state: &Value, id: &str) -> bool {
+    state.arr("permissionRequests").iter().any(|r| r.s("id") == id && r.s("status") == "pending")
 }
 
 // ── the hook ──
@@ -262,7 +279,11 @@ pub fn clear_on_start(store: &mut Store) {
 fn hook_output(client: &str, decision: &Value, suggestions: &Value) -> Value {
     let mut d = json!({ "behavior": decision.s("behavior") });
     if decision.s("behavior") == "deny" {
-        d["message"] = json!(crate::util::tr("用户在 EdgeDock 看板上拒绝了这个操作。", "The user denied this action on the EdgeDock board."));
+        d["message"] = json!(if decision.s("by") == "lead" {
+            crate::trf!("组长拒绝了这个操作。{}", "The team's lead denied this action. {}", decision.s("reason"))
+        } else {
+            crate::util::tr("用户在 EdgeDock 看板上拒绝了这个操作。", "The user denied this action on the EdgeDock board.").to_string()
+        });
     } else if client == "claude" && decision.t("always") && suggestions.is_array() {
         d["updatedPermissions"] = suggestions.clone();
     }

@@ -317,6 +317,11 @@
 }
 .bookmark-dock-root .dock-rail-menu button:hover:not(:disabled) { background: var(--bg-hover); }
 .bookmark-dock-root .dock-rail-menu button:disabled { color: var(--text-dim); cursor: default; }
+.bookmark-dock-root .dock-rail-merge { width: 220px; max-height: 50vh; overflow-y: auto; }
+.bookmark-dock-root .dock-rail-merge button { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.bookmark-dock-root .dock-rail-merge button img { width: 15px; height: 15px; border-radius: 4px; flex: none; }
+.bookmark-dock-root .dock-rail-merge button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bookmark-dock-root .dock-rail-menu-head { padding: 5px 9px 4px; font-size: 11px; color: var(--text-muted); }
 
 /* The "会话" bookmark and its list of everything not on the rail. */
 .bookmark-dock-root .dock-tab-sessions { gap: 3px; }
@@ -1069,7 +1074,20 @@ html .bookmark-dock-root .dock-tab-card .dock-tab-flyout.dock-tools-flyout { wid
   color: var(--text-muted);
 }
 .bookmark-dock-root .chat-text .md-hr { border: 0; border-top: 1px solid var(--g-line, rgba(128,128,128,.3)); margin: 8px 0; }
-.bookmark-dock-root .chat-text .md-link { text-decoration: underline; text-underline-offset: 2px; }
+.bookmark-dock-root .chat-text .md-link { text-decoration: underline; text-underline-offset: 2px; cursor: pointer; overflow-wrap: anywhere; }
+.bookmark-dock-root .chat-text .md-link:hover { text-decoration-thickness: 2px; }
+.bookmark-dock-root .chat-text .md-link:focus-visible { outline: 2px solid var(--accent, #3b82f6); outline-offset: 2px; border-radius: 3px; }
+.bookmark-dock-root .md-link-menu {
+  position: fixed; z-index: 60; min-width: 132px; padding: 4px; border-radius: 10px;
+  display: flex; flex-direction: column; pointer-events: auto; user-select: none;
+  background: var(--bg-elevated, var(--bg)); border: 1px solid var(--border); box-shadow: 0 8px 24px rgba(0, 0, 0, .28);
+}
+.bookmark-dock-root .md-link-menu button {
+  text-align: left; padding: 6px 9px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--text); font-size: 12px; cursor: pointer; outline: none;
+}
+.bookmark-dock-root .md-link-menu button:hover, .bookmark-dock-root .md-link-menu button:focus-visible { background: var(--bg-hover); }
+.bookmark-dock-root .chat-text .md-link-note { margin-left: 4px; font-size: 11px; opacity: .75; }
 .bookmark-dock-root .chat-text .md-table-wrap { overflow-x: auto; margin: 4px 0 6px; }
 .bookmark-dock-root .chat-text .md-table { border-collapse: collapse; font-size: 11.5px; }
 .bookmark-dock-root .chat-text .md-table th,
@@ -1230,3 +1248,14 @@ html .bookmark-dock-root.bookmark-dock-root.left.is-tucked .dock-tabs .dock-tab.
   .bookmark-dock-root .dock-tabs .dock-tab-slot,
   html .bookmark-dock-root .dock-tabs > .dock-tab.dock-tab-quota { transition: none; }
 }
+
+/* A slid-out bookmark swells over its neighbours (negative margins), which used to shrink its
+   slot and pull the divider below up toward the bookmarks. Slots keep their height, and the
+   divider slides along with the quota card when a bookmark above it slides out. */
+.bookmark-dock-root .dock-tabs > .dock-tab-slot { flex: none; height: 36px; align-items: center; }
+.bookmark-dock-root .dock-tabs > .dock-rail-sep {
+  --push-down: 0px;
+  transform: translateY(var(--push-down));
+  transition: transform var(--tab-dur) var(--tab-ease);
+}
+.bookmark-dock-root .dock-tabs > .dock-tab-slot:has(> button.dock-tab.is-out) ~ .dock-rail-sep { --push-down: 12px; }

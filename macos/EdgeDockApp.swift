@@ -433,8 +433,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let visible = screen.visibleFrame
 
-        let panelHeight = min(800, visible.height - 32)
-        let panelWidth = min(848, visible.width - 24)
+        // Roomy enough for a chat panel dragged wider or taller; clicks outside what the page
+        // draws fall through to the apps behind, so the extra size costs nothing.
+        let panelHeight = max(400, visible.height - 16)
+        let panelWidth = min(1280, visible.width - 24)
         let x = currentDockSide == "left" ? visible.minX : (visible.maxX - panelWidth)
         let y = visible.midY - panelHeight / 2
         let targetFrame = NSRect(x: x, y: y, width: panelWidth, height: panelHeight)

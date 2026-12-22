@@ -17,6 +17,8 @@ export interface Agent {
   reportsToAgentId?: string;
   ownerMasterId?: string;
   lifecycle?: 'active' | 'closed';
+  /** Its session was archived or deleted in its own app: not shown until it comes back there. */
+  putAway?: boolean;
   lastActiveTrackId?: string;
   currentTaskId?: string;
   currentTrackId?: string;
@@ -402,6 +404,8 @@ export interface WorkspaceState {
   teams?: Team[];
   crewRoles?: Record<string, CrewRole>;
   crewEvents?: CrewEvent[];
+  /** Sessions you grouped on the rail: session id → group id. */
+  crewLinks?: Record<string, string>;
   pendingAlignment?: PendingAlignment | null;
 }
 

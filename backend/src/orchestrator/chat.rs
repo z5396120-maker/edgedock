@@ -564,6 +564,130 @@ pub fn answer_question(shared: &Shared, body: &Value) -> R {
     chat_with_master(shared, &json!({ "message": body.at("message").clone(), "trackId": body.at("trackId").clone() }))
 }
 
+/// Hands a message to a Claude session and records what came of it. `Ok(Err(()))`: it could not be
+/// delivered this way.
+fn forward_to_claude(
+    shared: &Shared,
+    harness_session: &Value,
+    clean_text: &str,
+    chat_track_id: &Option<String>,
+) -> Result<Result<Value, ()>, String> {
+    let session_id = harness_session.at("sessionId").clone();
+    let started = now_iso();
+    let fwd = crate::session_sync::forward_chat_to_claude_session(
+        harness_session,
+        clean_text,
+        &json!({}),
+    );
+    if fwd.s("mode") == "refused_bypass" {
+        let mut guard = lock(shared);
+        guard.push_master_message(
+            Obj::new()
+                .put("role", "master")
+                .put("kind", "brief")
+                .put("sessionId", session_id.clone())
+                .opt("relatedTrackId", chat_track_id.clone())
+                .put(
+                    "content",
+                    crate::util::tr(
+                        "这条消息没有送进去：这个 Claude 会话开着「跳过所有权限确认」，Claude 为了安全不接收看板等外部程序发来的消息。请点上方「回到 Claude」在原窗口里发；想以后从看板发，可以在 Claude 里把这个会话的权限模式改成「自动」或普通模式。",
+                        "Not delivered: this Claude session skips all permission prompts, so for safety Claude won't take messages from outside apps like the board. Use \"Back to Claude\" above to send it there. To send from the board later, switch the session's permission mode to Auto or default in Claude.",
+                    ),
+                )
+                .done(),
+        );
+        guard.broadcast_state();
+        return Ok(Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "refused" })));
+    }
+    if fwd.s("mode") == "delivered" {
+        // In the session's own window now; its answer comes back with the session sync.
+        // If the session does not start on it, say so instead of leaving you waiting.
+        let watch = shared.clone();
+        let sid = session_id.as_str().unwrap_or("").to_string();
+        let track = chat_track_id.clone();
+        let sent_ms = crate::util::now_ms();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(20));
+            if crate::session_sync::claude_picked_up_since(&sid, sent_ms as f64) {
+                return;
+            }
+            let mut guard = lock(&watch);
+            guard.push_master_message(
+                Obj::new()
+                    .put("role", "master")
+                    .put("kind", "brief")
+                    .put("sessionId", sid.clone())
+                    .opt("relatedTrackId", track)
+                    .put(
+                        "content",
+                        crate::util::tr(
+                            "消息已经送进这个 Claude 会话，但它 20 秒内没有开始处理。Claude 有时会先把这类消息留着，等你回到它的窗口再处理：请点上方「回到 Claude」在原窗口里看一下，必要时在那里再发一次。",
+                            "The message reached this Claude session, but it didn't start within 20 seconds. Claude sometimes holds such messages until you return to its window: use \"Back to Claude\" above to check, and resend there if needed.",
+                        ),
+                    )
+                    .done(),
+            );
+            guard.broadcast_state();
+        });
+        let mut guard = lock(shared);
+        guard.broadcast_state();
+        return Ok(Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "delivered" })));
+    }
+    if fwd.s("mode") == "resumed" && fwd.t("reply") {
+        let mut guard = lock(shared);
+        // The reply is already in the session's own log: read it from there, so the chat
+        // shows it once and not a second time from the CLI's output.
+        crate::session_sync::sync_harness_session_into_store(&mut guard, &Value::Null);
+        let mirrored = guard.state.arr("masterMessages").iter().any(|m| {
+            m.s("role") == "master"
+                && m.s("source") == "harness-sync"
+                && m.get("sessionId") == Some(&session_id)
+                && m.s("timestamp") > started.as_str()
+        });
+        if mirrored {
+            guard.broadcast_state();
+            return Ok(Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "resumed" })));
+        }
+        guard.push_master_message(
+            Obj::new()
+                .put("role", "master")
+                .put("kind", "reply")
+                .put("source", "harness-sync")
+                .put("sessionId", session_id)
+                .opt("relatedTrackId", chat_track_id.clone())
+                .put("content", fwd.at("reply").clone())
+                .done(),
+        );
+        guard.broadcast_state();
+        return Ok(Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "resumed" })));
+    }
+    if fwd.s("mode") == "busy" {
+        let bus_payload = Obj::new()
+            .put("from", "human")
+            .put("to", "claude")
+            .put("content", clean_text.to_string())
+            .put("kind", "chat")
+            .opt("trackId", chat_track_id.clone())
+            .put("pushToast", false)
+            .done();
+        crate::bus::send_bus_message(shared, &bus_payload)?;
+        let mut guard = lock(shared);
+        guard.push_master_message(
+            Obj::new()
+                .put("role", "master")
+                .put("kind", "brief")
+                .put("source", "harness-sync")
+                .put("sessionId", session_id)
+                .opt("relatedTrackId", chat_track_id.clone())
+                .opt("content", fwd.get("reason").cloned())
+                .done(),
+        );
+        guard.broadcast_state();
+        return Ok(Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "busy" })));
+    }
+    Ok(Err(()))
+}
+
 pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
     let mut guard = lock(shared);
 
@@ -825,125 +949,44 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
             None => state.at("harnessSession").clone(),
         }
     };
+    let mut harness_session = harness_session;
+    if let Some(member) = crate::team::member_settings(&guard.state, harness_session.s("sessionId")) {
+        harness_session.set("member", member);
+    }
     let chat_track_id: Option<String> = chat_track.as_ref().map(|t| t.s("id").to_string());
 
     if harness_session.s("provider") == "claude"
         && harness_session.t("sessionId")
         && !guard.state.at("llmConfig").t("enabled")
     {
-        let session_id = harness_session.at("sessionId").clone();
         drop(guard);
-        let started = now_iso();
-        let fwd = crate::session_sync::forward_chat_to_claude_session(
-            &harness_session,
-            &clean_text,
-            &json!({}),
-        );
-        if fwd.s("mode") == "refused_bypass" {
-            let mut guard = lock(shared);
-            guard.push_master_message(
-                Obj::new()
-                    .put("role", "master")
-                    .put("kind", "brief")
-                    .put("sessionId", session_id.clone())
-                    .opt("relatedTrackId", chat_track_id.clone())
-                    .put(
-                        "content",
-                        crate::util::tr(
-                            "这条消息没有送进去：这个 Claude 会话开着「跳过所有权限确认」，Claude 为了安全不接收看板等外部程序发来的消息。请点上方「回到 Claude」在原窗口里发；想以后从看板发，可以在 Claude 里把这个会话的权限模式改成「自动」或普通模式。",
-                            "Not delivered: this Claude session skips all permission prompts, so for safety Claude won't take messages from outside apps like the board. Use \"Back to Claude\" above to send it there. To send from the board later, switch the session's permission mode to Auto or default in Claude.",
-                        ),
-                    )
-                    .done(),
-            );
-            guard.broadcast_state();
-            return Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "refused" }));
-        }
-        if fwd.s("mode") == "delivered" {
-            // In the session's own window now; its answer comes back with the session sync.
-            // If the session does not start on it, say so instead of leaving you waiting.
-            let watch = shared.clone();
-            let sid = session_id.as_str().unwrap_or("").to_string();
-            let track = chat_track_id.clone();
-            let sent_ms = crate::util::now_ms();
+        let sid = harness_session.s("sessionId");
+        // Nobody has this conversation open: its turn runs in the background and may take many
+        // minutes. The session sync shows each step meanwhile.
+        if crate::session_sync::claude_runs_in_background(&harness_session) {
+            let (bg_shared, bg_session, bg_text, bg_track) = (shared.clone(), harness_session.clone(), clean_text.clone(), chat_track_id.clone());
             std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(20));
-                if crate::session_sync::claude_picked_up_since(&sid, sent_ms as f64) {
+                if matches!(forward_to_claude(&bg_shared, &bg_session, &bg_text, &bg_track), Ok(Ok(_))) {
                     return;
                 }
-                let mut guard = lock(&watch);
+                let mut guard = lock(&bg_shared);
                 guard.push_master_message(
                     Obj::new()
                         .put("role", "master")
                         .put("kind", "brief")
-                        .put("sessionId", sid.clone())
-                        .opt("relatedTrackId", track)
-                        .put(
-                            "content",
-                            crate::util::tr(
-                                "消息已经送进这个 Claude 会话，但它 20 秒内没有开始处理。Claude 有时会先把这类消息留着，等你回到它的窗口再处理：请点上方「回到 Claude」在原窗口里看一下，必要时在那里再发一次。",
-                                "The message reached this Claude session, but it didn't start within 20 seconds. Claude sometimes holds such messages until you return to its window: use \"Back to Claude\" above to check, and resend there if needed.",
-                            ),
-                        )
+                        .put("sessionId", bg_session.at("sessionId").clone())
+                        .opt("relatedTrackId", bg_track)
+                        .put("content", crate::util::tr("没能把消息送进这个 Claude 会话。请点上方「回到 Claude」在原窗口里发。", "Couldn't deliver the message to this Claude session. Use \"Back to Claude\" above to send it there."))
                         .done(),
                 );
                 guard.broadcast_state();
             });
             let mut guard = lock(shared);
             guard.broadcast_state();
-            return Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "delivered" }));
+            return Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "started", "sessionId": sid }));
         }
-        if fwd.s("mode") == "resumed" && fwd.t("reply") {
-            let mut guard = lock(shared);
-            // The reply is already in the session's own log: read it from there, so the chat
-            // shows it once and not a second time from the CLI's output.
-            crate::session_sync::sync_harness_session_into_store(&mut guard, &Value::Null);
-            let mirrored = guard.state.arr("masterMessages").iter().any(|m| {
-                m.s("role") == "master"
-                    && m.s("source") == "harness-sync"
-                    && m.get("sessionId") == Some(&session_id)
-                    && m.s("timestamp") > started.as_str()
-            });
-            if mirrored {
-                guard.broadcast_state();
-                return Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "resumed" }));
-            }
-            guard.push_master_message(
-                Obj::new()
-                    .put("role", "master")
-                    .put("kind", "reply")
-                    .put("source", "harness-sync")
-                    .put("sessionId", session_id)
-                    .opt("relatedTrackId", chat_track_id)
-                    .put("content", fwd.at("reply").clone())
-                    .done(),
-            );
-            guard.broadcast_state();
-            return Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "resumed" }));
-        }
-        if fwd.s("mode") == "busy" {
-            let bus_payload = Obj::new()
-                .put("from", "human")
-                .put("to", "claude")
-                .put("content", clean_text.clone())
-                .put("kind", "chat")
-                .opt("trackId", chat_track_id.clone())
-                .put("pushToast", false)
-                .done();
-            crate::bus::send_bus_message(shared, &bus_payload)?;
-            let mut guard = lock(shared);
-            guard.push_master_message(
-                Obj::new()
-                    .put("role", "master")
-                    .put("kind", "brief")
-                    .put("source", "harness-sync")
-                    .put("sessionId", session_id)
-                    .opt("relatedTrackId", chat_track_id)
-                    .opt("content", fwd.get("reason").cloned())
-                    .done(),
-            );
-            guard.broadcast_state();
-            return Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "busy" }));
+        if let Ok(done) = forward_to_claude(shared, &harness_session, &clean_text, &chat_track_id)? {
+            return Ok(done);
         }
         guard = lock(shared);
     }
@@ -994,7 +1037,7 @@ pub fn chat_with_master(shared: &Shared, body: &Value) -> R {
                             && m.get("sessionId") == Some(&bg_sid)
                             && m.s("timestamp") > started.as_str()
                     });
-                    let content = if fwd.s("mode") == "queued" {
+                    let content = if matches!(fwd.s("mode"), "queued" | "delivered") {
                         return;
                     } else if fwd.s("mode") == "resumed" {
                         if mirrored || !fwd.t("reply") {

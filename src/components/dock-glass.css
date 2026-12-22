@@ -891,3 +891,25 @@ html .bookmark-dock-root .composer-input-row button.dock-voice-btn.is-on {
 /* With a crew on top, the steps give up some room so the chat still shows. */
 .bookmark-dock-root .master-chat-subcard.has-crew .chat-fold-area { max-height: 28%; }
 .bookmark-dock-root .crew { flex: none; }
+
+/* Resizing the chat panel: thin grab strips on its far side, top and bottom, and two corners. */
+.bookmark-dock-root .master-chat-subcard { position: relative; }
+.bookmark-dock-root .panel-resize { position: absolute; z-index: 6; }
+.bookmark-dock-root .panel-resize.is-x { top: 14px; bottom: 14px; width: 6px; left: 0; cursor: ew-resize; }
+.bookmark-dock-root.left .panel-resize.is-x { left: auto; right: 0; }
+.bookmark-dock-root .panel-resize.is-top { left: 14px; right: 14px; height: 5px; top: 0; cursor: ns-resize; }
+.bookmark-dock-root .panel-resize.is-bottom { left: 14px; right: 14px; height: 5px; bottom: 0; cursor: ns-resize; }
+.bookmark-dock-root .panel-resize.is-corner { width: 14px; height: 14px; left: 0; }
+.bookmark-dock-root.left .panel-resize.is-corner { left: auto; right: 0; }
+.bookmark-dock-root .panel-resize.is-c-top { top: 0; cursor: nwse-resize; }
+.bookmark-dock-root .panel-resize.is-c-bottom { bottom: 0; cursor: nesw-resize; }
+.bookmark-dock-root.left .panel-resize.is-c-top { cursor: nesw-resize; }
+.bookmark-dock-root.left .panel-resize.is-c-bottom { cursor: nwse-resize; }
+.bookmark-dock-root .panel-resize.is-x:hover,
+.bookmark-dock-root .panel-resize.is-top:hover,
+.bookmark-dock-root .panel-resize.is-bottom:hover { background: rgba(74, 168, 255, 0.35); border-radius: 3px; }
+body.is-panel-resizing, body.is-panel-resizing * { user-select: none !important; cursor: inherit; }
+
+/* Dragging a crew avatar to another place. */
+.bookmark-dock-root .crew-seat { touch-action: none; }
+.bookmark-dock-root .crew-seat.is-held { opacity: 0.55; cursor: grabbing; transform: scale(0.96); }

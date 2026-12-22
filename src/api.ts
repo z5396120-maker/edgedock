@@ -29,6 +29,12 @@ export const api = {
   /** Open a file shown in a conversation with its usual app, or show it in Finder. */
   openSessionFile: (path: string, reveal = false) =>
     request<{ ok: boolean }>('/api/session-file/open', { method: 'POST', body: JSON.stringify({ path, reveal }) }),
+  /** Open a link or file path written in a message, show the file in Finder, or copy its full path. */
+  openLink: (messageId: string, link: string, action: 'open' | 'reveal' | 'copy' = 'open') =>
+    request<{ ok: boolean; reason?: string }>('/api/links/open', { method: 'POST', body: JSON.stringify({ messageId, link, action }) }),
+  /** Copy the full path of a file shown in a conversation. */
+  copySessionFilePath: (path: string) =>
+    request<{ ok: boolean }>('/api/session-file/open', { method: 'POST', body: JSON.stringify({ path, copy: true }) }),
   /** Answer a permission request a Claude Code / Codex session is waiting on; `answers`
    * (question → answer) answers a Claude question that waits on the board. */
   decidePermission: (id: string, behavior: 'allow' | 'deny', always = false, answers?: Record<string, string>) =>
@@ -41,6 +47,10 @@ export const api = {
     request<{ ok: boolean; team?: unknown }>('/api/teams/invite', { method: 'POST', body: JSON.stringify({ sessionId, providers, mode, note }) }),
   setCrewRole: (sessionId: string, role: string, clear = false) =>
     request<{ ok: boolean }>('/api/crew/role', { method: 'POST', body: JSON.stringify({ sessionId, role, by: 'user', clear }) }),
+  linkCrew: (sessionId: string, withSessionId: string) =>
+    request<{ ok: boolean }>('/api/crew/link', { method: 'POST', body: JSON.stringify({ sessionId, with: withSessionId }) }),
+  unlinkCrew: (sessionId: string) =>
+    request<{ ok: boolean }>('/api/crew/link', { method: 'POST', body: JSON.stringify({ sessionId, unlink: true }) }),
   finishTeam: (teamId: string) =>
     request<{ ok: boolean }>('/api/teams/finish', { method: 'POST', body: JSON.stringify({ teamId }) }),
   refreshQuota: () => request('/api/quota/refresh', { method: 'POST', body: '{}' }),

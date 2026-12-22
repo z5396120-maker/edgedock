@@ -181,12 +181,12 @@ const TOOLS_JSON: &str = r#"[
   },
   {
     "name": "edgedock_team",
-    "description": "Team up with other agents, each in its own session and app. start (you lead): members [{provider: codex|claude|antigravity, brief}], mode split|solo|race. send: talk to lead/a member/all. status, finish.",
+    "description": "Team up with other agents, each in its own session and app. Use when the user asks to bring in another agent or model (your own kind too). start (you lead): members [{provider: codex|claude|antigravity, brief, effort?, permission? (never above yours; default yours), model?}], mode split|solo|race. wait: blocks until members message you or need approval. approve: answer a member's request (requestId, behavior, reason). send: talk to lead/a member/all. status, finish.",
     "inputSchema": {
       "type": "object",
       "required": ["action"],
       "properties": {
-        "action": { "type": "string", "enum": ["start", "send", "status", "finish"] },
+        "action": { "type": "string", "enum": ["start", "wait", "approve", "send", "status", "finish"] },
         "teamId": { "type": "string" },
         "title": { "type": "string" },
         "mode": { "type": "string", "enum": ["split", "solo", "race"] },
@@ -195,12 +195,21 @@ const TOOLS_JSON: &str = r#"[
           "items": {
             "type": "object",
             "required": ["provider", "brief"],
-            "properties": { "provider": { "type": "string" }, "brief": { "type": "string" } }
+            "properties": {
+              "provider": { "type": "string" },
+              "brief": { "type": "string" },
+              "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"] },
+              "permission": { "type": "string", "enum": ["ask", "edits", "auto"] },
+              "model": { "type": "string" }
+            }
           }
         },
         "from": { "type": "string" },
         "to": { "type": "string" },
         "content": { "type": "string" },
+        "requestId": { "type": "string" },
+        "behavior": { "type": "string", "enum": ["allow", "deny"] },
+        "reason": { "type": "string" },
         "sourceClient": { "type": "string" }
       }
     }
@@ -1292,7 +1301,7 @@ fn tool_team(args: &Value) -> Result<Value, String> {
             let members: Vec<Value> = team
                 .arr("members")
                 .iter()
-                .map(|m| json!({ "id": m.at("id"), "provider": m.at("provider"), "cwd": m.at("cwd"), "branch": m.at("branch"), "status": m.at("status") }))
+                .map(|m| json!({ "id": m.at("id"), "provider": m.at("provider"), "cwd": m.at("cwd"), "branch": m.at("branch"), "status": m.at("status"), "permission": m.at("permission"), "effort": m.at("effort"), "note": m.at("note") }))
                 .collect();
             out.insert("members".into(), Value::Array(members));
             Ok(Value::Object(out))
@@ -1305,6 +1314,23 @@ fn tool_team(args: &Value) -> Result<Value, String> {
                 put(&mut body, k, args.get(k));
             }
             api_json("POST", "/api/teams/send", Some(&Value::Object(body)))
+        }
+        "wait" | "approve" => {
+            require_string(args, "teamId")?;
+            let mut body = Map::new();
+            for k in ["teamId", "requestId", "behavior", "reason"] {
+                put(&mut body, k, args.get(k));
+            }
+            if let Some(id) = &session_binding().id {
+                body.insert("sessionId".into(), json!(id));
+            }
+            body.insert("cwd".into(), json!(startup().cwd));
+            if action == "approve" {
+                require_string(args, "requestId")?;
+                return api_json("POST", "/api/teams/approve", Some(&Value::Object(body)));
+            }
+            body.insert("waitMs".into(), json!(40_000));
+            api_json_with("POST", "/api/teams/news", Some(&Value::Object(body)), std::time::Duration::from_secs(55))
         }
         "finish" => {
             require_string(args, "teamId")?;

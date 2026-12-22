@@ -10,6 +10,7 @@
 //! members: [{ id, provider, sessionId, status, cwd, branch, brief, error }], log, createdAt }]`.
 
 use crate::store::{Shared, Store};
+use crate::team_rules::Level;
 use crate::util::{now_iso, take_chars, uid, V};
 use serde_json::{json, Value};
 use std::fs;
@@ -237,6 +238,10 @@ fn lead_note(team: &Value) -> String {
         team.s("sharedDir"),
         team.s("id"),
         race
+    ) + &crate::trf!(
+        "\n\n组员需要批准的普通操作会先问你：edgedock_team action \"approve\"，teamId \"{}\"，requestId，behavior \"allow\" 或 \"deny\"。看清它要做什么再答，拿不准就拒绝并说明原因；删除、推送、项目外的文件等由用户决定。等组员时用 action \"wait\"，有新消息或请求会马上返回。",
+        "\n\nOrdinary requests from members come to you first: edgedock_team action \"approve\", teamId \"{}\", requestId, behavior \"allow\" or \"deny\". Check what it is about to do; when unsure, deny and say why. Deleting, pushing, files outside the project and the like go to the user. While you wait for members use action \"wait\": it returns as soon as there is a message or a request.",
+        team.s("id")
     ) + &rail_note(team)
 }
 
@@ -254,8 +259,9 @@ fn rail_note(team: &Value) -> String {
     )
 }
 
-/// `POST /api/teams/start`: `{ title, mode, members: [{provider, brief}], leadSessionId? |
-/// sourceClient + cwd, openApps? }`. Creates the team and starts each member in the background.
+/// `POST /api/teams/start`: `{ title, mode, members: [{provider, brief, model?, effort?,
+/// permission?: ask|edits|auto}], leadSessionId? | sourceClient + cwd, openApps? }`. A member's
+/// permission is the lead's own unless a lower one is asked for. Creates the team and starts each member in the background.
 pub fn start_team(shared: &Shared, body: &Value) -> Result<Value, String> {
     start_team_with(shared, body, &Spawner::Real)
 }
@@ -273,19 +279,24 @@ pub fn start_team_with(shared: &Shared, body: &Value, spawner: &Spawner) -> Resu
         return Err(crate::util::tr("title 不能为空", "title is required").to_string());
     }
     let mode = body.opt_s("mode").filter(|m| MODES.contains(m)).unwrap_or("split").to_string();
-    let wanted: Vec<(&'static str, String)> = body
+    let wanted: Vec<(&'static str, String, Value)> = body
         .arr("members")
         .iter()
         .filter_map(|m| {
             let p = normalize_provider(m.s("provider"))?;
             let brief = m.s("brief").trim().to_string();
-            Some((p, brief))
+            let settings = json!({
+                "model": m.opt_s("model").map(|s| take_chars(s.trim(), 80)),
+                "effort": m.opt_s("effort").and_then(crate::team_rules::normalize_effort),
+                "permission": m.opt_s("permission").map(str::to_string),
+            });
+            Some((p, brief, settings))
         })
         .collect();
     if wanted.is_empty() {
         return Err(crate::util::tr("members 至少要有一个（codex / claude / antigravity）", "members needs at least one of codex / claude / antigravity").to_string());
     }
-    if wanted.iter().any(|(_, b)| b.is_empty()) {
+    if wanted.iter().any(|(_, b, _)| b.is_empty()) {
         return Err(crate::util::tr("每个组员都要有 brief（交给它的任务）", "every member needs a brief (its task)").to_string());
     }
 
@@ -299,6 +310,11 @@ pub fn start_team_with(shared: &Shared, body: &Value, spawner: &Spawner) -> Resu
         return Err(crate::util::tr("找不到这个会话的项目文件夹", "Couldn't find this session's project folder").to_string());
     }
 
+    let lead_level = match spawner {
+        Spawner::Real => crate::session_sync::session_level(&lead_sid),
+        Spawner::Fake(_) => Level::parse(body.s("fakeLeadLevel")),
+    };
+
     let team_id = uid("team");
     let root = body.opt_s("teamsRoot").map(PathBuf::from).unwrap_or_else(teams_root).join(&team_id);
     let shared_dir = root.join("shared");
@@ -308,7 +324,8 @@ pub fn start_team_with(shared: &Shared, body: &Value, spawner: &Spawner) -> Resu
 
     let mut members = Vec::new();
     let mut used: Vec<String> = Vec::new();
-    for (provider, brief) in &wanted {
+    for (provider, brief, settings) in &wanted {
+        let permission = settings.opt_s("permission").map(Level::parse).unwrap_or(lead_level).min(lead_level);
         let mut id = provider.to_string();
         let mut n = 2;
         while used.contains(&id) {
@@ -334,6 +351,10 @@ pub fn start_team_with(shared: &Shared, body: &Value, spawner: &Spawner) -> Resu
         members.push(json!({
             "id": id, "provider": provider, "sessionId": Value::Null, "status": "starting",
             "cwd": member_cwd, "branch": branch, "brief": brief,
+            "model": settings.at("model").clone(), "effort": settings.at("effort").clone(), "permission": permission.name(),
+            "note": if *provider == "antigravity" && permission < Level::Auto {
+                crate::util::tr("Antigravity 没有逐步询问这一档：它在自己的副本里直接做，出了副本才问", "Antigravity can't ask at every step: it works freely in its own copy and asks beyond it")
+            } else { "" },
         }));
     }
 
@@ -341,7 +362,7 @@ pub fn start_team_with(shared: &Shared, body: &Value, spawner: &Spawner) -> Resu
         "id": team_id, "title": title, "mode": mode, "status": "running",
         "cwd": cwd, "sharedDir": shared_dir.to_string_lossy(), "isGit": toplevel.is_some(),
         "lead": { "provider": lead_provider, "sessionId": lead_sid },
-        "members": members, "log": [], "createdAt": now_iso(),
+        "members": members, "log": [], "inbox": [], "createdAt": now_iso(),
         "openApps": body.at("openApps").as_bool().unwrap_or(true),
         "fromRail": body.at("fromRail").as_bool().unwrap_or(false),
     });
@@ -430,15 +451,326 @@ fn register_member_session(shared: &Shared, team_id: &str, member_id: &str, sess
     store.broadcast_state();
     drop(store);
     if open {
-        open_in_app(session_id);
+        let (sid, lead) = (session_id.to_string(), team.at("lead").s("sessionId").to_string());
+        std::thread::spawn(move || open_in_app(&sid, &lead));
     }
 }
 
-fn open_in_app(session_id: &str) {
+/// How long a request stays with the lead alone before it also shows up for the user.
+const LEAD_ANSWER_MS: i64 = 25_000;
+const JUDGE_MS: i64 = 5_000;
+
+/// The running team and member a session belongs to.
+fn membership<'a>(state: &'a Value, session_id: &str) -> Option<(&'a Value, &'a Value)> {
+    if session_id.is_empty() {
+        return None;
+    }
+    state.arr("teams").iter().rev().find_map(|t| t.arr("members").iter().find(|m| m.s("sessionId") == session_id).map(|m| (t, m)))
+}
+
+/// What a member's later turns run with: `{ permission, effort, model, sharedDir }`.
+pub fn member_settings(state: &Value, session_id: &str) -> Option<Value> {
+    let (team, m) = membership(state, session_id)?;
+    Some(json!({ "permission": m.at("permission"), "effort": m.at("effort"), "model": m.at("model"), "sharedDir": team.at("sharedDir") }))
+}
+
+/// Registers a request a member is waiting on, so its lead is asked first. Returns whether it is
+/// (still) with the lead, i.e. should not be shown to the user yet.
+pub fn take_approval(state: &mut Value, id: &str, session_id: &str, tool: &str, input: &Value, detail: &str) -> bool {
+    let now = crate::util::now_ms();
+    if let Some(e) = state.arr_mut("teamApprovals").iter_mut().find(|e| e.s("id") == id) {
+        e.set("seenMs", now);
+        return held_for_lead(state, id);
+    }
+    let Some((team, member)) = membership(state, session_id).filter(|(t, _)| t.s("status") == "running") else { return false };
+    // Too long to read through: the user's.
+    let route = if input.to_string().len() > 6000 { "user" } else { "" };
+    let entry = json!({
+        "id": id, "teamId": team.s("id"), "memberId": member.s("id"), "tool": tool, "detail": detail,
+        "input": if route.is_empty() { input.clone() } else { Value::Null },
+        "createdMs": now, "seenMs": now, "route": route,
+    });
+    state.arr_mut("teamApprovals").push(entry);
+    held_for_lead(state, id)
+}
+
+pub fn held_for_lead(state: &Value, id: &str) -> bool {
+    let now = crate::util::now_ms();
+    state.arr("teamApprovals").iter().find(|e| e.s("id") == id).is_some_and(|e| {
+        let age = now - e.at("createdMs").as_i64().unwrap_or(0);
+        match e.s("route") {
+            "" => age < JUDGE_MS,
+            "lead" => age < LEAD_ANSWER_MS,
+            // Answered: hide it until the app's own record moves on.
+            "answered" => age < LEAD_ANSWER_MS,
+            _ => false,
+        }
+    })
+}
+
+fn lead_may(state: &Value, entry: &Value, level: Level) -> bool {
+    let Some(team) = team_idx(state, entry.s("teamId")).map(|i| &state.arr("teams")[i]) else { return false };
+    let Some(member) = team.arr("members").iter().find(|m| m.s("id") == entry.s("memberId")) else { return false };
+    let cwd = member.s("cwd");
+    // The member's own copy counts, down from its top folder; the lead's project does not.
+    crate::team_rules::lead_may_decide(level, entry.s("tool"), entry.at("input"), cwd, &[cwd, team.s("sharedDir")])
+}
+
+/// Runs a few times a second: hands new requests to the lead, drops answered ones, and notices
+/// when members inside the Antigravity app have finished.
+pub fn tend(shared: &Shared) {
+    let now = crate::util::now_ms();
+    let fresh: Vec<Value> = {
+        let mut store = lock(shared);
+        let state = &mut store.state;
+        if !state.arr("teamApprovals").is_empty() {
+            let gone: Vec<String> = state
+                .arr("teamApprovals")
+                .iter()
+                .filter(|e| if e.s("id").starts_with("agy:") { now - e.at("seenMs").as_i64().unwrap_or(0) > 15_000 } else { !crate::permissions::is_pending(state, e.s("id")) })
+                .map(|e| e.s("id").to_string())
+                .collect();
+            state.arr_mut("teamApprovals").retain(|e| !gone.iter().any(|g| g == e.s("id")));
+        }
+        let finished: Vec<(String, String)> = state
+            .arr("teams")
+            .iter()
+            .filter(|t| t.s("status") == "running")
+            .flat_map(|t| t.arr("members").iter().map(move |m| (t, m)))
+            .filter(|(_, m)| m.t("viaApp") && m.s("status") == "working" && now - m.at("startedMs").as_i64().unwrap_or(now) > 10_000)
+            .filter(|(_, m)| state.arr("harnessSessions").iter().any(|s| s.s("sessionId") == m.s("sessionId") && s.s("status") == "idle"))
+            .map(|(t, m)| (t.s("id").to_string(), m.s("id").to_string()))
+            .collect();
+        for (team_id, member_id) in &finished {
+            set_member(&mut store, team_id, member_id, |m| m.set("status", "idle"));
+            log(&mut store, team_id, crate::trf!("{member_id} 第一轮已完成", "{member_id} finished its first turn"));
+        }
+        if !finished.is_empty() {
+            store.broadcast_state();
+        }
+        store.state.arr("teamApprovals").iter().filter(|e| e.s("route").is_empty()).cloned().collect()
+    };
+    for entry in fresh {
+        // Talking to its team only goes to this board; Claude and Codex members may from the start,
+        // Antigravity asks each time.
+        let team_talk = ["send", "wait", "status"].iter().any(|a| entry.at("input").s("mcp") == format!("edgedock/edgedock_team#{a}"));
+        if team_talk && entry.s("id").starts_with("agy:") {
+            let answered = crate::session_sync::answer_antigravity_permission(entry.s("id"), true).is_ok();
+            let mut store = lock(shared);
+            if let Some(e) = store.state.arr_mut("teamApprovals").iter_mut().find(|e| e.s("id") == entry.s("id")) {
+                e.set("route", if answered { "answered" } else { "user" });
+            }
+            continue;
+        }
+        let Some((team, lead_sid)) = ({
+            let store = lock(shared);
+            team_idx(&store.state, entry.s("teamId")).map(|i| {
+                let t = store.state.arr("teams")[i].clone();
+                let sid = t.at("lead").s("sessionId").to_string();
+                (t, sid)
+            })
+        }) else {
+            continue;
+        };
+        let level = crate::session_sync::session_level(&lead_sid);
+        // A Claude session that skips all permission prompts takes no outside messages: it only
+        // hears of requests while it waits for them.
+        let deaf = provider_of(&lead_sid) == "claude"
+            && crate::session_sync::claude_desktop_permission_mode(&lead_sid).as_deref() == Some("bypassPermissions");
+        let listening = now - team.at("leadWaitingMs").as_i64().unwrap_or(0) < 60_000;
+        let to_lead = {
+            let mut store = lock(shared);
+            let to_lead = lead_may(&store.state, &entry, level) && (!deaf || listening);
+            if let Some(e) = store.state.arr_mut("teamApprovals").iter_mut().find(|e| e.s("id") == entry.s("id")) {
+                e.set("route", if to_lead { "lead" } else { "user" });
+            }
+            to_lead
+        };
+        let waiting_now = now - team.at("leadWaitingMs").as_i64().unwrap_or(0) < 3_000;
+        if to_lead && !deaf && !waiting_now {
+            let text = crate::trf!(
+                "[EdgeDock 协作组「{}」· {} 请求批准]\n工具：{}\n内容：{}\n\n请用 edgedock_team action \"approve\"，teamId \"{}\"，requestId \"{}\"，behavior \"allow\" 或 \"deny\" 回答。",
+                "[EdgeDock team \"{}\" · {} asks for approval]\nTool: {}\nAction: {}\n\nAnswer with edgedock_team action \"approve\", teamId \"{}\", requestId \"{}\", behavior \"allow\" or \"deny\".",
+                team.s("title"),
+                entry.s("memberId"),
+                entry.s("tool"),
+                entry.s("detail"),
+                team.s("id"),
+                entry.s("id")
+            );
+            deliver(shared, &lead_sid, &text, &Spawner::Real);
+        }
+    }
+}
+
+/// `POST /api/teams/approve`: `{ teamId, requestId, behavior, reason?, sessionId?, cwd? }`, from
+/// the lead. Only requests the lead may decide; the rest stay with the user.
+pub fn approve(shared: &Shared, body: &Value) -> Result<Value, String> {
+    let behavior = body.s("behavior");
+    if behavior != "allow" && behavior != "deny" {
+        return Err(crate::util::tr("behavior 只能是 allow 或 deny", "behavior must be allow or deny").into());
+    }
+    let (entry, team) = {
+        let store = lock(shared);
+        let entry = store
+            .state
+            .arr("teamApprovals")
+            .iter()
+            .find(|e| e.s("id") == body.s("requestId") && e.s("teamId") == body.s("teamId"))
+            .cloned()
+            .ok_or_else(|| crate::util::tr("这个请求已经结束了", "This request has already ended").to_string())?;
+        let team = team_idx(&store.state, entry.s("teamId")).map(|i| store.state.arr("teams")[i].clone()).unwrap_or(Value::Null);
+        (entry, team)
+    };
+    let lead_sid = team.at("lead").s("sessionId");
+    let not_lead = || crate::util::tr("只有组长能批准组员的请求", "Only the team's lead can answer a member's request").to_string();
+    if body.opt_s("sessionId").is_some_and(|s| s != lead_sid) {
+        return Err(not_lead());
+    }
+    if body.opt_s("cwd").is_some_and(|c| c != team.s("cwd") && team.arr("members").iter().any(|m| m.s("cwd") == c)) {
+        return Err(not_lead());
+    }
+    // Saying no is always fine; saying yes only within what the lead itself may do.
+    if behavior == "allow" {
+        let level = match body.opt_s("fakeLeadLevel").filter(|_| cfg!(test)) {
+            Some(l) => Level::parse(l),
+            None => crate::session_sync::session_level(lead_sid),
+        };
+        let mut store = lock(shared);
+        if !lead_may(&store.state, &entry, level) {
+            if let Some(e) = store.state.arr_mut("teamApprovals").iter_mut().find(|e| e.s("id") == entry.s("id")) {
+                e.set("route", "user");
+            }
+            return Err(crate::util::tr("这个操作要由用户在 EdgeDock 侧栏决定，已经转给用户", "This one is the user's to decide; it is now on the EdgeDock rail").to_string());
+        }
+    }
+    let id = entry.s("id");
+    if id.starts_with("agy:") {
+        crate::session_sync::answer_antigravity_permission(id, behavior == "allow")?;
+    } else {
+        crate::permissions::decide(&mut lock(shared), &json!({ "id": id, "behavior": behavior, "by": "lead", "reason": body.at("reason").clone() }))?;
+    }
+    let mut store = lock(shared);
+    store.state.arr_mut("teamApprovals").retain(|e| e.s("id") != id);
+    let what = take_chars(entry.s("detail"), 80);
+    let who = entry.s("memberId");
+    let line = if behavior == "allow" {
+        crate::trf!("组长允许了 {who}：{what}", "The lead allowed {who}: {what}")
+    } else {
+        crate::trf!("组长拒绝了 {who}：{what}", "The lead denied {who}: {what}")
+    };
+    log(&mut store, entry.s("teamId"), line);
+    store.broadcast_state();
+    Ok(json!({ "ok": true }))
+}
+
+/// `POST /api/teams/news`: `{ teamId, sessionId?, cwd?, waitMs? }`. New messages for the caller
+/// and, for the lead, requests to answer. Waits until there is something, or everyone is done.
+pub fn news(shared: &Shared, body: &Value) -> Result<Value, String> {
+    let team_id = body.s("teamId");
+    let until = std::time::Instant::now() + Duration::from_millis(body.at("waitMs").as_u64().unwrap_or(0).min(45_000));
+    loop {
+        {
+            let mut store = lock(shared);
+            let i = team_idx(&store.state, team_id).ok_or_else(|| crate::trf!("找不到协作组 {team_id}", "No team {team_id}"))?;
+            let team = store.state.arr("teams")[i].clone();
+            let me = team
+                .arr("members")
+                .iter()
+                .find(|m| match body.opt_s("sessionId") {
+                    Some(sid) => m.s("sessionId") == sid,
+                    None => body.opt_s("cwd").is_some_and(|c| c == m.s("cwd") && c != team.s("cwd")),
+                })
+                .map(|m| m.s("id").to_string())
+                .unwrap_or_else(|| "lead".to_string());
+            let lead = me == "lead";
+            if lead {
+                store.state.arr_mut("teams")[i].set("leadWaitingMs", crate::util::now_ms());
+            }
+            let messages: Vec<Value> = team.arr("inbox").iter().filter(|m| m.s("to") == me).cloned().collect();
+            let requests: Vec<Value> = store
+                .state
+                .arr("teamApprovals")
+                .iter()
+                .filter(|e| lead && e.s("teamId") == team_id && e.s("route") == "lead")
+                .map(|e| json!({ "requestId": e.at("id"), "member": e.at("memberId"), "tool": e.at("tool"), "detail": e.at("detail") }))
+                .collect();
+            let members: Vec<Value> = team
+                .arr("members")
+                .iter()
+                .map(|m| {
+                    let busy = store.state.arr("harnessSessions").iter().any(|s| s.s("sessionId") == m.s("sessionId") && s.t("sessionId") && s.s("status") == "busy");
+                    let status = if busy { "working" } else { m.s("status") };
+                    json!({ "id": m.at("id"), "status": status, "error": m.at("error") })
+                })
+                .collect();
+            let working = members.iter().any(|m| matches!(m.s("status"), "starting" | "working"));
+            if !messages.is_empty() || !requests.is_empty() || !working || std::time::Instant::now() >= until {
+                if !messages.is_empty() {
+                    store.state.arr_mut("teams")[i].arr_mut("inbox").retain(|m| m.s("to") != me);
+                }
+                let messages: Vec<Value> = messages.iter().map(|m| json!({ "from": m.at("from"), "content": m.at("content") })).collect();
+                return Ok(json!({ "messages": messages, "requests": requests, "members": members, "allIdle": !working }));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+fn front_app() -> Option<String> {
+    let asn = Command::new("/usr/bin/lsappinfo").arg("front").output().ok()?;
+    let asn = String::from_utf8_lossy(&asn.stdout).trim().to_string();
+    let info = Command::new("/usr/bin/lsappinfo").args(["info", "-only", "bundleid", &asn]).output().ok()?;
+    let text = String::from_utf8_lossy(&info.stdout).into_owned();
+    text.split('"').find(|p| p.contains('.') && !p.contains(' ')).map(str::to_string)
+}
+
+/// Shows the session in its own app without taking the user away from what they are doing.
+/// Claude only lists a session once it has opened it, and both Claude and Codex come to the front
+/// for that: put the lead's session back in its window and the user's app back in front after.
+fn open_in_app(session_id: &str, lead_sid: &str) {
+    let provider = provider_of(session_id);
+    if matches!(provider, "claude" | "codex") {
+        let own_app = if provider == "claude" { "com.anthropic.claudefordesktop" } else { "com.openai.codex" };
+        // Its window can only be put back when the lead's session is what belongs there. Otherwise
+        // wait until the user is in some other app, rather than swap the session under their eyes.
+        if provider_of(lead_sid) != provider {
+            let give_up = std::time::Instant::now() + Duration::from_secs(1800);
+            while front_app().as_deref() == Some(own_app) {
+                if std::time::Instant::now() > give_up {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        }
+        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(url) = crate::session_sync::native_open_url(session_id) else { return };
+        let before = front_app();
+        let _ = Command::new("/usr/bin/open").args(["-g", &url]).status();
+        for _ in 0..if provider == "claude" { 40 } else { 6 } {
+            std::thread::sleep(Duration::from_millis(200));
+            if provider == "claude" && crate::session_sync::claude_desktop_permission_mode(session_id).is_some() {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let lead_in_app = provider == "codex" || crate::session_sync::claude_desktop_permission_mode(lead_sid).is_some();
+        if provider_of(lead_sid) == provider && lead_in_app {
+            if let Some(url) = crate::session_sync::native_open_url(lead_sid) {
+                let _ = Command::new("/usr/bin/open").args(["-g", &url]).status();
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+        if let Some(app) = before.filter(|a| a != own_app) {
+            let _ = Command::new("/usr/bin/open").args(["-b", &app]).status();
+        }
+        return;
+    }
     if session_id.starts_with("agy-") {
-        let _ = Command::new("/usr/bin/open").args(["-b", "com.google.antigravity"]).status();
+        let _ = Command::new("/usr/bin/open").args(["-g", "-b", "com.google.antigravity"]).status();
     } else if let Some(url) = crate::session_sync::native_open_url(session_id) {
-        let _ = Command::new("/usr/bin/open").arg(url).status();
+        let _ = Command::new("/usr/bin/open").args(["-g", &url]).status();
     }
 }
 
@@ -501,6 +833,34 @@ fn start_member(shared: &Shared, team_id: &str, member: &Value, prompt: &str, sh
         return;
     }
 
+    // Antigravity's command line keeps conversations of its own that its app never shows, so a
+    // member there starts inside the app; the command line is only for Macs without the app.
+    if provider == "antigravity" && crate::session_sync::antigravity_app_installed() {
+        let (shared, team_id, member, prompt) = (shared.clone(), team_id.to_string(), member.clone(), prompt.to_string());
+        let shared_dir = shared_dir.to_path_buf();
+        std::thread::spawn(move || {
+            let dir = shared_dir.to_string_lossy().into_owned();
+            match crate::session_sync::start_antigravity_conversation(&member, &[member.s("cwd"), &dir], &prompt) {
+                Ok(sid) => {
+                    set_member(&mut lock(&shared), &team_id, member.s("id"), |m| {
+                        m.set("viaApp", true);
+                        m.set("startedMs", crate::util::now_ms());
+                    });
+                    register_member_session(&shared, &team_id, member.s("id"), &sid, false);
+                }
+                Err(e) => {
+                    let mut store = lock(&shared);
+                    set_member(&mut store, &team_id, member.s("id"), |m| {
+                        m.set("status", "failed");
+                        m.set("error", e);
+                    });
+                    store.broadcast_state();
+                }
+            }
+        });
+        return;
+    }
+
     let Some(bin) = find_bin(&provider) else {
         let mut store = lock(shared);
         set_member(&mut store, team_id, &member_id, |m| {
@@ -512,18 +872,28 @@ fn start_member(shared: &Shared, team_id: &str, member: &Value, prompt: &str, sh
     };
     let shared_arg = shared_dir.to_string_lossy().into_owned();
     let claude_id = uuid_v4();
+    let given = crate::team_rules::cli_options(&provider, member, &shared_arg);
+    let strings = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<String>>();
     let args: Vec<String> = match provider.as_str() {
-        "codex" => vec![
-            "exec".into(), "--json".into(), "--skip-git-repo-check".into(), "--sandbox".into(), "workspace-write".into(),
-            "--add-dir".into(), shared_arg, "-C".into(), cwd.clone(), "--".into(), prompt.to_string(),
-        ],
+        "codex" => [
+            strings(&["exec", "--json", "--skip-git-repo-check", "-c", crate::session_sync::CODEX_EDGEDOCK_TOOLS_OK]),
+            given,
+            strings(&["-C", &cwd, "--", prompt]),
+        ]
+        .concat(),
         "antigravity" => vec![
             "--add-dir".into(), shared_arg, "--output-format".into(), "stream-json".into(), "-p".into(), prompt.to_string(),
         ],
-        _ => vec![
-            "--session-id".into(), claude_id.clone(), "--add-dir".into(), shared_arg, "-p".into(), prompt.to_string(),
-        ],
+        _ => {
+            let title = lock(shared).state.arr("teams").iter().find(|t| t.s("id") == team_id).map(|t| take_chars(t.s("title"), 30).to_string());
+            let name = format!("{} · {member_id}", title.unwrap_or_default());
+            [strings(&["--session-id", &claude_id, "--name", &name]), given, strings(&["-p", prompt])].concat()
+        }
     };
+    if provider == "claude" {
+        // Known before it starts, so even its first request is recognised as a member's.
+        set_member(&mut lock(shared), team_id, &member_id, |m| m.set("sessionId", claude_id.clone()));
+    }
     let (shared, team_id) = (shared.clone(), team_id.to_string());
     std::thread::spawn(move || {
         let mut cmd = Command::new(&bin);
@@ -704,6 +1074,12 @@ pub fn send_team_message_with(shared: &Shared, body: &Value, spawner: &Spawner) 
         }
     }
     let mut store = lock(shared);
+    if let Some(i) = team_idx(&store.state, team.s("id")) {
+        let inbox = store.state.arr_mut("teams")[i].arr_mut("inbox");
+        inbox.extend(targets.iter().map(|(id, _)| json!({ "to": id, "from": from, "content": content })));
+        let extra = inbox.len().saturating_sub(60);
+        inbox.drain(0..extra);
+    }
     log(&mut store, team.s("id"), format!("{from} → {}: {}", to_names.join(", "), take_chars(&content, 80)));
     let from_sid = if from == "lead" {
         team.at("lead").s("sessionId").to_string()
@@ -975,6 +1351,78 @@ mod tests {
         drop(store);
         assert!(invite_with(&shared, &json!({"sessionId": "agy-lead-1", "providers": []}), &Spawner::Fake("i")).is_err());
         assert!(invite_with(&shared, &json!({"sessionId": "nope", "providers": ["codex"]}), &Spawner::Fake("i")).is_err());
+        let _ = fs::remove_dir_all(&proj);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_member_gets_no_more_room_than_its_lead_and_the_lead_answers_ordinary_requests() {
+        let proj = tmpdir("perm");
+        let root = tmpdir("permroot");
+        let shared = board(&proj);
+        let start = |level: &str| {
+            start_team_with(
+                &shared,
+                &json!({
+                    "title": "Perm", "leadSessionId": "agy-lead-1", "teamsRoot": root.to_string_lossy(), "fakeLeadLevel": level,
+                    "members": [
+                        {"provider": "claude", "brief": "A", "permission": "auto", "effort": "high", "model": "opus"},
+                        {"provider": "codex", "brief": "B"},
+                    ],
+                }),
+                &Spawner::Fake(if level == "auto" { "a" } else { "b" }),
+            )
+            .unwrap()
+            .at("team")
+            .clone()
+        };
+        let low = start("ask");
+        assert_eq!(low.arr("members")[0].s("permission"), "ask", "asked for auto, capped at the lead's");
+        let team = start("auto");
+        assert_eq!(team.arr("members")[1].s("permission"), "auto", "nothing said: the lead's own");
+        let mut store = lock(&shared);
+        let set = member_settings(&store.state, "a-claude").unwrap();
+        assert_eq!((set.s("effort"), set.s("model"), set.s("permission")), ("high", "opus", "auto"));
+
+        let ask = |store: &mut Store, sid: &str, cmd: &str| {
+            crate::permissions::create(store, &json!({"client": "claude", "sessionId": sid, "toolName": "Bash", "toolInput": {"command": cmd}})).s("id").to_string()
+        };
+        let shown = |store: &Store| store.state.arr("agents").iter().find(|a| a.s("sessionId") == "a-claude").unwrap().at("pendingApproval").s("id").to_string();
+        let ok = ask(&mut store, "a-claude", "npm test");
+        assert!(held_for_lead(&store.state, &ok) && shown(&store).is_empty(), "with the lead, not the user");
+        let bad = ask(&mut store, "a-claude", "git push");
+        let other = ask(&mut store, "someone-else", "npm test");
+        assert!(!held_for_lead(&store.state, &other), "not a member: the user's as before");
+        drop(store);
+        let answer = |id: &str, extra: Value| {
+            let mut b = json!({"teamId": team.s("id"), "requestId": id, "behavior": "allow", "fakeLeadLevel": "auto"});
+            for (k, v) in extra.as_object().unwrap() {
+                b.set(k, v.clone());
+            }
+            approve(&shared, &b)
+        };
+        assert!(answer(&ok, json!({"sessionId": "a-claude"})).is_err(), "a member can't approve");
+        assert!(answer(&ok, json!({"fakeLeadLevel": "ask"})).is_err(), "beyond what the lead may do itself");
+        assert!(answer(&bad, json!({})).is_err(), "pushing is the user's");
+        {
+            let mut store = lock(&shared);
+            assert!(!held_for_lead(&store.state, &bad));
+            crate::permissions::tidy(&mut store);
+            assert!(!shown(&store).is_empty(), "handed on to the user");
+        }
+        assert!(answer(&bad, json!({"behavior": "deny", "reason": "no"})).is_ok(), "no is always fine");
+        assert!(answer(&ok, json!({"sessionId": "agy-lead-1"})).is_ok());
+        let mut store = lock(&shared);
+        assert_eq!(crate::permissions::status(&mut store, &ok).at("decision").s("behavior"), "allow");
+        assert_eq!(crate::permissions::status(&mut store, &bad).at("decision").s("behavior"), "deny");
+        drop(store);
+
+        // Waiting: a message for the lead comes back once.
+        send_team_message_with(&shared, &json!({"teamId": team.s("id"), "from": "codex", "to": "lead", "content": "done"}), &Spawner::Fake("a")).unwrap();
+        let ask_news = || news(&shared, &json!({"teamId": team.s("id"), "sessionId": "agy-lead-1"})).unwrap();
+        assert_eq!(ask_news().arr("messages")[0].s("content"), "done");
+        assert!(ask_news().arr("messages").is_empty());
+        assert!(news(&shared, &json!({"teamId": team.s("id"), "sessionId": "a-claude"})).unwrap().arr("requests").is_empty());
         let _ = fs::remove_dir_all(&proj);
         let _ = fs::remove_dir_all(&root);
     }

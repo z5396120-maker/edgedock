@@ -157,14 +157,14 @@ fn re_ws_run() -> &'static Regex {
 
 fn re_claude_noise() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    // Text Claude Code itself puts in the user's place: slash-command echoes, reminders, and
-    // notices about background tasks and other sessions.
-    re(&R, r"^(?i-u:<(command-|system-|local-command|task-notification|side-sessions-event|ci-monitor-event))")
+    // Text Claude Code itself puts in the user's place: slash-command echoes, reminders, the
+    // summary after a compaction, and notices about background tasks and other sessions.
+    re(&R, r"^(?i-u:<(command-|system-|local-command|task-notification|side-sessions-event|ci-monitor-event)|This session is being continued from a previous conversation that ran out of context)")
 }
 
 fn re_codex_noise() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"^(?i-u:<(environment_context|instructions|permissions))")
+    re(&R, r"^(?i-u:<(environment_context|instructions|permissions)|# AGENTS\.md instructions)")
 }
 
 fn re_user_request() -> &'static Regex {
@@ -579,8 +579,13 @@ fn prune_caches(force: bool) {
     };
     if !stale_files.is_empty() {
         let mut cache = lock(file_cache());
-        for key in stale_files {
-            cache.remove(&key);
+        for key in &stale_files {
+            cache.remove(key);
+        }
+        drop(cache);
+        let mut slimmed = lock(digests());
+        for (path, _) in &stale_files {
+            slimmed.remove(path);
         }
     }
     let stale_dirs: Vec<(PathBuf, &'static str)> = {
@@ -620,6 +625,246 @@ fn read_tail_text(path: &Path, max: u64) -> String {
         return String::new();
     }
     String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// How much slimmed conversation is kept per log, and how far back in the file to look for it.
+/// One screenshot or pasted page can weigh megabytes, so a plain "last 512 KB" of a busy log may
+/// hold nothing of the conversation at all.
+const DIGEST_KEEP_BYTES: usize = 2 * 1024 * 1024;
+const DIGEST_SCAN_BYTES: [u64; 4] = [1 << 20, 4 << 20, 16 << 20, 64 << 20];
+
+/// The recent lines of a log with the bulky parts taken out, kept up to date by reading only what
+/// was appended since the last look.
+struct Digest {
+    offset: u64,
+    /// The bytes just before `offset`: if they changed, the file was rewritten, not appended to.
+    mark: Vec<u8>,
+    lines: std::collections::VecDeque<String>,
+    bytes: usize,
+}
+
+type Slimmer = fn(&Value) -> Option<Value>;
+
+fn digests() -> &'static Mutex<HashMap<PathBuf, Digest>> {
+    static C: OnceLock<Mutex<HashMap<PathBuf, Digest>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn read_range(file: &mut fs::File, from: u64, to: u64) -> Option<Vec<u8>> {
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut buf = Vec::with_capacity(to.saturating_sub(from) as usize);
+    file.take(to.saturating_sub(from)).read_to_end(&mut buf).ok()?;
+    Some(buf)
+}
+
+fn slim_line(bytes: &[u8], slim: Slimmer) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let trimmed = js_trim(&text);
+    if trimmed.is_empty() {
+        return None;
+    }
+    slim(&parse_json(trimmed)?).map(|v| v.to_string())
+}
+
+impl Digest {
+    /// Takes in the complete lines of `buf` (which starts at `self.offset`) and returns the
+    /// unfinished last one, slimmed, if it already reads as a whole entry.
+    fn feed(&mut self, buf: &[u8], slim: Slimmer) -> Option<String> {
+        let end = buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        for line in buf[..end].split(|b| *b == b'\n') {
+            if let Some(l) = slim_line(line, slim) {
+                self.bytes += l.len() + 1;
+                self.lines.push_back(l);
+            }
+        }
+        while self.bytes > DIGEST_KEEP_BYTES {
+            let Some(l) = self.lines.pop_front() else { break };
+            self.bytes -= l.len() + 1;
+        }
+        self.offset += end as u64;
+        if end > 0 {
+            self.mark = buf[end.saturating_sub(256)..end].to_vec();
+        }
+        slim_line(&buf[end..], slim)
+    }
+}
+
+/// The recent conversation in a log, one slimmed entry per line. Empty on any error.
+fn read_digest(path: &Path, slim: Slimmer) -> String {
+    let Ok(mut file) = fs::File::open(path) else { return String::new() };
+    let Ok(meta) = file.metadata() else { return String::new() };
+    if !meta.is_file() || meta.len() == 0 {
+        return String::new();
+    }
+    let len = meta.len();
+    let mut cache = lock(digests());
+    let known = cache.remove(path).filter(|d| {
+        d.offset <= len
+            && !d.mark.is_empty()
+            && read_range(&mut file, d.offset - d.mark.len() as u64, d.offset).is_some_and(|b| b == d.mark)
+    });
+    let (digest, rest) = match known {
+        Some(mut d) => {
+            let Some(buf) = read_range(&mut file, d.offset, len) else { return String::new() };
+            let rest = d.feed(&buf, slim);
+            (d, rest)
+        }
+        None => {
+            let mut found = None;
+            for window in DIGEST_SCAN_BYTES {
+                let start = len.saturating_sub(window);
+                let Some(mut buf) = read_range(&mut file, start, len) else { return String::new() };
+                let mut from = start;
+                if start > 0 {
+                    // The window opens in the middle of a line.
+                    let skip = buf.iter().position(|b| *b == b'\n').map_or(buf.len(), |i| i + 1);
+                    buf.drain(..skip);
+                    from += skip as u64;
+                }
+                let mut d = Digest { offset: from, mark: Vec::new(), lines: Default::default(), bytes: 0 };
+                let rest = d.feed(&buf, slim);
+                let enough = start == 0 || d.bytes * 2 > DIGEST_KEEP_BYTES;
+                found = Some((d, rest));
+                if enough {
+                    break;
+                }
+            }
+            let Some(found) = found else { return String::new() };
+            found
+        }
+    };
+    let mut out = String::with_capacity(digest.bytes + rest.as_ref().map_or(0, String::len));
+    for l in digest.lines.iter().chain(rest.iter()) {
+        out.push_str(l);
+        out.push('\n');
+    }
+    cache.insert(path.to_path_buf(), digest);
+    out
+}
+
+fn copy_keys(from: &Value, keys: &[&str]) -> Value {
+    let mut out = Map::new();
+    for k in keys {
+        if let Some(v) = from.get(*k).filter(|v| !v.is_null()) {
+            out.insert((*k).to_string(), v.clone());
+        }
+    }
+    Value::Object(out)
+}
+
+/// A Claude entry without tool output, reasoning and picture data. Entries that are not part of
+/// the conversation keep only their place in the thread (needed to tell which branch is live).
+fn slim_claude_entry(entry: &Value) -> Option<Value> {
+    const LINKS: [&str; 5] = ["type", "uuid", "parentUuid", "logicalParentUuid", "isSidechain"];
+    // Copies of what was sent to the model, not part of the conversation.
+    if entry.at("type").as_str() == Some("api-request-blob") {
+        return None;
+    }
+    let mut out = copy_keys(entry, &LINKS);
+    if queued_human_prompt(entry).is_some() {
+        out.set("attachment", entry.at("attachment").clone());
+        out.set("timestamp", entry.at("timestamp").clone());
+        return Some(out);
+    }
+    let msg = entry.at("message");
+    if !msg.is_object() {
+        return entry.t("uuid").then_some(out);
+    }
+    for k in ["timestamp", "isMeta", "cwd"] {
+        if let Some(v) = entry.get(k) {
+            out.set(k, v.clone());
+        }
+    }
+    let tool_result = entry.at("toolUseResult");
+    if truthy(tool_result) {
+        let answers = tool_result.at("answers");
+        out.set("toolUseResult", if answers.is_object() { json!({ "answers": answers.clone() }) } else { json!(true) });
+    }
+    let mut slim_msg = copy_keys(msg, &["role", "id", "model"]);
+    let content = match msg.at("content") {
+        Value::Array(blocks) => Value::Array(
+            blocks
+                .iter()
+                .filter_map(|b| match b.at("type").as_str() {
+                    Some("thinking" | "redacted_thinking") => None,
+                    Some("tool_result") => Some(copy_keys(b, &["type", "tool_use_id"])),
+                    Some("image") => {
+                        let src = b.at("source");
+                        if msg.at("role").as_str() != Some("user") || truthy(tool_result) || src.s("type") != "base64" {
+                            return None;
+                        }
+                        let path = save_log_image(src.s("data"), src.s("media_type"))?;
+                        Some(json!({ "type": "image", "source": { "type": "saved", "path": path } }))
+                    }
+                    Some("tool_use") => {
+                        let mut b = b.clone();
+                        // Whole files written by a tool; plans, questions and recaps nest or stay short.
+                        if let Some(input) = b.get_mut("input").and_then(Value::as_object_mut) {
+                            for (key, v) in input.iter_mut() {
+                                let long = v.as_str().filter(|t| t.len() > 4096 && key != "actions" && key != "recap");
+                                if let Some(cut) = long.map(|t| u16_prefix(t, 200).to_string()) {
+                                    *v = cut.into();
+                                }
+                            }
+                        }
+                        Some(b)
+                    }
+                    _ => Some(b.clone()),
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    };
+    slim_msg.set("content", content);
+    out.set("message", slim_msg);
+    Some(out)
+}
+
+/// A Codex entry without tool output, reasoning and picture data.
+fn slim_codex_entry(entry: &Value) -> Option<Value> {
+    if !entry.is_object() {
+        return None;
+    }
+    let mut out = copy_keys(entry, &["timestamp", "type", "ordinal"]);
+    let p = entry.at("payload");
+    let payload = match (entry.at("type").as_str(), p.at("type").as_str()) {
+        (Some("response_item"), Some("custom_tool_call")) => {
+            let mut out = copy_keys(p, &["type", "name"]);
+            out.set("input", u16_prefix(p.s("input"), 400));
+            out
+        }
+        (Some("response_item"), Some("message")) => {
+            let mut p = copy_keys(p, &["type", "role", "phase", "content"]);
+            if let Some(blocks) = p.get_mut("content").and_then(Value::as_array_mut) {
+                for c in blocks.iter_mut() {
+                    let saved = c
+                        .s("image_url")
+                        .strip_prefix("data:")
+                        .and_then(|u| u.split_once(";base64,"))
+                        .map(|(head, data)| save_log_image(data, head).unwrap_or_default());
+                    if let Some(path) = saved {
+                        c.set("image_url", path);
+                    }
+                }
+            }
+            p
+        }
+        (Some("response_item"), Some("function_call"))
+            if matches!(p.at("name").as_str(), Some("update_plan" | "request_user_input" | "request_user_input_async")) =>
+        {
+            p.clone()
+        }
+        (Some("response_item"), Some("function_call")) => {
+            let mut out = copy_keys(p, &["type", "name"]);
+            if p.s("arguments").len() <= 4096 {
+                out.set("arguments", p.at("arguments").clone());
+            }
+            out
+        }
+        _ => copy_keys(p, &["type", "model"]),
+    };
+    out.set("payload", payload);
+    Some(out)
 }
 
 /// First `max` bytes of a regular file, decoded lossily. Empty on any error.
@@ -891,6 +1136,47 @@ struct ClaudeTail {
     /// What it is doing right now (its latest tool call), `{ text, at }`, or Null once it has
     /// answered.
     activity: Value,
+    /// Ids of messages on a branch you went back from (edited or rewound): the Claude window no
+    /// longer shows them.
+    rewound: Vec<String>,
+}
+
+/// Something you typed (not a tool result or a note Claude Code added).
+fn is_typed_prompt(entry: &Value) -> bool {
+    let msg = entry.at("message");
+    msg.at("role").as_str() == Some("user")
+        && !entry.t("toolUseResult")
+        && entry.at("isMeta").as_bool() != Some(true)
+        && !msg.at("content").as_array().is_some_and(|b| b.iter().any(|b| b.at("type").as_str() == Some("tool_result")))
+}
+
+/// Indexes of the entries on abandoned branches: a prompt that left the live thread, and
+/// everything after it. Parallel tool results also sit beside the thread, so only prompts count.
+fn rewound_entries(entries: &[Value]) -> HashSet<usize> {
+    let linked = |e: &Value| e.t("uuid") && e.at("isSidechain").as_bool() != Some(true);
+    let by_id: HashMap<&str, &Value> = entries.iter().filter(|e| linked(e)).map(|e| (e.s("uuid"), e)).collect();
+    let mut live: HashSet<&str> = HashSet::new();
+    let mut at = entries.iter().rev().find(|e| linked(e));
+    while let Some(e) = at {
+        if !live.insert(e.s("uuid")) {
+            break;
+        }
+        let parent = e.opt_s("parentUuid").or_else(|| e.opt_s("logicalParentUuid")).unwrap_or("");
+        at = by_id.get(parent).copied();
+    }
+    let mut gone: HashSet<&str> = HashSet::new();
+    let mut out = HashSet::new();
+    for (i, e) in entries.iter().enumerate().filter(|(_, e)| linked(e)) {
+        let (id, parent) = (e.s("uuid"), e.s("parentUuid"));
+        if live.contains(id) {
+            continue;
+        }
+        if gone.contains(parent) || (live.contains(parent) && is_typed_prompt(e)) {
+            gone.insert(id);
+            out.insert(i);
+        }
+    }
+    out
 }
 
 /// Claude's computer-use access requests, which wait on a confirmation inside the Claude app.
@@ -923,6 +1209,65 @@ fn describe_tool_call(name: &str, input: &Value) -> Option<String> {
         n => crate::trf!("调用 {n}", "Calling {n}"),
     };
     Some(text)
+}
+
+/// A Codex tool call in a few words, or None for bookkeeping calls.
+fn describe_codex_call(p: &Value) -> Option<String> {
+    static CMD: OnceLock<Regex> = OnceLock::new();
+    let short = |t: &str| u16_prefix(js_trim(t.lines().next().unwrap_or("")), 60).to_string();
+    let run = |t: &str| crate::trf!("运行：{}", "Running: {}", short(t));
+    let name = p.s("name");
+    if p.s("type") == "custom_tool_call" {
+        let input = p.s("input");
+        if name == "apply_patch" || input.contains("tools.apply_patch") {
+            return Some(crate::util::tr("修改文件", "Editing files").to_string());
+        }
+        let cmd = re(&CMD, r#"(?s)\bcmd\s*:\s*["'`](.+?)(?:["'`]\s*[,}]|$)"#).captures(input).map(|c| c[1].replace("\\n", "\n"));
+        return Some(match cmd {
+            Some(c) => run(&c),
+            None => crate::util::tr("运行一段脚本", "Running a script").to_string(),
+        });
+    }
+    let args = parse_json(p.s("arguments")).unwrap_or(Value::Null);
+    match name {
+        "wait" | "update_plan" | "write_stdin" => None,
+        "request_user_input" | "request_user_input_async" => Some(crate::util::tr("等你回答问题", "Waiting for your answer").to_string()),
+        _ => Some(
+            [args.opt_s("cmd"), args.opt_s("command")]
+                .into_iter()
+                .flatten()
+                .find(|c| !c.is_empty())
+                .map(run)
+                .or_else(|| args.opt_s("title").filter(|t| !t.is_empty()).map(short))
+                .unwrap_or_else(|| crate::trf!("调用 {name}", "Calling {name}")),
+        ),
+    }
+}
+
+/// An Antigravity tool call in a few words, or None for bookkeeping calls.
+fn describe_agy_call(name: &str, args: &Value) -> Option<String> {
+    let arg = |k: &str| args.s(k).trim_matches('"').to_string();
+    let base = |k: &str| arg(k).rsplit('/').next().unwrap_or("").to_string();
+    let short = |t: String| u16_prefix(js_trim(t.lines().next().unwrap_or("")), 60).to_string();
+    Some(match name {
+        "run_command" => {
+            let what = arg("toolSummary");
+            crate::trf!("运行：{}", "Running: {}", short(if what.is_empty() { arg("CommandLine") } else { what }))
+        }
+        "read_file" => crate::trf!("读取 {}", "Reading {}", base("Path")),
+        "edit_file" => crate::trf!("修改 {}", "Editing {}", base("Path")),
+        "write_file" => crate::trf!("写入 {}", "Writing {}", base("Path")),
+        "search_web" => crate::trf!("搜索网页：{}", "Searching the web: {}", short(arg("query"))),
+        "invoke_subagent" => crate::trf!("派子代理：{}", "Sub-agent: {}", short(arg("Role"))),
+        "ask_question" => crate::util::tr("等你回答问题", "Waiting for your answer").to_string(),
+        "" | "update_focus" | "update_steps" | "manage_task" => return None,
+        n => crate::trf!("调用 {n}", "Calling {n}"),
+    })
+}
+
+/// A message another session sent through EdgeDock; it says nothing about what this one is for.
+fn is_relayed(text: &str) -> bool {
+    text.starts_with("[EdgeDock")
 }
 
 /// A file or picture shown in a conversation: `{ path, name, image, from, at, caption? }`.
@@ -985,6 +1330,15 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Drops files older than the messages shown beside them.
+fn recent_files(mut files: Vec<Value>, messages: &[Msg]) -> Vec<Value> {
+    let oldest = tail_slice(messages, 12).first().and_then(|m| m.timestamp.as_ref()).map(date_parse);
+    if let Some(oldest) = oldest.filter(|t| !t.is_nan()) {
+        files.retain(|f| !(date_parse(f.at("at")) < oldest));
+    }
+    newest_files(files, 8)
+}
+
 /// Keeps the newest few, newest last, without repeats.
 fn newest_files(mut files: Vec<Value>, keep: usize) -> Vec<Value> {
     let mut seen = HashSet::new();
@@ -1026,14 +1380,26 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
     let mut activity = Value::Null;
     let mut files: Vec<Value> = Vec::new();
 
-    for (idx, line) in raw.split('\n').enumerate() {
-        let trimmed = js_trim(line);
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Some(entry) = parse_json(trimmed) else { continue };
+    let mut rewound: Vec<String> = Vec::new();
+
+    let entries: Vec<Value> = raw
+        .split('\n')
+        .map(js_trim)
+        .filter(|l| !l.is_empty())
+        .filter_map(parse_json)
         // Copies of what was sent to the model, not part of the conversation.
-        if entry.at("type").as_str() == Some("api-request-blob") {
+        .filter(|e| e.at("type").as_str() != Some("api-request-blob"))
+        .collect();
+    let abandoned = rewound_entries(&entries);
+
+    for (idx, entry) in entries.into_iter().enumerate() {
+        if abandoned.contains(&idx) {
+            let msg = entry.at("message");
+            match msg.at("role").as_str() {
+                Some("user") => rewound.push(format!("claude-u:{}", entry.s("uuid"))),
+                Some("assistant") if msg.t("id") => rewound.push(format!("claude-a:{}", js_str(msg.at("id")))),
+                _ => {}
+            }
             continue;
         }
         // A message the user typed while Claude was still working is stored as a queued
@@ -1078,7 +1444,22 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
                 || msg.at("content").as_array().is_some_and(|blocks| {
                     blocks.iter().any(|b| b.at("type").as_str() == Some("tool_result"))
                 });
-            if role.as_str() == Some("user") && !is_tool_echo {
+            // What you picked in a question box is your side of the conversation too.
+            let picked: Vec<String> = entry
+                .at("toolUseResult")
+                .at("answers")
+                .as_object()
+                .map(|a| a.iter().filter_map(|(q, v)| Some(format!("{q}\n→ {}", v.as_str()?))).collect())
+                .unwrap_or_default();
+            if !picked.is_empty() {
+                items.push(Msg {
+                    external_id: format!("claude-u:{}", uuid_or_idx()),
+                    role: "user",
+                    kind: None,
+                    content: u16_prefix(&picked.join("\n"), MAX_USER_CHARS).to_string(),
+                    timestamp: ts,
+                });
+            } else if role.as_str() == Some("user") && !is_tool_echo {
                 let content = msg.at("content");
                 let text = match content {
                     Value::String(s) => js_trim(s).to_string(),
@@ -1144,7 +1525,9 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
                     }
                     Some("image") if role.as_str() == Some("user") && !entry.t("toolUseResult") => {
                         let src = b.at("source");
-                        if src.s("type") == "base64" {
+                        if src.s("type") == "saved" {
+                            files.push(file_entry(src.s("path"), "user", entry.at("timestamp"), None));
+                        } else if src.s("type") == "base64" {
                             if let Some(p) = save_log_image(src.s("data"), src.s("media_type")) {
                                 files.push(file_entry(&p, "user", entry.at("timestamp"), None));
                             }
@@ -1315,7 +1698,9 @@ fn parse_claude_tail(raw: &str) -> ClaudeTail {
         steps = tail_slice(&all, 12).to_vec();
     }
     steps.truncate(12);
-    ClaudeTail { conclusions: final_replies_only(items), plan: PlanInfo { steps, model, last_user_prompt }, question, next_step, files: newest_files(files, 8), activity }
+    let conclusions = final_replies_only(items);
+    let files = recent_files(files, &conclusions);
+    ClaudeTail { conclusions, plan: PlanInfo { steps, model, last_user_prompt }, question, next_step, files, activity, rewound }
 }
 
 fn claude_tail(jsonl_path: &str) -> Arc<ClaudeTail> {
@@ -1324,7 +1709,7 @@ fn claude_tail(jsonl_path: &str) -> Arc<ClaudeTail> {
     }
     let path = Path::new(jsonl_path);
     let parsed = cached_parse(path, KIND_CLAUDE_TAIL, None, || {
-        Parsed::ClaudeTail(Arc::new(parse_claude_tail(&read_tail_text(path, MAX_TAIL_BYTES))))
+        Parsed::ClaudeTail(Arc::new(parse_claude_tail(&read_digest(path, slim_claude_entry))))
     });
     match parsed {
         Some(Parsed::ClaudeTail(tail)) => tail,
@@ -1718,6 +2103,60 @@ fn list_claude(options: &Value, clock: &Clock, resolve_jsonl: bool) -> Vec<Sessi
         .collect()
 }
 
+/// Keeps the board to about 120 messages, oldest out first, but never takes a session's latest
+/// 16: a busy session must not empty the chat of a quiet one, and what a log's tail still holds
+/// would only come back on the next look.
+fn trim_messages(messages: &mut Vec<Value>) {
+    let mut over = messages.len().saturating_sub(120);
+    if over == 0 {
+        return;
+    }
+    let key = |m: &Value| m.opt_s("sessionId").or_else(|| m.opt_s("relatedTrackId")).unwrap_or("").to_string();
+    let mut left: HashMap<String, usize> = HashMap::new();
+    for m in messages.iter() {
+        *left.entry(key(m)).or_default() += 1;
+    }
+    messages.retain(|m| {
+        let n = left.entry(key(m)).or_default();
+        if over == 0 || *n <= 16 {
+            return true;
+        }
+        *n -= 1;
+        over -= 1;
+        false
+    });
+}
+
+/// Claude drops a session from its list the moment it exits, often before its last reply was
+/// read. Each such session is looked at once more, as idle: its saved snapshot then says it is
+/// closed, and it is not taken up again.
+fn just_closed_claude(state: &Value, listed: &[Session], options: &Value, clock: &Clock) -> Vec<Session> {
+    let mut out: Vec<Session> = Vec::new();
+    for hs in state.arr("tracks").iter().map(|t| t.at("harnessSession")) {
+        let sid = hs.s("sessionId");
+        let recent = clock.ms - date_parse(hs.at("updatedAt")) < 24.0 * 3_600_000.0;
+        if hs.s("provider") != "claude" || !hs.t("alive") || !recent || listed.iter().chain(&out).any(|s| s.session_id == sid) {
+            continue;
+        }
+        let Some(projects) = dir_option(options, "projectsDir", &[".claude", "projects"]) else { continue };
+        let Some(path) = find_jsonl_for_sessions(&projects, &[sid.to_string()]).remove(sid) else { continue };
+        let ms = fs::metadata(&path).map(|m| mtime_ms_of(&m)).unwrap_or(clock.ms);
+        out.push(Session {
+            provider: "claude",
+            session_id: sid.to_string(),
+            cwd: hs.opt_s("cwd").map(str::to_string),
+            name: hs.opt_s("name").map(str::to_string),
+            status: "idle".to_string(),
+            alive: false,
+            updated_at_ms: ms,
+            updated_at: iso_from_f64(ms, &clock.iso()),
+            jsonl_path: Some(path),
+            ..Session::default()
+        });
+    }
+    out
+}
+
 /// Live (or recently updated) Claude sessions from `~/.claude/sessions/*.json`.
 /// Options: `sessionsDir`, `projectsDir`, `maxSessions` (12), `includeEphemeral` (false).
 pub fn list_active_claude_sessions(options: &Value) -> Value {
@@ -1753,6 +2192,7 @@ struct AgyParsed {
     last_user_prompt: String,
     last_step_is_user_input: bool,
     last_had_tool_calls: bool,
+    activity: Value,
     messages: Vec<Msg>,
 }
 
@@ -1787,6 +2227,7 @@ fn parse_agy_file(path: &Path) -> Option<AgyParsed> {
     let mut last_user_prompt = extract_user_request_text(first.at("content"));
     let mut last_step_is_user_input = false;
     let mut last_had_tool_calls = false;
+    let mut activity = Value::Null;
     let mut messages: Vec<Msg> = Vec::new();
 
     for line in raw.split('\n') {
@@ -1831,6 +2272,9 @@ fn parse_agy_file(path: &Path) -> Option<AgyParsed> {
             for tc in tool_calls {
                 let name = tc.at("name").as_str();
                 let args = tc.at("args");
+                if let Some(text) = describe_agy_call(name.unwrap_or(""), args) {
+                    activity = json!({ "text": text, "at": entry.at("created_at").clone() });
+                }
                 if name == Some("update_steps") && args.t("steps") {
                     let raw_steps = args.at("steps");
                     let parsed_steps = match raw_steps {
@@ -1847,6 +2291,7 @@ fn parse_agy_file(path: &Path) -> Option<AgyParsed> {
                 }
             }
             if !last_had_tool_calls {
+                activity = Value::Null;
                 if let Some(content) = entry.at("content").as_str() {
                     let content = js_trim(content);
                     if !content.is_empty() {
@@ -1877,6 +2322,7 @@ fn parse_agy_file(path: &Path) -> Option<AgyParsed> {
         last_user_prompt,
         last_step_is_user_input,
         last_had_tool_calls,
+        activity,
         messages,
     })
 }
@@ -2012,12 +2458,50 @@ fn agy_conversation_files(dir: &str) -> Vec<Value> {
     newest_files(found.into_iter().map(|(_, v)| v).collect(), 8)
 }
 
+/// Antigravity's own folder for each conversation (`conversation_summaries.db` next to the
+/// brain dir: `workspace_uris`, a JSON list of `file://` URIs). The transcripts don't carry it.
+/// Read with the system `sqlite3` (read-only, immutable), once per change of the file.
+fn agy_workspaces(brain_dir: &str) -> HashMap<String, String> {
+    static C: OnceLock<Mutex<(f64, HashMap<String, String>)>> = OnceLock::new();
+    let cell = C.get_or_init(|| Mutex::new((-1.0, HashMap::new())));
+    let db = Path::new(brain_dir).parent().map(|p| p.join("conversation_summaries.db"));
+    let Some(db) = db else { return HashMap::new() };
+    let Ok(meta) = fs::metadata(&db) else { return HashMap::new() };
+    let stamp = mtime_ms_of(&meta);
+    let mut cache = cell.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.0 == stamp {
+        return cache.1.clone();
+    }
+    let mut map = HashMap::new();
+    let uri = format!("file:{}?immutable=1", db.to_string_lossy());
+    let out = std::process::Command::new("/usr/bin/sqlite3")
+        .args(["-readonly", "-separator", "\t", &uri, "select conversation_id, workspace_uris from conversation_summaries"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    if let Ok(out) = out {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let Some((id, uris)) = line.split_once('\t') else { continue };
+            let first = serde_json::from_str::<Vec<String>>(uris).ok().and_then(|v| v.into_iter().next());
+            if let Some(path) = first.as_deref().and_then(|u| u.strip_prefix("file://")) {
+                let path = crate::http::percent_decode(path, false);
+                if !path.is_empty() {
+                    map.insert(id.to_string(), path.trim_end_matches('/').to_string());
+                }
+            }
+        }
+    }
+    *cache = (stamp, map.clone());
+    map
+}
+
 fn list_agy(brain_dir: Option<String>, max_age_ms: f64, max_sessions: f64, clock: &Clock) -> Vec<Session> {
     let Some(brain_dir) = brain_dir else { return Vec::new() };
     let Some((dirs, _)) = list_dir(&brain_dir, ".jsonl") else { return Vec::new() };
     let now_iso = clock.iso();
     let mut candidates: Vec<Session> = Vec::new();
     let mut children: Vec<(String, String)> = Vec::new();
+    let workspaces = agy_workspaces(&brain_dir);
     for name in dirs.iter() {
         let log_path = node_join(
             &node_join(&node_join(&node_join(&brain_dir, name), ".system_generated"), "logs"),
@@ -2064,8 +2548,10 @@ fn list_agy(brain_dir: Option<String>, max_age_ms: f64, max_sessions: f64, clock
             updated_at: iso_from_f64(mtime_ms, &now_iso),
             jsonl_path: Some(log_path),
             steps: parsed.steps.clone(),
+            activity: parsed.activity.clone(),
             messages: parsed.messages.clone(),
             files: agy_conversation_files(&node_join(&brain_dir, name)),
+            cwd: workspaces.get(name.as_str()).cloned(),
             ..Session::default()
         });
     }
@@ -2109,6 +2595,7 @@ struct CodexParsed {
     question: Value,
     /// Pictures you sent it, newest last.
     files: Vec<Value>,
+    activity: Value,
 }
 
 fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
@@ -2136,7 +2623,7 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
         .map(js_str)
         .unwrap_or_else(|| node_basename(jsonl_path, Some(".jsonl")));
 
-    let raw = read_tail_text(path, MAX_TAIL_BYTES);
+    let raw = read_digest(path, slim_codex_entry);
     if raw.is_empty() {
         return None;
     }
@@ -2144,6 +2631,7 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
     let mut steps: Vec<Step> = Vec::new();
     let mut last_user_prompt = String::new();
     let mut last_is_task_complete = false;
+    let mut activity = Value::Null;
     let mut in_turn: Option<bool> = None;
     let mut messages: Vec<Msg> = Vec::new();
     let mut model: Option<String> = None;
@@ -2172,13 +2660,21 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
         if entry_type == Some("event_msg") {
             match p_type {
                 Some("task_started" | "turn_started") => in_turn = Some(true),
-                Some("task_complete" | "turn_complete" | "turn_aborted") => in_turn = Some(false),
+                Some("task_complete" | "turn_complete" | "turn_aborted") => {
+                    in_turn = Some(false);
+                    activity = Value::Null;
+                }
                 _ => {}
             }
         }
 
         if entry_type != Some("response_item") {
             continue;
+        }
+        if matches!(p_type, Some("function_call" | "custom_tool_call")) {
+            if let Some(text) = describe_codex_call(p) {
+                activity = json!({ "text": text, "at": entry.at("timestamp").clone() });
+            }
         }
         if p_type == Some("function_call")
             && matches!(p.at("name").as_str(), Some("request_user_input" | "request_user_input_async"))
@@ -2257,7 +2753,9 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
                     content: u16_prefix(&text, MAX_USER_CHARS).to_string(),
                     timestamp: ts,
                 });
-                last_user_prompt = text;
+                if last_user_prompt.is_empty() || !is_relayed(&text) {
+                    last_user_prompt = text;
+                }
             } else if role == Some("assistant") && p.at("phase").as_str() != Some("commentary") {
                 messages.push(Msg {
                     external_id: format!("codex-a:{}", step_index_or(&entry, "ordinal", messages.len())),
@@ -2272,7 +2770,8 @@ fn parse_codex_file(path: &Path, jsonl_path: &str) -> Option<CodexParsed> {
 
     steps.truncate(12);
     let messages = tail_slice(&messages, 12).to_vec();
-    Some(CodexParsed { cwd, session_id, steps, last_user_prompt, last_is_task_complete, in_turn, messages, model, parent_id, nickname, question, files: newest_files(files, 8) })
+    let files = recent_files(files, &messages);
+    Some(CodexParsed { cwd, session_id, steps, last_user_prompt, last_is_task_complete, in_turn, messages, model, parent_id, nickname, question, files, activity })
 }
 
 fn codex_parsed(jsonl_path: &str, meta: Option<fs::Metadata>) -> Option<Arc<CodexParsed>> {
@@ -2330,6 +2829,7 @@ fn codex_session(
         messages: parsed.messages.clone(),
         question: parsed.question.clone(),
         files: parsed.files.clone(),
+        activity: parsed.activity.clone(),
         ..Session::default()
     })
 }
@@ -3031,6 +3531,44 @@ fn settle_older_tracks(state: &mut Value, sid: &str, current: usize, live: &Valu
     changed
 }
 
+/// The logs behind the sessions on the board, refreshed by every sync.
+fn watched_logs() -> &'static Mutex<Vec<PathBuf>> {
+    static C: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Changes whenever a shown session writes something or a new one appears. Only looks at file
+/// dates and sizes, so it can run several times a second.
+pub fn activity_stamp() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut look = |p: &Path| {
+        if let Ok(m) = fs::metadata(p) {
+            (m.modified().ok(), m.len()).hash(&mut h);
+        }
+    };
+    let home = crate::util::home_dir();
+    // Claude's own registry: which sessions run, and whether each is busy.
+    let registry = home.join(".claude/sessions");
+    look(&registry);
+    for e in fs::read_dir(&registry).into_iter().flatten().flatten() {
+        look(&e.path());
+    }
+    look(&home.join(".gemini/antigravity/brain"));
+    // Codex files new conversations under year/month/day: follow the newest of each.
+    let mut dir = home.join(".codex/sessions");
+    for _ in 0..3 {
+        let newest = fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).max();
+        let Some(next) = newest else { break };
+        dir = next;
+    }
+    look(&dir);
+    for p in lock(watched_logs()).iter() {
+        look(p);
+    }
+    h.finish()
+}
+
 pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Value {
     let clock = Clock::from_options(options);
     let custom_claude_only = (options.t("sessionsDir") || options.t("projectsDir"))
@@ -3041,7 +3579,9 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
         None => !custom_claude_only,
     };
 
-    let claude_sessions: Vec<Session> = list_claude(options, &clock, true)
+    let mut listed = list_claude(options, &clock, true);
+    listed.extend(just_closed_claude(&store.state, &listed, options, &clock));
+    let claude_sessions: Vec<Session> = listed
         .into_iter()
         .map(|mut s| {
             let tail = match &s.jsonl_path {
@@ -3095,10 +3635,21 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
     if !options.t("brainDir") && agy_sessions.iter().any(|s| s.alive) {
         let live = antigravity_live(&home_base(options));
         for s in agy_sessions.iter_mut().filter(|s| s.alive) {
-            if let Some((q, a)) = s.raw_conversation_id.as_ref().and_then(|id| live.get(id)) {
+            if let Some((q, a, doing)) = s.raw_conversation_id.as_ref().and_then(|id| live.get(id)) {
                 s.question = q.clone();
                 s.approval = a.clone();
+                if doing.is_object() {
+                    s.activity = doing.clone();
+                    s.status = "busy".to_string();
+                }
             }
+        }
+    }
+
+    if !options.t("brainDir") {
+        let known = lock(agy_folders());
+        for s in agy_sessions.iter_mut().filter(|s| s.cwd.is_none()) {
+            s.cwd = s.raw_conversation_id.as_ref().and_then(|id| known.get(id)).cloned();
         }
     }
 
@@ -3117,6 +3668,7 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
     let mut sessions: Vec<Session> = agy_sessions;
     sessions.extend(claude_sessions);
     sessions.extend(codex_sessions);
+    *lock(watched_logs()) = sessions.iter().filter_map(|s| s.jsonl_path.as_ref().map(PathBuf::from)).collect();
     prune_caches(false);
     if sessions.is_empty() {
         return json!({ "synced": false, "changed": false, "count": 0 });
@@ -3132,6 +3684,19 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
     } else {
         "[]".to_string()
     };
+    // A team member's request goes to its lead first (see team.rs).
+    for s in sessions.iter_mut().filter(|s| s.approval.s("id").starts_with("agy:")) {
+        let input = json!({ "command": s.approval.s("fullDetail"), "TargetFile": s.approval.s("fullDetail"), "mcp": s.approval.s("mcp") });
+        let id = s.approval.s("id").to_string();
+        let held = crate::team::take_approval(state, &id, &s.session_id, s.approval.s("tool"), &input, s.approval.s("detail"));
+        if let Some(a) = s.approval.as_object_mut() {
+            a.remove("fullDetail");
+            a.remove("mcp");
+        }
+        if held {
+            s.approval = Value::Null;
+        }
+    }
     let next_sessions: Vec<Value> = sessions.iter().map(Session::public_value).collect();
     let next_sessions_value = Value::Array(next_sessions.clone());
 
@@ -3258,7 +3823,7 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
                     changed = true;
                 }
                 // A request waiting on the board (it carries an id) is kept by permissions.rs.
-                let from_board = owner.at("pendingApproval").t("id");
+                let from_board = owner.at("pendingApproval").t("id") && !owner.at("pendingApproval").s("id").starts_with("agy:");
                 if !from_board && owner.at("pendingApproval") != &session.approval {
                     if session.approval.is_null() {
                         if let Some(o) = owner.as_object_mut() {
@@ -3363,9 +3928,19 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
             order.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
             let msgs = state.arr("masterMessages");
             let mut drop: HashSet<usize> = HashSet::new();
+            let rewound: HashSet<String> = match &session.jsonl_path {
+                Some(path) if session.provider == "claude" => {
+                    claude_tail(path).rewound.iter().map(|id| scoped_message_id(sid, id)).collect()
+                }
+                _ => HashSet::new(),
+            };
             let mut prev_reply: Option<usize> = None;
             for &(_, i) in &order {
                 let m = &msgs[i];
+                if rewound.contains(m.s("externalId")) {
+                    drop.insert(i);
+                    continue;
+                }
                 if m.at("role").as_str() == Some("user") {
                     if m.at("content").as_str().is_some_and(|c| re_claude_noise().is_match(c) || c.trim() == "Tool loaded.") {
                         drop.insert(i);
@@ -3475,14 +4050,26 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
                 agent.set("status", "idle");
                 changed = true;
             }
+            if is_inactive(agent) && agent.t("activity") {
+                agent.del("activity");
+                changed = true;
+            }
+        }
+    }
+    // The snapshot a task keeps of its session must not stay "busy" once that session is gone.
+    for track in state.arr_mut("tracks") {
+        let hs = track.at("harnessSession");
+        let gone = hs.t("sessionId") && !active_session_ids.contains(hs.s("sessionId"));
+        if gone && (hs.s("status") == "busy" || hs.t("alive")) {
+            let mut hs = hs.clone();
+            hs.set("status", "idle");
+            hs.set("alive", false);
+            track.set("harnessSession", hs);
+            changed = true;
         }
     }
 
-    let messages = state.arr_mut("masterMessages");
-    if messages.len() > 120 {
-        let drop = messages.len() - 120;
-        messages.drain(..drop);
-    }
+    trim_messages(state.arr_mut("masterMessages"));
 
     // Tighter than the JS: a tick whose writes all cancel out (e.g. two sessions taking turns
     // on one track's `harnessSession`) leaves the state byte-identical and is not broadcast.
@@ -3695,6 +4282,17 @@ fn deliver_to_claude_inbox(sock: &Path, message: &str) -> bool {
     sent
 }
 
+/// Whether a message to this session has to run as a background turn: no process holds it, and it
+/// takes messages from outside.
+pub fn claude_runs_in_background(harness_session: &Value) -> bool {
+    let sid = harness_session.s("sessionId");
+    !sid.is_empty()
+        && std::env::var("EDGEDOCK_DISABLE_WAKE").ok().as_deref() != Some("1")
+        && claude_inbox_socket(sid).is_none()
+        && claude_desktop_permission_mode(sid).as_deref() != Some("bypassPermissions")
+        && !list_claude(&json!({}), &Clock::real(), false).iter().any(|s| s.session_id == sid && s.status != "idle")
+}
+
 pub fn forward_chat_to_claude_session(harness_session: &Value, message: &str, options: &Value) -> Value {
     let sid_value = harness_session.at("sessionId");
     if !truthy(sid_value) || std::env::var("EDGEDOCK_DISABLE_WAKE").ok().as_deref() == Some("1") {
@@ -3706,7 +4304,8 @@ pub fn forward_chat_to_claude_session(harness_session: &Value, message: &str, op
     // into that window and is answered there; the sync brings the answer back to the board.
     // Claude ignores messages from other programs in a session that skips all permission
     // checks (a safety rule): say so rather than send into a box that will not open.
-    if claude_desktop_permission_mode(&sid).as_deref() == Some("bypassPermissions") {
+    let mode = claude_desktop_permission_mode(&sid);
+    if mode.as_deref() == Some("bypassPermissions") {
         return json!({ "mode": "refused_bypass" });
     }
     if !options.t("noInbox") {
@@ -3731,14 +4330,26 @@ pub fn forward_chat_to_claude_session(harness_session: &Value, message: &str, op
         return json!({ "mode": "unavailable" });
     };
 
-    let args = [
-        "--resume",
-        sid.as_str(),
-        "-p",
-        message,
-        "--append-system-prompt",
-        APPEND_SYSTEM_PROMPT,
-    ];
+    let mut args = vec!["--resume", sid.as_str()];
+    // A team member keeps what its lead gave it; its window, once it has one, sets the permission.
+    let member = harness_session.at("member").is_object();
+    let member_args = if member {
+        let mut m = harness_session.at("member").clone();
+        if let Some(mode) = mode.as_deref() {
+            m.set("permission", crate::team_rules::claude_level(mode).name());
+        }
+        crate::team_rules::cli_options("claude", &m, m.s("sharedDir"))
+    } else {
+        Vec::new()
+    };
+    args.extend(member_args.iter().map(String::as_str));
+    // The same permissions the session has in its window, no more and no less.
+    if let Some(mode) = mode.as_deref().filter(|_| !member).map(|m| if m == "default" { "manual" } else { m }) {
+        if matches!(mode, "acceptEdits" | "auto" | "manual" | "dontAsk" | "plan") {
+            args.extend(["--permission-mode", mode]);
+        }
+    }
+    args.extend(["-p", message, "--append-system-prompt", APPEND_SYSTEM_PROMPT]);
     let timeout_ms = options.opt_n("timeoutMs").filter(|t| *t > 0.0).map(|t| t as u64).unwrap_or(FORWARD_TIMEOUT_MS);
     run_forward_cli(&claude_bin, &args, harness_session.opt_s("cwd"), timeout_ms)
 }
@@ -3775,7 +4386,12 @@ fn run_forward_cli(bin: &str, args: &[&str], cwd: Option<&str>, timeout_ms: u64)
         }
     };
     // Node leaves the child's stdin as an open pipe for the whole run; keep it until the end.
-    let stdin = child.stdin.take();
+    // Codex is the exception: `exec` with a prompt appends piped stdin to it and waits for EOF,
+    // so an open pipe hangs the turn until the timeout. Close it at once there.
+    let mut stdin = child.stdin.take();
+    if args.first() == Some(&"exec") {
+        drop(stdin.take());
+    }
     let (Some(out_pipe), Some(err_pipe)) = (child.stdout.take(), child.stderr.take()) else {
         terminate(&mut child);
         let _ = child.wait();
@@ -3884,6 +4500,8 @@ pub fn cli_session_forward_target(harness_session: &Value, options: &Value) -> O
             list_agy(dir_option(options, "brainDir", &[".gemini", "antigravity", "brain"]), 45.0 * 60_000.0, 50.0, &clock),
             options.opt_s("agyBin").map(str::to_string).or_else(|| {
                 find_agent_cli(&["agy"], &[node_join(&node_join(&node_join(&home, ".local"), "bin"), "agy")])
+                    // The app alone is enough for its own conversations.
+                    .or_else(|| Some("agy".to_string()))
             }),
             "Antigravity",
         ),
@@ -3895,6 +4513,10 @@ pub fn cli_session_forward_target(harness_session: &Value, options: &Value) -> O
     bin.map(Ok)
 }
 
+/// `codex -c` override that lets a run EdgeDock starts call EdgeDock's MCP tools without an
+/// approval prompt (a background run has nobody to answer one, and Codex cancels the call).
+pub(crate) const CODEX_EDGEDOCK_TOOLS_OK: &str = "mcp_servers.edgedock.default_tools_approval_mode=\"approve\"";
+
 /// Blocking: sends one message into a Codex / Antigravity conversation through its CLI
 /// (`codex exec resume <id> <msg>` / `agy --conversation <id> -p <msg>`).
 pub fn forward_chat_to_cli_session(harness_session: &Value, bin: &str, message: &str, options: &Value) -> Value {
@@ -3902,8 +4524,30 @@ pub fn forward_chat_to_cli_session(harness_session: &Value, bin: &str, message: 
     let raw_id = sid.strip_prefix("codex-").or_else(|| sid.strip_prefix("agy-")).unwrap_or(sid);
     let timeout_ms =
         options.opt_n("timeoutMs").filter(|t| *t > 0.0).map(|t| t as u64).unwrap_or(FORWARD_CLI_TIMEOUT_MS);
+    // Antigravity's command line keeps its own conversations and cannot open the app's: those are
+    // reached through the app, so the message also shows up in its window.
+    let home = home_base(options);
+    if harness_session.s("provider") == "antigravity"
+        && Path::new(&home).join(".gemini/antigravity/brain").join(raw_id).is_dir()
+        && options.opt_s("agyBin").is_none()
+    {
+        antigravity_hub_or_open(&home);
+        return match send_to_antigravity(&home, raw_id, message) {
+            Ok(()) => json!({ "mode": "delivered" }),
+            Err(e) => json!({ "mode": "failed", "error": e }),
+        };
+    }
+    let member_args = match harness_session.at("member") {
+        m if m.is_object() => crate::team_rules::cli_options("codex", m, m.s("sharedDir")),
+        _ => Vec::new(),
+    };
     let args: Vec<&str> = if harness_session.s("provider") == "codex" {
-        vec!["exec", "resume", "--skip-git-repo-check", "--", raw_id, message]
+        // Nobody can answer an approval prompt in this run, so let it use EdgeDock's own tools
+        // (they only talk to this board); everything else keeps the user's settings.
+        let mut args = vec!["exec", "resume", "--skip-git-repo-check", "-c", CODEX_EDGEDOCK_TOOLS_OK];
+        args.extend(member_args.iter().map(String::as_str));
+        args.extend(["--", raw_id, message]);
+        args
     } else {
         vec!["--conversation", raw_id, "-p", message]
     };
@@ -3957,11 +4601,204 @@ fn antigravity_hubs(home: &str) -> Vec<(u64, String)> {
         .into_iter()
         .filter_map(|(_, p)| {
             let v: Value = serde_json::from_str(&fs::read_to_string(p).ok()?).ok()?;
+            // The app leaves this file behind when it is killed.
+            if v.get("pid").is_some_and(|pid| !pid_alive(pid)) {
+                return None;
+            }
             let port = v.get("httpPort")?.as_u64()?;
             let token = v.get("csrfToken")?.as_str()?.to_string();
             Some((port, token))
         })
         .collect()
+}
+
+/// Whether this Mac has the Antigravity app (not just its command line).
+pub fn antigravity_app_installed() -> bool {
+    Path::new("/Applications/Antigravity.app").is_dir() || Path::new(&home_base(&Value::Null)).join("Applications/Antigravity.app").is_dir()
+}
+
+/// The running Antigravity app's service, starting the app if need be.
+fn antigravity_hub_or_open(home: &str) -> Option<(u64, String)> {
+    if let Some(hub) = antigravity_hubs(home).into_iter().next() {
+        return Some(hub);
+    }
+    // Opened behind whatever you are doing (-g): the screen stays as it is.
+    let opened = std::process::Command::new("/usr/bin/open").args(["-g", "-b", "com.google.antigravity"]).status();
+    if !opened.is_ok_and(|s| s.success()) {
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(500));
+        if let Some(hub) = antigravity_hubs(home).into_iter().next() {
+            return Some(hub);
+        }
+    }
+    None
+}
+
+/// The settings the newest message of an Antigravity conversation was sent with.
+fn agy_message_config(port: u64, token: &str, cid: &str, summary: &Value) -> Option<Value> {
+    let offset = summary.at("lastUserInputStepIndex").as_u64().unwrap_or(0);
+    let res = agy_call(port, token, "GetCascadeTrajectorySteps", &json!({ "cascadeId": cid, "stepOffset": offset }), 5)?;
+    let input = res.arr("steps").iter().find(|s| s.at("userInput").is_object())?.at("userInput").clone();
+    ["userConfig", "lastUserConfig"].iter().map(|k| input.at(k)).find(|c| !c.at("plannerConfig").s("planModel").is_empty()).cloned()
+}
+
+/// Starts a team member's conversation inside the Antigravity app and returns its board id.
+/// Err when the app can't do it (the caller may fall back to the command line).
+pub fn start_antigravity_conversation(member: &Value, folders: &[&str], prompt: &str) -> Result<String, String> {
+    let home = home_base(&Value::Null);
+    let gone = || crate::util::tr("Antigravity 没在运行", "Antigravity isn't running").to_string();
+    let (port, token) = antigravity_hub_or_open(&home).ok_or_else(gone)?;
+    // A new conversation has no settings of its own yet: start from the ones you last used.
+    let all = agy_call(port, &token, "GetAllCascadeTrajectories", &json!({}), 10).ok_or_else(gone)?;
+    let mut recent: Vec<(&String, &Value)> = all.at("trajectorySummaries").as_object().map(|m| m.iter().collect()).unwrap_or_default();
+    recent.sort_by(|a, b| b.1.s("lastUserInputTime").cmp(a.1.s("lastUserInputTime")));
+    let mut config = recent.iter().take(8).find_map(|(cid, s)| agy_message_config(port, &token, cid, s)).ok_or_else(|| {
+        crate::util::tr("请先在 Antigravity 里开过一次会话", "Start one conversation in Antigravity first").to_string()
+    })?;
+    let mut models: Vec<(String, String)> = Vec::new();
+    if let Some(list) = agy_call(port, &token, "GetCascadeModelConfigData", &json!({}), 10) {
+        for m in list.arr("clientModelConfigs") {
+            models.push((m.s("label").to_string(), m.at("modelOrAlias").s("model").to_string()));
+        }
+    }
+    crate::team_rules::apply_to_agy_config(&mut config, member, &models);
+    let uris: Vec<String> = folders.iter().map(|f| format!("file://{}", f.replace('%', "%25").replace(' ', "%20").replace('#', "%23"))).collect();
+    let started = agy_call(
+        port,
+        &token,
+        "StartCascade",
+        &json!({ "workspaceUris": uris, "source": "CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT", "trajectoryType": "CORTEX_TRAJECTORY_TYPE_CASCADE" }),
+        20,
+    )
+    .ok_or_else(|| crate::util::tr("Antigravity 没能新建会话", "Antigravity couldn't start a conversation").to_string())?;
+    let cid = started.s("cascadeId").to_string();
+    if cid.is_empty() {
+        return Err(crate::util::tr("Antigravity 没能新建会话", "Antigravity couldn't start a conversation").to_string());
+    }
+    // The app's overall setting may be "never ask", which would let a member push or touch other
+    // files unasked. This is the conversation's own setting: free inside its folders (sandboxed),
+    // asks for anything beyond. Without it the member does not start.
+    agy_call(
+        port,
+        &token,
+        "UpdateConversationAnnotations",
+        &json!({ "cascadeId": cid, "annotations": { "permissionPreset": "AGENT_PERMISSION_PRESET_DEFAULT" }, "mergeAnnotations": true }),
+        10,
+    )
+    .ok_or_else(|| crate::util::tr("没能给 Antigravity 组员设好权限，没有开始", "Couldn't set the Antigravity member's permissions, so it didn't start").to_string())?;
+    agy_call(
+        port,
+        &token,
+        "SendUserCascadeMessage",
+        &json!({ "cascadeId": cid, "items": [{ "text": prompt }], "cascadeConfig": config }),
+        20,
+    )
+    .ok_or_else(|| crate::util::tr("Antigravity 没收下任务", "Antigravity didn't take the task").to_string())?;
+    Ok(format!("agy-{cid}"))
+}
+
+/// Marks the sessions that were archived or deleted in their own app (`putAway`), so the rail
+/// drops them too; one taken out of the archive comes back. Returns whether anything changed.
+pub fn mark_put_away(state: &mut Value) -> bool {
+    mark_put_away_in(state, &home_base(&Value::Null))
+}
+
+fn mark_put_away_in(state: &mut Value, home: &str) -> bool {
+    let home = Path::new(home);
+    let names = |dir: PathBuf| -> Vec<String> {
+        fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()
+    };
+    // Codex moves the log of an archived conversation here.
+    let codex: HashSet<String> = names(home.join(".codex/archived_sessions"))
+        .iter()
+        .filter_map(|n| n.strip_suffix(".jsonl"))
+        .filter_map(|n| n.get(n.len().checked_sub(36)?..).map(str::to_string))
+        .collect();
+    // Antigravity removes the folder of a deleted one. No folders at all: not installed, unknown.
+    let agy: HashSet<String> = ["antigravity", "antigravity-cli"].iter().flat_map(|d| names(home.join(".gemini").join(d).join("brain"))).collect();
+    let mut claude: HashSet<String> = HashSet::new();
+    let root = home.join("Library/Application Support/Claude/claude-code-sessions");
+    for space in names(root.clone()).iter().flat_map(|a| names(root.join(a)).into_iter().map(|s| root.join(a).join(s)).collect::<Vec<_>>()) {
+        for file in names(space.clone()).iter().filter(|n| n.starts_with("local_") && n.ends_with(".json")) {
+            if let Some(v) = fs::read_to_string(space.join(file)).ok().and_then(|t| parse_json(&t)).filter(|v| v.t("isArchived")) {
+                claude.insert(v.s("cliSessionId").to_string());
+            }
+        }
+    }
+    let mut changed = false;
+    for a in state.arr_mut("agents").iter_mut().filter(|a| a.s("role") == "master" && a.t("sessionId")) {
+        let sid = a.s("sessionId");
+        let gone = if let Some(id) = sid.strip_prefix("codex-") {
+            codex.contains(id)
+        } else if let Some(id) = sid.strip_prefix("agy-") {
+            !agy.is_empty() && !agy.contains(id)
+        } else {
+            claude.contains(sid)
+        };
+        if gone != a.t("putAway") {
+            if gone {
+                a.set("putAway", true);
+            } else if let Some(o) = a.as_object_mut() {
+                o.remove("putAway");
+            }
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// The log of a Claude or Codex session, listed on the board or not.
+fn session_log(home: &str, sid: &str) -> Option<PathBuf> {
+    let id = sid.strip_prefix("codex-").unwrap_or(sid);
+    if let Some(p) = lock(watched_logs()).iter().find(|p| p.to_string_lossy().contains(id)) {
+        return Some(p.clone());
+    }
+    fn find(dir: &Path, id: &str, depth: u8) -> Option<PathBuf> {
+        let mut entries: Vec<PathBuf> = fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
+        entries.sort_by(|a, b| b.cmp(a));
+        let ends = format!("{id}.jsonl");
+        if let Some(p) = entries.iter().find(|p| p.to_string_lossy().ends_with(&ends)) {
+            return Some(p.clone());
+        }
+        if depth == 0 { None } else { entries.iter().filter(|p| p.is_dir()).find_map(|p| find(p, id, depth - 1)) }
+    }
+    if sid.starts_with("codex-") {
+        find(&Path::new(home).join(".codex/sessions"), id, 3)
+    } else {
+        find(&Path::new(home).join(".claude/projects"), id, 1)
+    }
+}
+
+/// How far session `sid` may go on its own right now, from its app's own record.
+pub fn session_level(sid: &str) -> crate::team_rules::Level {
+    use crate::team_rules::{claude_level, codex_level, Level};
+    let home = home_base(&Value::Null);
+    let newest_line = |path: &Path, needle: &str| -> Option<Value> {
+        let text = read_tail_text(path, 16 << 20);
+        text.lines().rev().filter(|l| l.contains(needle)).find_map(parse_json)
+    };
+    // Whatever its setting, Antigravity works inside the project without asking.
+    if sid.starts_with("agy-") {
+        return Level::Auto;
+    }
+    if sid.starts_with("codex-") {
+        let watched = session_log(&home, sid);
+        return watched
+            .and_then(|p| newest_line(&p, "\"turn_context\""))
+            .map(|v| codex_level(v.at("payload")))
+            .unwrap_or(Level::Ask);
+    }
+    if let Some(mode) = claude_desktop_permission_mode(sid) {
+        return claude_level(&mode);
+    }
+    let watched = session_log(&home, sid);
+    watched
+        .and_then(|p| newest_line(&p, "\"permissionMode\""))
+        .map(|v| claude_level(v.s("permissionMode")))
+        .unwrap_or(Level::Ask)
 }
 
 fn agy_call(port: u64, token: &str, method: &str, body: &Value, secs: u64) -> Option<Value> {
@@ -3986,13 +4823,29 @@ fn agy_tool_detail(call: &Value) -> String {
     u16_prefix(&args.to_string(), 200).to_string()
 }
 
+/// Project folders the running app named, by conversation. `conversation_summaries.db` gets a new
+/// conversation only some time later, and until then it could not join its project's crew.
+fn agy_folders() -> &'static Mutex<HashMap<String, String>> {
+    static F: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    F.get_or_init(Default::default)
+}
+
+fn agy_summary_folder(summary: &Value) -> Option<String> {
+    let uri = summary.arr("workspaces").first()?.opt_s("workspaceFolderAbsoluteUri")?.strip_prefix("file://")?.to_string();
+    let path = crate::http::percent_decode(&uri, false).trim_end_matches('/').to_string();
+    (!path.is_empty()).then_some(path)
+}
+
 /// For each running Antigravity conversation: (question it asks you, thing it waits for you to
-/// approve), read from the running app's local service. Empty when the app is not running.
-fn antigravity_live(home: &str) -> HashMap<String, (Value, Value)> {
+/// approve, tool it is running), read from the running app's local service. Empty when the app is
+/// not running. Its log only gets a step once the step is over; this has it from the start.
+fn antigravity_live(home: &str) -> HashMap<String, (Value, Value, Value)> {
     let mut out = HashMap::new();
     let Some((port, token)) = antigravity_hubs(home).into_iter().next() else { return out };
     let Some(all) = agy_call(port, &token, "GetAllCascadeTrajectories", &json!({}), 2) else { return out };
     let Some(map) = all.at("trajectorySummaries").as_object() else { return out };
+    let folders = map.iter().filter_map(|(cid, s)| Some((cid.clone(), agy_summary_folder(s)?)));
+    lock(agy_folders()).extend(folders);
     for (cid, summary) in map {
         if summary.s("status") == "CASCADE_RUN_STATUS_IDLE" || summary.s("status").is_empty() {
             continue;
@@ -4006,16 +4859,20 @@ fn antigravity_live(home: &str) -> HashMap<String, (Value, Value)> {
         let steps = res.arr("steps");
         let mut question = Value::Null;
         let mut approval = Value::Null;
+        let mut activity = Value::Null;
         for (i, step) in steps.iter().enumerate() {
             let status = step.s("status");
             if !matches!(status, "CORTEX_STEP_STATUS_WAITING" | "CORTEX_STEP_STATUS_PENDING" | "CORTEX_STEP_STATUS_RUNNING") {
                 continue;
             }
             let call = step.at("metadata").at("toolCall");
+            let args = call.opt_s("argumentsJson").and_then(parse_json).unwrap_or(Value::Null);
+            if let Some(text) = describe_agy_call(call.s("name"), &args) {
+                activity = json!({ "text": text, "at": step.at("metadata").at("createdAt").clone() });
+            }
             if step.s("type") == "CORTEX_STEP_TYPE_ASK_QUESTION" {
                 let mut entries = step.at("askQuestion").arr("questions").to_vec();
                 if entries.is_empty() {
-                    let args = call.opt_s("argumentsJson").and_then(parse_json).unwrap_or(Value::Null);
                     entries = args.arr("questions").to_vec();
                 }
                 let questions: Vec<Value> = entries
@@ -4053,10 +4910,21 @@ fn antigravity_live(home: &str) -> HashMap<String, (Value, Value)> {
                     "detail": agy_tool_detail(call),
                     "since": step.at("metadata").at("createdAt").clone(),
                 });
+                // The app's own permission card, which can be answered from here as well.
+                if step.at("requestedInteraction").at("permission").is_object() {
+                    approval.set("id", format!("agy:{cid}:{}:{}", summary.s("trajectoryId"), offset + i as u64));
+                    // Uncut, to judge who may answer it.
+                    let full = ["CommandLine", "TargetFile", "AbsolutePath"].iter().find_map(|k| args.opt_s(k)).unwrap_or("");
+                    approval.set("fullDetail", full);
+                    let resource = step.at("requestedInteraction").at("permission").at("resource");
+                    if resource.s("action") == "mcp" {
+                        approval.set("mcp", format!("{}#{}", resource.s("target"), args.at("Arguments").s("action")));
+                    }
+                }
             }
         }
-        if question.is_object() || approval.is_object() {
-            out.insert(cid.clone(), (question, approval));
+        if question.is_object() || approval.is_object() || activity.is_object() {
+            out.insert(cid.clone(), (question, approval, activity));
         }
     }
     out
@@ -4105,6 +4973,34 @@ pub fn answer_antigravity_question(pending: &Value, answers: &Value, options: &V
     }
 }
 
+/// Answers an Antigravity permission card. `id` is the one `antigravity_live` gave it. "Allow"
+/// covers this one request, nothing after it.
+pub fn answer_antigravity_permission(id: &str, allow: bool) -> Result<(), String> {
+    let parts: Vec<&str> = id.split(':').collect();
+    let (["agy", conversation, trajectory, step], Some((port, token))) =
+        (parts.as_slice(), antigravity_hubs(&home_base(&Value::Null)).into_iter().next())
+    else {
+        return Err(crate::util::tr("Antigravity 没在运行", "Antigravity isn't running").to_string());
+    };
+    let step: u64 = step.parse().map_err(|_| "bad id".to_string())?;
+    let mut permission = json!({ "allow": allow });
+    if allow {
+        permission.set("scope", "PERMISSION_SCOPE_ONCE");
+    }
+    let body = json!({
+        "cascadeId": conversation,
+        "interaction": { "trajectoryId": trajectory, "stepIndex": step, "permission": permission },
+    });
+    agy_call(port, &token, "HandleCascadeUserInteraction", &body, 10)
+        .map(|_| ())
+        .ok_or_else(|| crate::util::tr("这个请求已经在 Antigravity 里处理过了", "This request was already answered in Antigravity").to_string())
+}
+
+/// Whether an Antigravity conversation on the board is working (its log lags behind it).
+pub fn antigravity_busy(state: &Value) -> bool {
+    state.arr("harnessSessions").iter().any(|s| s.s("provider") == "antigravity" && s.s("status") != "idle")
+}
+
 /// Whether `path` is one of the files a session on the board is showing (the only files the
 /// board may open or serve).
 pub fn is_shown_file(state: &Value, path: &str) -> bool {
@@ -4144,7 +5040,14 @@ pub fn deliver_mid_task(harness_session: &Value, message: &str, options: &Value)
             .to_string(),
         });
     }
-    let hubs = antigravity_hubs(&home);
+    send_to_antigravity(&home, raw_id, message).map(|_| {
+        crate::util::tr("已交给 Antigravity，按它自己的设置处理（排队或在当前任务里补发）。", "Handed to Antigravity; it'll queue it or steer the current task per its own settings.").to_string()
+    })
+}
+
+/// Puts a message into a conversation of the running Antigravity app, the way its own box does.
+fn send_to_antigravity(home: &str, raw_id: &str, message: &str) -> Result<(), String> {
+    let hubs = antigravity_hubs(home);
     if hubs.is_empty() {
         return Err(crate::util::tr("Antigravity 没在运行", "Antigravity isn't running").to_string());
     }
@@ -4153,7 +5056,7 @@ pub fn deliver_mid_task(harness_session: &Value, message: &str, options: &Value)
     for (port, token) in hubs {
         let url = format!("http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage");
         match ureq::post(&url).set("x-codeium-csrf-token", &token).timeout(Duration::from_secs(20)).send_json(body.clone()) {
-            Ok(_) => return Ok(crate::util::tr("已交给 Antigravity，按它自己的设置处理（排队或在当前任务里补发）。", "Handed to Antigravity; it'll queue it or steer the current task per its own settings.").to_string()),
+            Ok(_) => return Ok(()),
             Err(ureq::Error::Status(code, resp)) => {
                 last = format!("{code} {}", u16_prefix(&resp.into_string().unwrap_or_default(), 200));
             }
@@ -4210,6 +5113,89 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_busy_session_does_not_push_out_the_chat_of_a_quiet_one() {
+        let msg = |sid: &str, n: usize| json!({"sessionId": sid, "content": n});
+        let mut all: Vec<Value> = (0..6).map(|n| msg("quiet", n)).collect();
+        all.extend((0..200).map(|n| msg("busy", n)));
+        trim_messages(&mut all);
+        assert_eq!(all.len(), 120);
+        assert_eq!(all.iter().filter(|m| m.s("sessionId") == "quiet").count(), 6);
+        assert_eq!(all.last().unwrap().at("content"), &json!(199));
+        // Many sessions: each keeps its latest ones.
+        let mut many: Vec<Value> = (0..20).flat_map(|n| (0..12).map(move |s| (s, n))).map(|(s, n)| msg(&format!("s{s}"), n)).collect();
+        trim_messages(&mut many);
+        assert_eq!(many.len(), 12 * 16);
+        assert_eq!(many[0].at("content"), &json!(4));
+    }
+
+    #[test]
+    fn antigravity_names_the_project_folder_of_a_conversation() {
+        let s = json!({"workspaces": [{"workspaceFolderAbsoluteUri": "file:///Users/dev/%E5%87%80%E5%8C%96%20x/"}]});
+        assert_eq!(agy_summary_folder(&s).as_deref(), Some("/Users/dev/净化 x"));
+        assert_eq!(agy_summary_folder(&json!({"workspaces": []})), None);
+        assert_eq!(agy_summary_folder(&json!({})), None);
+    }
+
+    #[test]
+    fn a_claude_session_that_exits_is_read_once_more_and_shown_idle() {
+        let home = TempDir::new("exit");
+        let sid = "2783672c-6895-4541-80f8-27246efbaae3";
+        let meta = format!(".claude/sessions/{}.json", std::process::id());
+        let line = |role: &str, id: &str, text: &str| {
+            json!({"type": role, "uuid": id, "timestamp": crate::util::now_iso(), "sessionId": sid,
+                   "message": {"role": role, "content": [{"type": "text", "text": text}]}}).to_string()
+        };
+        let log = format!(".claude/projects/p/{sid}.jsonl");
+        let asked = line("user", "u1", "please run the long job");
+        home.write(&log, format!("{asked}\n"));
+        home.write(&meta, json!({"pid": std::process::id(), "sessionId": sid, "cwd": "/Users/dev/p", "name": "job", "status": "busy", "updatedAt": now_ms()}).to_string());
+        let opts = json!({ "sessionsDir": home.path(".claude/sessions"), "projectsDir": home.path(".claude/projects"), "autoCreateTracks": true });
+        let mut store = Store::in_memory(json!({"agents": [], "tracks": [], "tasks": [], "epics": [], "masterMessages": []}));
+        sync_harness_session_into_store(&mut store, &opts);
+        assert_eq!(store.state.arr("tracks")[0].at("harnessSession").s("status"), "busy");
+        // It answers and exits between two looks.
+        home.write(&log, format!("{asked}\n{}\n", line("assistant", "a1", "All finished.")));
+        fs::remove_file(home.path(&meta)).unwrap();
+        // Another session is still there.
+        home.write(".claude/sessions/9.json", json!({"pid": std::process::id(), "sessionId": "other", "cwd": "/Users/dev/q", "status": "idle", "updatedAt": now_ms()}).to_string());
+        for _ in 0..2 {
+            sync_harness_session_into_store(&mut store, &opts);
+            let track = store.state.arr("tracks").iter().find(|t| t.s("sessionId") == sid).unwrap();
+            assert_eq!(track.at("harnessSession").s("status"), "idle");
+            assert!(!track.at("harnessSession").t("alive"));
+            assert!(store.state.arr("masterMessages").iter().any(|m| m.s("content") == "All finished."));
+            let agent = store.state.arr("agents").iter().find(|a| a.s("sessionId") == sid).unwrap();
+            assert_eq!(agent.s("status"), "idle");
+        }
+        assert!(just_closed_claude(&store.state, &[], &opts, &Clock::real()).iter().all(|s| s.session_id != sid), "only once");
+    }
+
+    #[test]
+    fn sessions_archived_or_deleted_in_their_app_leave_the_rail_and_can_come_back() {
+        let home = TempDir::new("away");
+        let gone = "01a29d8a-6561-7ce2-8907-cf0d5193ef26";
+        home.write(&format!(".codex/archived_sessions/rollout-2026-12-22T22-37-02-{gone}.jsonl"), "{}");
+        home.mkdir(".gemini/antigravity/brain/kept");
+        let entry = "Library/Application Support/Claude/claude-code-sessions/a/b/local_1.json";
+        home.write(entry, r#"{"cliSessionId":"c1","isArchived":true}"#);
+        let sids = [format!("codex-{gone}"), "codex-other".into(), "agy-kept".into(), "agy-deleted".into(), "c1".into(), "c2".into()];
+        let agents: Vec<Value> = sids.iter().map(|s| json!({"role": "master", "sessionId": s})).collect();
+        let mut state = json!({ "agents": agents });
+        let away = |s: &Value| -> Vec<bool> { s.arr("agents").iter().map(|a| a.t("putAway")).collect() };
+        let root = home.path("");
+        assert!(mark_put_away_in(&mut state, &root));
+        assert_eq!(away(&state), [true, false, false, true, true, false]);
+        assert!(!mark_put_away_in(&mut state, &root), "nothing new");
+        home.write(entry, r#"{"cliSessionId":"c1","isArchived":false}"#);
+        assert!(mark_put_away_in(&mut state, &root));
+        assert!(!away(&state)[4]);
+        // Without Antigravity's folder nothing is known about its conversations.
+        fs::remove_dir_all(home.path(".gemini")).unwrap();
+        mark_put_away_in(&mut state, &root);
+        assert!(!away(&state)[3]);
     }
 
     fn set_mtime(path: &Path, t: SystemTime) {
@@ -4422,7 +5408,7 @@ mod tests {
         body.push_str(&json!({"uuid":"old","timestamp":"2026-12-07T00:00:00Z","message":{"role":"user","content":"OLD PROMPT"}}).to_string());
         body.push('\n');
         let filler = json!({"uuid":"f","message":{"role":"assistant","content":[{"type":"tool_use","name":"Read","input":{"pad":"x".repeat(1000)}}]}}).to_string();
-        while body.len() < 800 * 1024 {
+        while body.len() < 6 * 1024 * 1024 {
             body.push_str(&filler);
             body.push('\n');
         }
@@ -4433,6 +5419,65 @@ mod tests {
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].content, "NEW PROMPT");
         assert_eq!(read_tail_text(Path::new(&path), MAX_TAIL_BYTES).len(), MAX_TAIL_BYTES as usize);
+    }
+
+    #[test]
+    fn bulky_entries_do_not_push_the_conversation_out() {
+        let tmp = TempDir::new("bulky");
+        let line = |v: Value| v.to_string() + "\n";
+        let shot = |id: &str| {
+            line(json!({"type":"user","uuid":id,"message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"t","content":[{"type":"image","source":{"type":"base64","data":"A".repeat(900 * 1024)}}]}]}}))
+        };
+        let mut body = line(json!({"type":"user","uuid":"p1","timestamp":"2026-12-07T00:00:00Z","message":{"role":"user","content":"fix it"}}));
+        body += &line(json!({"type":"assistant","uuid":"a1","parentUuid":"p1","message":{"role":"assistant","id":"m1","content":[
+            {"type":"tool_use","id":"t","name":"mcp__ccd_turn__update_plan","input":{"items":[{"content":"look","status":"in_progress"},{"content":"fix","status":"pending"}]}}]}}));
+        for n in 0..3 {
+            body += &shot(&format!("s{n}"));
+        }
+        let path = tmp.write("b.jsonl", body);
+        assert_eq!(conclusion_messages(&path, 16)[0].content, "fix it");
+        // Appended entries build on what was already read.
+        let mut f = fs::File::options().append(true).open(&path).unwrap();
+        use std::io::Write;
+        f.write_all(line(json!({"type":"assistant","uuid":"a2","message":{"role":"assistant","id":"m2","content":[
+            {"type":"tool_use","id":"t2","name":"mcp__ccd_turn__update_plan","input":{"advance":true}}]}})).as_bytes()).unwrap();
+        drop(f);
+        assert_eq!(
+            extract_plan_from_claude_jsonl(&path).at("steps").to_string(),
+            r#"[{"title":"look","status":"done"},{"title":"fix","status":"running"}]"#
+        );
+    }
+
+    #[test]
+    fn a_rewound_branch_is_left_out_and_answers_are_kept() {
+        let raw = [
+            json!({"type":"user","uuid":"p1","message":{"role":"user","content":"plan it"}}),
+            json!({"type":"assistant","uuid":"a1","parentUuid":"p1","message":{"role":"assistant","id":"m1","content":[{"type":"text","text":"Here is what I understood"}]}}),
+            json!({"type":"assistant","uuid":"a2","parentUuid":"a1","message":{"role":"assistant","id":"m1","content":[{"type":"tool_use","id":"q","name":"AskUserQuestion","input":{"questions":[{"question":"Which?"}]}}]}}),
+            json!({"type":"user","uuid":"r1","parentUuid":"a2","toolUseResult":{"answers":{"Which?":"Both"}},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"q","content":"x"}]}}),
+            json!({"type":"assistant","uuid":"a3","parentUuid":"r1","message":{"role":"assistant","id":"m2","content":[{"type":"text","text":"Start?"}]}}),
+            json!({"type":"user","uuid":"p2","parentUuid":"a3","message":{"role":"user","content":"yes"}}),
+            json!({"type":"assistant","uuid":"a4","parentUuid":"p2","message":{"role":"assistant","id":"m3","content":[{"type":"text","text":"reading"}]}}),
+            json!({"type":"user","uuid":"p3","parentUuid":"a3","message":{"role":"user","content":"something else"}}),
+            json!({"type":"user","uuid":"c1","parentUuid":"p3","message":{"role":"user","content":"This session is being continued from a previous conversation that ran out of context. The summary"}}),
+        ]
+        .iter()
+        .map(|v| slim_claude_entry(v).unwrap().to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+        let msg = |t: &str| Msg { external_id: t.into(), role: "user", kind: None, content: t.into(), timestamp: Some(json!(t)) };
+        let shown = recent_files(
+            vec![json!({"path":"/old","at":"2026-12-01T00:00:00Z"}), json!({"path":"/new","at":"2026-12-09T00:00:00Z"})],
+            &[msg("2026-12-08T00:00:00Z")],
+        );
+        assert_eq!(shown.iter().map(|f| f.s("path")).collect::<Vec<_>>(), ["/new"]);
+
+        let tail = parse_claude_tail(&raw);
+        let texts: Vec<&str> = tail.conclusions.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(texts, ["plan it", "Here is what I understood", "Which?\n→ Both", "Start?", "something else"]);
+        assert_eq!(tail.rewound, ["claude-u:p2", "claude-a:m3"]);
+        assert!(tail.question.is_null());
     }
 
     #[test]
@@ -4674,10 +5719,19 @@ mod tests {
         let contents: Vec<&str> = store.state.arr("masterMessages").iter().map(|m| m.s("content")).collect();
         assert_eq!(contents, ["Beta final conclusion", "Alpha final conclusion", "Alpha follow-up"]);
 
-        // No sessions at all → not synced, state untouched.
+        // Both exited: read once more and shown as closed, nothing said is lost.
         let empty = tmp.mkdir("empty-sessions");
-        let res = sync_harness_session_into_store(&mut store, &json!({"sessionsDir": empty, "projectsDir": proj}));
+        let gone = json!({"sessionsDir": empty, "projectsDir": proj});
+        assert_eq!(sync_harness_session_into_store(&mut store, &gone).at("count"), &json!(2));
+        assert!(store.state.arr("tracks").iter().all(|t| t.at("harnessSession").s("status") == "idle" && !t.at("harnessSession").t("alive")));
+        // (An earlier answer of the same round gives way to the newest one, as on any tick.)
+        let contents: Vec<&str> = store.state.arr("masterMessages").iter().map(|m| m.s("content")).collect();
+        assert_eq!(contents, ["Beta final conclusion", "Alpha follow-up"]);
+        // After that there are no sessions at all → not synced, state untouched.
+        let settled = store.state.to_string();
+        let res = sync_harness_session_into_store(&mut store, &gone);
         assert_eq!(res.to_string(), r#"{"synced":false,"changed":false,"count":0}"#);
+        assert_eq!(store.state.to_string(), settled);
     }
 
     fn discovery_fixture(tmp: &TempDir) -> Value {
@@ -5102,6 +6156,16 @@ mod tests {
         let tail = parse_claude_tail(&raw);
         let texts: Vec<&str> = tail.conclusions.iter().map(|m| m.content.as_str()).collect();
         assert_eq!(texts, ["修一下侧栏", "侧栏已修好"]);
+    }
+
+    #[test]
+    fn codex_and_antigravity_calls_read_in_plain_words() {
+        let codex = |v: Value| describe_codex_call(&v);
+        assert_eq!(codex(json!({"type":"custom_tool_call","name":"exec","input":"text(await tools.exec_command({cmd:\"npm test\", workdir:\"/x\"}))"})).unwrap(), "运行：npm test");
+        assert_eq!(codex(json!({"type":"function_call","name":"js","arguments":"{\"code\":\"x\",\"title\":\"打开网页\"}"})).unwrap(), "打开网页");
+        assert_eq!(codex(json!({"type":"function_call","name":"wait","arguments":"{}"})), None);
+        assert_eq!(describe_agy_call("read_file", &json!({"Path":"\"/a/b.ts\""})).unwrap(), "读取 b.ts");
+        assert_eq!(describe_agy_call("update_steps", &json!({})), None);
     }
 
     #[test]
