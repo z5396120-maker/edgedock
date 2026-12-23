@@ -1,6 +1,6 @@
 [package]
 name = "edgedock"
-version = "2.2.0"
+version = "2.3.0"
 edition = "2021"
 license = "MIT"
 description = "EdgeDock backend: HTTP/SSE server, stdio MCP server and CLI in one binary."
