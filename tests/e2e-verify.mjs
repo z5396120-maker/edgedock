@@ -569,18 +569,21 @@ describe('EdgeDock E2E Verification (Isolated Port 3469)', () => {
 
       const listRes = await rpc('tools/list', {});
       const toolNames = listRes.result.tools.map((t) => t.name);
-      assert.equal(toolNames.length, 5);
+      assert.equal(toolNames.length, 7);
       for (const expected of [
         'edgedock_start_plan',
         'edgedock_update',
         'edgedock_fork_plan',
         'edgedock_state',
         'edgedock_bus',
+        'edgedock_team',
+        'edgedock_crew',
       ]) {
         assert.ok(toolNames.includes(expected), `Missing tool ${expected}`);
       }
       const toolsJsonLen = JSON.stringify(listRes.result.tools).length;
-      assert.ok(toolsJsonLen < 3200, `Expected slimmed tools schema < 3200 chars, got ${toolsJsonLen}`);
+      // Every session pays for this text; teams and crews (2.1) brought it to about 5,100.
+      assert.ok(toolsJsonLen < 5300, `Expected slimmed tools schema < 5300 chars, got ${toolsJsonLen}`);
 
       // 9a. Solo-Master plan: zero fake Atlas/Nova/Pixel/Mint/Spark placeholders
       const soloRes = await rpc('tools/call', {
