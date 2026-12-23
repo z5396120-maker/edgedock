@@ -23,7 +23,7 @@ Once you run three or five agents, the slow part is often no longer them. It is 
 - **It is not another coding agent**, and it does not replace your tools. Keep using the apps you have; EdgeDock finds their sessions on its own.
 - **It is for** people who keep several AI coding sessions open, or use more than one vendor's agent.
 
-[Get it for Mac](#get-it-mac) · Before installing, see [which settings it changes](#what-connect-changes) and [how to undo it](#removing-edgedock)
+[Get it for Mac](#get-it-mac) · Before installing, see [which settings it changes](#what-connect-changes) and [how to undo it](#removing-edgedock) · Tried it? [Tell me what to improve](#tell-me-what-to-improve)
 
 <p align="center">
   <img src="docs/media/en/01-rail.png" alt="EdgeDock's rail at the right edge of the screen, next to a code editor" width="900" />
@@ -108,6 +108,16 @@ The hooks, the status line and the MCP server all run the program inside the app
 3. To delete the data, remove `~/Library/Application Support/EdgeDock`.
 
 To pause it, just quit EdgeDock: with the board closed, the hooks step aside at once and the apps ask you as usual.
+
+## Tell me what to improve
+
+EdgeDock is still young, and what you say decides what gets fixed next. **[Leave a comment](https://github.com/z5396120-maker/edgedock/issues/new)**: a sentence or two is enough, in English or Chinese. For example:
+
+- How many sessions do you run at once, and what is the most annoying part?
+- What didn't work, or confused you? Your EdgeDock and macOS versions help.
+- What do you wish it could do?
+
+You need a GitHub account, and comments are public, so please cover private code or project names in screenshots.
 
 ## Build from source
 
