@@ -149,6 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         setupWindows()
         startHitTestTimer()
         startOutsideClickMonitor()
+        startUpdateReminder()
 
         ensureBackendRunning { [weak self] in
             DispatchQueue.main.async {
@@ -162,6 +163,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 }
             }
         }
+    }
+
+    // MARK: - New version reminder
+
+    private let updates = UpdateChecker(current: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0")
+    private var updateTimer: Timer?
+    private var updateItem: NSMenuItem?
+    private var skipUpdateItem: NSMenuItem?
+    private var updateSeparator: NSMenuItem?
+    private var updateReminderItem: NSMenuItem?
+    private var updateDot: NSView?
+
+    /// Looks for a newer release once a day. It shows as a dot on the menu bar icon and a line
+    /// in its menu, never as a window. Only for the installed app, not a development build.
+    private func startUpdateReminder() {
+        showPendingUpdate()
+        guard isBundled else { return }
+        let look = { [weak self] in
+            self?.updates.checkIfDue { self?.showPendingUpdate() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { look() }
+        updateTimer = Timer.scheduledTimer(withTimeInterval: 60 * 60, repeats: true) { _ in look() }
+    }
+
+    private func showPendingUpdate() {
+        let version = updates.pending
+        updateItem?.title = L("有新版本 \(version ?? "") · 去下载", "Version \(version ?? "") is available · Download")
+        for item in [updateItem, skipUpdateItem, updateSeparator] { item?.isHidden = version == nil }
+        updateDot?.isHidden = version == nil
+        statusItem.button?.toolTip = version.map { L("EdgeDock 有新版本 \($0)", "EdgeDock \($0) is available") }
+        updateReminderItem?.state = updates.enabled ? .on : .off
+    }
+
+    @objc private func openUpdatePage() {
+        if let version = updates.pending { NSWorkspace.shared.open(UpdateChecker.page(for: version)) }
+    }
+
+    @objc private func skipUpdate() {
+        if let version = updates.pending { updates.skip(version) }
+        showPendingUpdate()
+    }
+
+    @objc private func toggleUpdateReminder() {
+        updates.enabled.toggle()
+        showPendingUpdate()
+        updates.checkIfDue { [weak self] in self?.showPendingUpdate() }
     }
 
     // MARK: - Hooking up the AI tools
@@ -332,7 +379,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             button.toolTip = "EdgeDock"
         }
 
+        if let button = statusItem.button {
+            let dot = NSView(frame: NSRect(x: button.bounds.maxX - 9, y: button.isFlipped ? 3 : button.bounds.maxY - 9, width: 6, height: 6))
+            dot.autoresizingMask = [.minXMargin]
+            dot.wantsLayer = true
+            dot.layer?.backgroundColor = NSColor.systemOrange.cgColor
+            dot.layer?.cornerRadius = 3
+            button.addSubview(dot)
+            updateDot = dot
+        }
+
         let menu = NSMenu()
+        let update = NSMenuItem(title: "", action: #selector(openUpdatePage), keyEquivalent: "")
+        let skip = NSMenuItem(title: L("跳过这个版本", "Skip This Version"), action: #selector(skipUpdate), keyEquivalent: "")
+        let line = NSMenuItem.separator()
+        for item in [update, skip, line] { menu.addItem(item) }
+        (updateItem, skipUpdateItem, updateSeparator) = (update, skip, line)
         menu.addItem(NSMenuItem(title: L("显示 / 隐藏窗口", "Show / Hide Window"), action: #selector(toggleVisibility), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: L("贴边悬浮窗", "Dock to Edge"), action: #selector(switchToDock), keyEquivalent: ""))
@@ -349,6 +411,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         // menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: L("在浏览器中打开", "Open in Browser"), action: #selector(openInBrowser), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: L("接入 AI 编程工具…", "Connect AI Coding Tools…"), action: #selector(connectTools), keyEquivalent: ""))
+        let remind = NSMenuItem(title: L("有新版本时提醒", "Remind Me of New Versions"), action: #selector(toggleUpdateReminder), keyEquivalent: "")
+        menu.addItem(remind)
+        updateReminderItem = remind
         menu.addItem(NSMenuItem(title: L("退出 EdgeDock", "Quit EdgeDock"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
     }

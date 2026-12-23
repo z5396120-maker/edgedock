@@ -55,6 +55,7 @@ swiftc -O -parse-as-library -target arm64-apple-macos13.0 \
   -framework Speech \
   "$ROOT_DIR/macos/EdgeDockApp.swift" \
   "$ROOT_DIR/macos/VoiceInput.swift" \
+  "$ROOT_DIR/macos/UpdateChecker.swift" \
   -o "$MACOS_DIR/EdgeDockApp"
 
 EXTRA_PLIST=""

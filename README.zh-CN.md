@@ -93,6 +93,8 @@ Claude 做完一轮并附带「下一步」建议时，输入框会用灰字显�
 
 看板运行在 `http://127.0.0.1:3456/`（被占用时自动换一个空闲端口），只接受它自己的页面和本机工具的请求。数据保存在 `~/Library/Application Support/EdgeDock`。
 
+有新版本时，菜单栏图标上会出现一个小圆点，点开菜单可以去下载，也可以跳过这个版本。EdgeDock 每天最多向 GitHub 查一次最新版本号，不发送你的任何信息，也不会自动下载；可以在菜单里关掉「有新版本时提醒」。
+
 ### 「一键接入」改了什么
 
 - **Claude Code**：在 `~/.claude.json` 登记 `edgedock` MCP 服务；在 `~/.claude/settings.json` 加一个状态栏（用来读官方额度）和一个 `PermissionRequest` 钩子；在 `~/.claude/CLAUDE.md` 加一小段协作规则。

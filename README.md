@@ -93,6 +93,8 @@ No Node, Rust or terminal needed.
 
 The board runs at `http://127.0.0.1:3456/` (another free port if that one is taken) and only answers its own page and local tools. Data stays in `~/Library/Application Support/EdgeDock`.
 
+When a new version is out, a small dot appears on the menu bar icon; its menu takes you to the download or skips that version. EdgeDock asks GitHub for the latest version number at most once a day. It sends nothing about you and downloads nothing by itself. Turn it off with **Remind Me of New Versions** in the menu.
+
 ### What "Connect" changes
 
 - **Claude Code**: registers the `edgedock` MCP server in `~/.claude.json`, adds a status line (for the official quota) and a `PermissionRequest` hook in `~/.claude/settings.json`, and adds a short rules block to `~/.claude/CLAUDE.md`.
