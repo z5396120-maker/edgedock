@@ -474,6 +474,21 @@ html .bookmark-dock-root.left .dock-tab-pin { left: auto; right: 2px; transform:
 }
 
 /* Voice input: a round mic beside send, red and breathing while it listens. */
+/* The key that fills in the greyed suggestion. */
+html .bookmark-dock-root .composer-input-row button.dock-suggest-tab {
+  flex: none;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--g-line, var(--border));
+  border-radius: 6px;
+  background: var(--g-fill-hover);
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+html .bookmark-dock-root .composer-input-row button.dock-suggest-tab:hover { color: var(--text); }
+
 html .bookmark-dock-root .composer-input-row button.dock-voice-btn {
   flex: none;
   width: 30px;

@@ -103,6 +103,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var statusItem: NSStatusItem!
     private var backendProcess: Process?
     private var hitTestTimer: Timer?
+    private var outsideClickMonitor: Any?
+    /// The button went down on another app's window or the desktop while a bookmark was open.
+    private var pressedOutside = false
     private var watchdogTimer: DispatchSourceTimer?
     private let watchdogQueue = DispatchQueue(label: "com.edgedock.studio.watchdog")
     private var watchdogMisses = 0
@@ -145,6 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         setupWebView()
         setupWindows()
         startHitTestTimer()
+        startOutsideClickMonitor()
 
         ensureBackendRunning { [weak self] in
             DispatchQueue.main.async {
@@ -278,6 +282,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     func applicationWillTerminate(_ notification: Notification) {
         hitTestTimer?.invalidate()
         hitTestTimer = nil
+        if let monitor = outsideClickMonitor { NSEvent.removeMonitor(monitor) }
+        outsideClickMonitor = nil
         watchdogTimer?.cancel()
         watchdogTimer = nil
         if let proc = backendProcess, proc.isRunning {
@@ -457,6 +463,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         hitTestTimer = timer
     }
 
+    /// Clicking anywhere else puts the open bookmark back. Global monitors only see clicks that
+    /// went to other apps.
+    private func startOutsideClickMonitor() {
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown]
+        ) { [weak self] event in
+            guard let self else { return }
+            let open = self.currentLayoutMode == "dock" && self.currentDockState == "expanded" && !self.currentHasModal
+            // A click just as the pointer arrives can still fall through what is drawn here.
+            let outside = open && !self.isOverDrawnArea(NSEvent.mouseLocation) && Self.isAppArea(at: NSEvent.mouseLocation)
+            switch event.type {
+            case .leftMouseDown:
+                self.pressedOutside = outside
+            case .leftMouseUp:
+                // On release, so a file dragged over from another app can still be dropped here.
+                if self.pressedOutside && open && !self.isOverDrawnArea(NSEvent.mouseLocation) { self.reportOutsideClick() }
+                self.pressedOutside = false
+            default:
+                if outside { self.reportOutsideClick() }
+            }
+        }
+    }
+
+    private func reportOutsideClick() {
+        webView.evaluateJavaScript("window.__edgedockOutsideClick && window.__edgedockOutsideClick()", completionHandler: nil)
+    }
+
+    /// Whether a click here lands on an app window, the desktop or the Dock. The menu bar, menus
+    /// and input-method candidates sit above those, and picking a word while typing in the chat
+    /// box must not close it.
+    private static func isAppArea(at point: NSPoint) -> Bool {
+        let number = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
+        guard number > 0,
+              let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(number)) as? [[String: Any]],
+              let layer = info.first?[kCGWindowLayer as String] as? Int
+        else { return true }
+        return layer <= Int(CGWindowLevelForKey(.dockWindow))
+    }
+
     private func activeInteractiveScreenRect() -> NSRect {
         let frame = floatingPanel.frame
         if currentHasModal || currentDockState == "expanded" {
@@ -472,6 +517,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let w: CGFloat = min(360, frame.width)
         let x = currentDockSide == "left" ? frame.minX : (frame.maxX - w)
         return NSRect(x: x, y: frame.minY, width: w, height: frame.height)
+    }
+
+    private func isOverDrawnArea(_ point: NSPoint) -> Bool {
+        let frame = floatingPanel.frame
+        return currentRects.contains { r in
+            NSRect(x: frame.minX + r.minX, y: frame.maxY - r.maxY, width: r.width, height: r.height)
+                .insetBy(dx: -6, dy: -6)
+                .contains(point)
+        }
     }
 
     private func updateClickThrough() {
@@ -498,12 +552,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             inside = activeInteractiveScreenRect().contains(mouse)
         } else {
             // Only what is drawn takes clicks; the rest of the window is see-through.
-            let frame = floatingPanel.frame
-            inside = currentRects.contains { r in
-                NSRect(x: frame.minX + r.minX, y: frame.maxY - r.maxY, width: r.width, height: r.height)
-                    .insetBy(dx: -6, dy: -6)
-                    .contains(mouse)
-            }
+            inside = isOverDrawnArea(mouse)
         }
         let shouldIgnore = !inside
         if floatingPanel.ignoresMouseEvents != shouldIgnore {

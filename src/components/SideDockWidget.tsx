@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom';
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { api } from '../api';
 import { LinkMenu, MessageText, type LinkAction } from './MessageText';
 import { QuestionCard } from './QuestionCard';
@@ -747,11 +747,6 @@ export function SideDockWidget({
     setShowSubs(false);
   }, [openMasterNonce, targetMaster]);
 
-  // Another conversation opens at its latest message.
-  useEffect(() => {
-    chatAtBottom.current = true;
-  }, [selectedMasterId]);
-
   useEffect(() => {
     if (dockState === 'expanded' && masterChatOpen && chatAtBottom.current) {
       chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -772,6 +767,15 @@ export function SideDockWidget({
   const selectedMaster =
     targetMaster || effectiveMasters.find((m) => m.id === selectedMasterId) || effectiveMasters[0] || null;
   const master = selectedMaster;
+  // Switching conversations while the panel is open: the new one shows its latest message and
+  // none of what was opened or scrolled in the previous one.
+  const shownMasterId = selectedMaster?.id ?? null;
+  useLayoutEffect(() => {
+    chatAtBottom.current = true;
+    setTeamFormOpen(false);
+    chatEndRef.current?.scrollIntoView({ block: 'nearest' });
+    document.querySelector('.bookmark-popover .chat-fold-area')?.scrollTo({ top: 0 });
+  }, [shownMasterId]);
   const subAgents = agents.filter((a) => a.role === 'sub');
 
   const unresolved = notifications.filter((n) => !n.resolved);
@@ -1294,11 +1298,23 @@ export function SideDockWidget({
   const openMasterId =
     dockState === 'expanded' && effectiveBookmark?.kind === 'master' ? selectedMaster?.id ?? null : null;
 
+  // The member a crew's bookmark opens on: whoever waits on you, else the newest.
+  const crewLeadOf = (crew: Agent[]) =>
+    crew.find((x) => ['alert', 'error'].includes(tabState(x).tone)) ||
+    [...crew].sort((a, b) => lastActive(b) - lastActive(a))[0];
+
+  // With a panel open, resting the pointer on another bookmark switches to it. The click people
+  // still make out of habit then keeps it open instead of closing what just appeared.
+  const hoverOpened = useRef<string | null>(null);
   const toggleBookmark = (masterId: string) => {
     if (openMasterId === masterId) {
-      closePopover();
+      if (hoverOpened.current === masterId) hoverOpened.current = null;
+      else closePopover();
       return;
     }
+    showBookmark(masterId);
+  };
+  const showBookmark = (masterId: string) => {
     setSelectedMasterId(masterId);
     setShowHistoryStages(false);
     setShowSteps(true);
@@ -1308,6 +1324,24 @@ export function SideDockWidget({
     onChangeDockState('expanded');
     if (!masterChatOpen) onToggleMasterChat();
   };
+
+  const hoverSwitch = useRef<(tab: string) => void>(() => undefined);
+  hoverSwitch.current = (tab) => {
+    const rep = masterAgents.find((m) => m.id === tab);
+    if (!openMasterId || !rep || !railIds.includes(tab) || railMenu || railDrag || voice.on) return;
+    const group = crewOfRep.get(tab) || [rep];
+    if (group.some((m) => m.id === openMasterId)) return;
+    const target = crewLeadOf(group).id;
+    hoverOpened.current = target;
+    showBookmark(target);
+  };
+  useEffect(() => {
+    hoverOpened.current = null;
+    if (!hoveredTab) return;
+    // Long enough that bookmarks crossed on the way to the panel do not flip it.
+    const t = window.setTimeout(() => hoverSwitch.current(hoveredTab), 180);
+    return () => window.clearTimeout(t);
+  }, [hoveredTab]);
 
   // The desktop shell stops delivering mouse events once the pointer is off everything we
   // draw, so it tells us when that happens and the popped-out bookmark goes back in.
@@ -1365,6 +1399,17 @@ export function SideDockWidget({
     onSelectTrack(null);
     onChangeDockState('peek');
   };
+
+  // A click in another app puts an open bookmark back; only the desktop shell sees it. Dictation
+  // keeps the panel open: its words are still coming in.
+  useEffect(() => {
+    if (!showPopover) return;
+    const w = window as Window & { __edgedockOutsideClick?: () => void };
+    w.__edgedockOutsideClick = () => {
+      if (!voice.on) closePopover();
+    };
+    return () => { delete w.__edgedockOutsideClick; };
+  });
 
   // Esc puts an open bookmark back.
   useEffect(() => {
@@ -1437,6 +1482,21 @@ export function SideDockWidget({
       voiceBridge.postMessage({ voice: 'start', client: clientOf(master || { name: '', model: '' }).cls });
     }
   };
+  // What you would likely say next: the reply on the first button of the session's "next step"
+  // box. Shown greyed in the empty chat box; Tab puts it in, ready to edit, and sends nothing.
+  const nextStep = master?.nextStep;
+  const nextStepKey = nextStep ? nextStep.id || nextStep.recap : '';
+  const suggestion =
+    nextStep && master?.status !== 'working' && !submitting && !voice.on && !chatInput && !doneSteps.includes(nextStepKey)
+      ? nextStep.actions?.find((a) => !a.action && a.label?.trim())?.label?.trim() ?? ''
+      : '';
+  const chatInputRef = useRef<HTMLInputElement | null>(null);
+  const takeSuggestion = () => {
+    setDrafts((prev) => ({ ...prev, [draftKey]: suggestion }));
+    setSendError(null);
+    chatInputRef.current?.focus();
+  };
+
   const handleSendChat = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const text = chatInput.trim();
@@ -1455,6 +1515,7 @@ export function SideDockWidget({
         ...(currentPrimaryTrack ? { trackId: currentPrimaryTrack.id } : {}),
       });
       setDrafts((prev) => prev[draftKey] === chatInput ? { ...prev, [draftKey]: '' } : prev);
+      if (nextStepKey) setDoneSteps((all) => [...all.filter((k) => k !== nextStepKey).slice(-20), nextStepKey]);
     } catch {
       setSendError(draftKey);
     } finally {
@@ -2745,16 +2806,34 @@ export function SideDockWidget({
                 {voice.note && <span className={`dock-voice-note ${voice.on ? 'is-on' : ''}`} role="status">{voice.note}</span>}
                 <div className="composer-input-row">
                   <input
+                    ref={chatInputRef}
                     className="input"
                     aria-label={tr('给主控发消息', 'Message the agent')}
-                    placeholder={tr('给主控发消息…', 'Message the agent…')}
+                    placeholder={suggestion || tr('给主控发消息…', 'Message the agent…')}
                     value={chatInput}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Tab' || e.shiftKey || e.nativeEvent.isComposing || !suggestion) return;
+                      e.preventDefault();
+                      takeSuggestion();
+                    }}
                     onChange={(e) => {
                       const value = e.target.value;
                       setDrafts((prev) => ({ ...prev, [draftKey]: value }));
                       setSendError(null);
                     }}
                   />
+                  {suggestion && (
+                    <button
+                      type="button"
+                      className="dock-suggest-tab"
+                      tabIndex={-1}
+                      aria-label={tr(`填入建议：${suggestion}`, `Use suggestion: ${suggestion}`)}
+                      title={tr('按 Tab 填入，不会直接发送', 'Press Tab to fill it in; nothing is sent')}
+                      onClick={takeSuggestion}
+                    >
+                      Tab
+                    </button>
+                  )}
                   {voiceBridge && (
                     <button
                       type="button"
@@ -2902,11 +2981,7 @@ export function SideDockWidget({
           const tone = crewStates ? crewTone(crewStates.map((c) => c.tone)) : ownTone;
           const statusText = crew && crewStates ? crewStatus(crewStates) : ownStatus;
           const isOpen = crew ? crew.some((x) => x.id === openMasterId) : openMasterId === m.id;
-          // The member a crew's bookmark opens on: whoever waits on you, else the newest.
-          const crewLead = crew && crewStates
-            ? crew[crewStates.findIndex((c) => c.tone === 'alert' || c.tone === 'error')] ||
-              [...crew].sort((a, b) => lastActive(b) - lastActive(a))[0]
-            : m;
+          const crewLead = crew ? crewLeadOf(crew) : m;
           // A bookmark whose right-click menu is open stays out: the menu hangs off its edge,
           // and pulling it back in would move the menu out from under the pointer heading to it.
           // One bookmark slides out at a time: pointing at (or opening the menu of) another one

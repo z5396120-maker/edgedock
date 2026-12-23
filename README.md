@@ -39,6 +39,7 @@ Once you run three or five agents, the slow part is often no longer them. It is 
 | **Quota for every vendor.** The 5-hour and 7-day windows of OpenAI, Google and Anthropic, read from the tools' own data, with reset times. | <img src="docs/media/en/07-quota.png" width="420" /> |
 
 - **One project, one group.** Sessions working in the same folder share a bookmark, with a row of avatars showing each one's state. Click an avatar to talk to that session.
+- **Point to switch.** With one session open, rest the pointer on another bookmark to switch to it. Click any other app or the desktop and it closes.
 - **They come and go by themselves.** New sessions appear on their own; archive or delete one in its app and it leaves the rail too.
 - **Out of the way when idle.** When the pointer leaves, the rail tucks into the screen edge, with a thin strip per session in its status colour. A strip slowly pulses when that session waits for you. Turn it off under the EdgeDock menu bar icon ("Tuck Into Edge When Idle").
 
@@ -48,6 +49,8 @@ Once you run three or five agents, the slow part is often no longer them. It is 
 |---|---|
 | **Approve.** When Claude Code or Codex asks to run a command or edit a file, click Allow / Deny (or Claude's own "always allow") on the rail. The app's own prompt stays; whichever you answer first counts. | <img src="docs/media/en/04-approval.png" width="420" /> |
 | **Answer.** Multiple-choice questions from the sessions show as a card with the options. | <img src="docs/media/en/05-question.png" width="420" /> |
+
+When Claude ends a turn with a suggested next step, it shows greyed in the chat box. Press Tab to fill it in, edit, then send. It costs no extra quota.
 
 <p align="center"><img src="docs/media/en/approve.webp" alt="A Codex session asks to run a command; it is approved from the rail" width="640" /></p>
 
