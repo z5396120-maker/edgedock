@@ -321,7 +321,7 @@ export interface AgentBusMessage {
   replyToId?: string;
   trackId?: string;
   readBy: string[];
-  wakeStatus?: 'none' | 'dispatched' | 'completed' | 'failed' | 'unavailable';
+  wakeStatus?: 'none' | 'dispatched' | 'blocked' | 'completed' | 'failed' | 'unavailable';
   wakeOutput?: string;
   createdAt: string;
 }

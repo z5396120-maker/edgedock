@@ -1184,6 +1184,11 @@ fn tool_state(args: &Value) -> Result<ToolOutput, String> {
     Ok(ToolOutput::Json(Value::Object(out)))
 }
 
+/// Why a wake did not run (yet), so the agent that asked can tell the user.
+fn wake_trouble(msg: &Value) -> Option<&Value> {
+    matches!(msg.s("wakeStatus"), "failed" | "unavailable" | "blocked").then(|| msg.at("wakeOutput")).filter(|v| truthy(v))
+}
+
 fn bus_messages(list: &[Value], last_key: &str, source_key: &str) -> Value {
     Value::Array(
         list.iter()
@@ -1193,6 +1198,7 @@ fn bus_messages(list: &[Value], last_key: &str, source_key: &str) -> Value {
                     put(&mut o, k, m.get(k));
                 }
                 put(&mut o, last_key, m.get(source_key));
+                put(&mut o, "why", wake_trouble(m));
                 Value::Object(o)
             })
             .collect(),
@@ -1206,7 +1212,7 @@ fn tool_bus(args: &Value) -> Result<Value, String> {
         for k in ["from", "to", "content", "kind", "wake", "waitSeconds", "cwd", "trackId"] {
             put(&mut body, k, args.get(k));
         }
-        // The server may run the target CLI (up to 90 s) and then wait `waitSeconds` for a reply.
+        // The server first checks the folder and may then wait `waitSeconds` for a reply.
         let slack = if args.t("wake") { 120 } else { 30 };
         let timeout = long_poll_timeout(args.get("waitSeconds"), 60.0, slack);
         let res = api_json_with("POST", "/api/bus/send", Some(&Value::Object(body)), timeout)?;
@@ -1214,6 +1220,7 @@ fn tool_bus(args: &Value) -> Result<Value, String> {
         out.insert("ok".into(), json!(true));
         put(&mut out, "id", res.at("message").get("id"));
         put(&mut out, "wakeStatus", res.get("wakeStatus"));
+        put(&mut out, "why", wake_trouble(res.at("message")));
         put(&mut out, "reply", res.at("reply").get("content").filter(|v| truthy(v)));
         return Ok(Value::Object(out));
     }

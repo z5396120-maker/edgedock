@@ -30,7 +30,12 @@ macro_rules! static_re {
 const ALLOWED_BUS_KINDS: [&str; 5] = ["chat", "handoff", "review", "reply", "wake"];
 const MAX_BUS_MESSAGES: usize = 200;
 const HTTP_WAKE_TIMEOUT: Duration = Duration::from_secs(60);
-const CLI_WAKE_TIMEOUT: Duration = Duration::from_secs(90);
+/// A review of real work takes minutes.
+const CLI_WAKE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// How long a folder may take to open before we say macOS is asking the user about it.
+const FOLDER_CHECK_WAIT: Duration = Duration::from_secs(2);
+/// How long a wake waits for the user to answer that.
+const FOLDER_ANSWER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const CLI_MAX_BUFFER: usize = 1024 * 1024;
 
 /// JS `path.resolve(p)`: absolute against the current directory, `.` / `..` folded lexically.
@@ -284,7 +289,9 @@ pub fn get_bus_capabilities() -> Value {
 
 fn build_wake_args(peer: &str, prompt: &str) -> Vec<String> {
     if peer == "codex" {
-        return vec!["exec".to_string(), prompt.to_string()];
+        // A folder that only holds repositories is not one itself, and Codex would refuse to start
+        // there. What it may touch stays as the user set it.
+        return vec!["exec".to_string(), "--skip-git-repo-check".to_string(), prompt.to_string()];
     }
     // claude, agy, gemini all support -p <prompt>
     vec!["-p".to_string(), prompt.to_string()]
@@ -386,7 +393,28 @@ fn drain_pipe<R: Read + Send + 'static>(mut pipe: R, overflow: Arc<AtomicBool>) 
     rx
 }
 
-/// JS `execFile(bin, args, { cwd, timeout: 90s, maxBuffer: 1 MiB })`: `Ok(trimmed stdout)` or
+/// Opens `cwd` on its own thread. In Documents, Desktop or Downloads macOS may first ask the user,
+/// and the read hangs until they answer; a CLI started there would hang the same way, silently.
+/// Sends false when access was refused.
+fn check_folder(cwd: &Path) -> mpsc::Receiver<bool> {
+    let (tx, rx) = mpsc::channel();
+    let cwd = cwd.to_path_buf();
+    let _ = std::thread::Builder::new().name("bus-folder".into()).spawn(move || {
+        let refused = std::fs::read_dir(&cwd).err().is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+        let _ = tx.send(!refused);
+    });
+    rx
+}
+
+fn folder_refused(cwd: &Path) -> String {
+    crate::trf!(
+        "macOS 没有允许 EdgeDock 打开 {}。请在 系统设置 › 隐私与安全性 › 文件与文件夹 里允许 EdgeDock，再叫一次",
+        "macOS doesn't let EdgeDock open {}. Allow EdgeDock in System Settings › Privacy & Security › Files & Folders, then try again",
+        cwd.display()
+    )
+}
+
+/// JS `execFile(bin, args, { cwd, timeout, maxBuffer: 1 MiB })`: `Ok(trimmed stdout)` or
 /// `Err(stderr || error message)`.
 fn run_cli_peer(bin: &str, args: &[String], cwd: &Path, timeout: Duration) -> Result<String, String> {
     let mut child = Command::new(bin)
@@ -432,21 +460,34 @@ fn run_cli_peer(bin: &str, args: &[String], cwd: &Path, timeout: Duration) -> Re
     if succeeded {
         return Ok(stdout.trim().to_string());
     }
-    if !stderr.is_empty() {
-        return Err(stderr);
-    }
     if overflow.load(Ordering::SeqCst) {
         return Err("stdout maxBuffer length exceeded".to_string());
+    }
+    // What a stopped CLI had printed so far is its progress, not the reason.
+    if killed {
+        let secs = timeout.as_secs();
+        return Err(crate::trf!("超过 {secs} 秒没有完成，已停止", "Stopped: not finished after {secs} seconds"));
+    }
+    if !stderr.is_empty() {
+        return Err(stderr);
     }
     Err(format!("Command failed: {} {}", bin, args.join(" ")))
 }
 
 /// Runs the wake (blocking, store unlocked), then records the result under the lock.
 #[allow(clippy::too_many_arguments)]
-fn perform_wake(shared: &Shared, job: WakeJob, msg_id: &str, from: &str, to: &str, track_id: Option<&str>) -> WakeOutcome {
+fn perform_wake(shared: &Shared, job: WakeJob, folder: Option<mpsc::Receiver<bool>>, msg_id: &str, from: &str, to: &str, track_id: Option<&str>) -> WakeOutcome {
     let result = match &job {
         WakeJob::Http { endpoint, api_key, model, prompt } => call_http_peer(endpoint, api_key, model, prompt),
-        WakeJob::Cli { bin, args, cwd } => run_cli_peer(bin, args, cwd, CLI_WAKE_TIMEOUT),
+        WakeJob::Cli { bin, args, cwd } => match folder.map(|rx| rx.recv_timeout(FOLDER_ANSWER_TIMEOUT)) {
+            Some(Ok(false)) => Err(folder_refused(cwd)),
+            Some(Err(mpsc::RecvTimeoutError::Timeout)) => Err(crate::util::tr(
+                "macOS 的权限弹窗一直没人点，没有叫起来。点「允许」后再叫一次",
+                "Nobody answered the macOS permission prompt, so nothing was started. Click Allow, then try again",
+            )
+            .to_string()),
+            _ => run_cli_peer(bin, args, cwd, CLI_WAKE_TIMEOUT),
+        },
     };
 
     let mut store = lock(shared);
@@ -638,6 +679,39 @@ fn send_with_env(shared: &Shared, payload: &Value, env: &BusEnv) -> Result<Value
         }
     };
 
+    let mut folder = None;
+    if let WakeJob::Cli { cwd, .. } = &job {
+        let rx = check_folder(cwd);
+        match rx.recv_timeout(FOLDER_CHECK_WAIT) {
+            Ok(true) | Err(mpsc::RecvTimeoutError::Disconnected) => {}
+            Ok(false) => {
+                let output = folder_refused(cwd);
+                msg.set("wakeStatus", "failed");
+                msg.set("wakeOutput", output.clone());
+                let mut store = lock(shared);
+                patch_wake(&mut store, &msg_id, "failed", &output);
+                store.broadcast_state();
+                drop(store);
+                return Ok(send_result(&msg, None));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let output = crate::trf!(
+                    "macOS 正在问能不能让 EdgeDock 打开 {}。请用户在弹窗里点「允许」，点完会自动继续",
+                    "macOS is asking whether EdgeDock may open {}. The user needs to click Allow; this continues by itself after that",
+                    cwd.display()
+                );
+                msg.set("wakeStatus", "blocked");
+                msg.set("wakeOutput", output.clone());
+                let mut store = lock(shared);
+                patch_wake(&mut store, &msg_id, "blocked", &output);
+                store.broadcast_state();
+                drop(store);
+                folder = Some(rx);
+            }
+        }
+    }
+    let blocked = folder.is_some();
+
     // The wake runs on its own thread; like the JS promise it keeps going (and records its
     // result in the store) after this call has returned.
     let (tx, rx) = mpsc::channel::<WakeOutcome>();
@@ -645,7 +719,7 @@ fn send_with_env(shared: &Shared, payload: &Value, env: &BusEnv) -> Result<Value
         let shared = shared.clone();
         let (msg_id, from, to, track_id) = (msg_id.clone(), from.clone(), to.clone(), track_id.clone());
         std::thread::Builder::new().name("bus-wake".into()).spawn(move || {
-            let outcome = perform_wake(&shared, job, &msg_id, &from, &to, track_id.as_deref());
+            let outcome = perform_wake(&shared, job, folder, &msg_id, &from, &to, track_id.as_deref());
             let _ = tx.send(outcome);
         })
     };
@@ -662,7 +736,8 @@ fn send_with_env(shared: &Shared, payload: &Value, env: &BusEnv) -> Result<Value
 
     let wait_raw = to_num(payload.at("waitSeconds"));
     let wait_seconds = if wait_raw.is_nan() { 0.0 } else { wait_raw }.clamp(0.0, 60.0);
-    if wait_seconds > 0.0 {
+    // Whoever asked has to hear about the prompt now, not after waiting for an answer.
+    if wait_seconds > 0.0 && !blocked {
         if let Ok(outcome) = rx.recv_timeout(Duration::from_secs_f64(wait_seconds)) {
             msg.set("wakeStatus", outcome.status);
             msg.set("wakeOutput", outcome.output);
@@ -1189,13 +1264,47 @@ mod tests {
         let started = Instant::now();
         let err = run_cli_peer("/bin/sleep", &["5".to_string()], &cwd, Duration::from_millis(200)).unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(4));
-        assert_eq!(err, "Command failed: /bin/sleep 5");
+        assert_eq!(err, "超过 0 秒没有完成，已停止");
         let err = run_cli_peer("/bin/sh", &["-c".to_string(), "echo boom >&2; exit 3".to_string()], &cwd, Duration::from_secs(5))
             .unwrap_err();
         assert_eq!(err.trim(), "boom");
         let out = run_cli_peer("/bin/sh", &["-c".to_string(), "echo ' ok '".to_string()], &cwd, Duration::from_secs(5));
         assert_eq!(out, Ok("ok".to_string()));
         assert!(run_cli_peer("/nonexistent/bin/x", &[], &cwd, Duration::from_secs(1)).is_err());
+    }
+
+    #[test]
+    fn a_wake_checks_the_folder_first() {
+        assert_eq!(build_wake_args("codex", "hi"), ["exec", "--skip-git-repo-check", "hi"]);
+
+        let dir = temp_file("folder");
+        std::fs::create_dir(&dir).expect("dir");
+        assert_eq!(check_folder(&dir).recv(), Ok(true));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        assert_eq!(check_folder(&dir).recv(), Ok(false));
+
+        // Refused: the wake says so instead of starting a CLI that would hang there.
+        let file = temp_file("folder-peers");
+        save_custom_peers_to(&file, &json!([{ "name": "echoer", "type": "cli", "command": "echo" }])).expect("save");
+        let shared = shared();
+        let payload = json!({ "from": "claude", "to": "echoer", "content": "x", "wake": true, "waitSeconds": 10, "cwd": dir.to_string_lossy() });
+        let res = send_with_env(&shared, &payload, &env_with(file.clone(), false)).expect("send");
+        assert_eq!(res.s("wakeStatus"), "failed");
+        assert!(res.at("message").s("wakeOutput").contains("文件与文件夹"));
+
+        // Not answered yet, then allowed: the same wake goes on.
+        let (tx, rx) = mpsc::channel();
+        let answer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            let _ = tx.send(true);
+        });
+        let job = WakeJob::Cli { bin: "/bin/echo".into(), args: vec!["done".into()], cwd: std::env::temp_dir() };
+        assert_eq!(perform_wake(&shared, job, Some(rx), "none", "claude", "echoer", None).output, "done");
+        answer.join().expect("join");
+
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        let _ = std::fs::remove_dir(&dir);
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]
