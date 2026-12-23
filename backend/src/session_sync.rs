@@ -4165,11 +4165,6 @@ fn terminate(child: &mut std::process::Child) {
     let _ = child.kill();
 }
 
-/// Blocking (`claude --resume ... -p`, up to 120s). Callers must not hold the store lock.
-///
-/// Returns `{mode:'unavailable'}`, `{mode:'busy', reason}`, `{mode:'failed', error}` or
-/// `{mode:'resumed', reply}`. Options: those of `list_active_claude_sessions`, plus the extras
-/// `homeDir` and `timeoutMs`.
 /// Whether a process's command line runs this Claude session.
 fn command_runs_session(command: &str, sid: &str) -> bool {
     ["--session-id", "--resume"].iter().any(|flag| {
@@ -4177,10 +4172,44 @@ fn command_runs_session(command: &str, sid: &str) -> bool {
     })
 }
 
+/// The running Claude processes that hold session `sid`, by their own records in
+/// `sessions_dir` (`~/.claude/sessions/*.json`), each with the inbox it published. The desktop
+/// app stopped putting the session id on the command line in 2.1.355, so this is the only place
+/// that says which process a conversation is open in.
+fn claude_holders(sessions_dir: &Path, sid: &str, runs_claude: &dyn Fn(i64) -> bool) -> Vec<Option<PathBuf>> {
+    let Ok(entries) = fs::read_dir(sessions_dir) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter_map(|e| serde_json::from_str::<Value>(&fs::read_to_string(e.path()).ok()?).ok())
+        .filter(|v| v.s("sessionId") == sid && pid_alive(v.at("pid")))
+        // A record left by a crash may name a number some other program has since been given.
+        .filter(|v| v.at("pid").as_i64().is_some_and(runs_claude))
+        .map(|v| v.opt_s("messagingSocketPath").filter(|p| !p.is_empty()).map(PathBuf::from).filter(|p| p.exists()))
+        .collect()
+}
+
+fn pid_runs_claude(pid: i64) -> bool {
+    std::process::Command::new("/bin/ps")
+        .args(["-o", "command=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).to_ascii_lowercase().contains("claude"))
+}
+
+fn open_claude_holders(sid: &str) -> Vec<Option<PathBuf>> {
+    if sid.is_empty() {
+        return Vec::new();
+    }
+    claude_holders(&crate::util::home_dir().join(".claude/sessions"), sid, &pid_runs_claude)
+}
+
 /// The cross-session inbox (Unix socket, Claude Code 2.1.224+) of the running process that
 /// holds Claude session `sid`, if there is one.
 pub fn claude_inbox_socket(sid: &str) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
+    if let Some(path) = open_claude_holders(sid).into_iter().flatten().next() {
+        return Some(path);
+    }
+    // Versions that publish no record name the session on their command line.
     if sid.is_empty() || !sid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return None;
     }
@@ -4289,10 +4318,17 @@ pub fn claude_runs_in_background(harness_session: &Value) -> bool {
     !sid.is_empty()
         && std::env::var("EDGEDOCK_DISABLE_WAKE").ok().as_deref() != Some("1")
         && claude_inbox_socket(sid).is_none()
+        && open_claude_holders(sid).is_empty()
         && claude_desktop_permission_mode(sid).as_deref() != Some("bypassPermissions")
         && !list_claude(&json!({}), &Clock::real(), false).iter().any(|s| s.session_id == sid && s.status != "idle")
 }
 
+/// Blocking (`claude --resume ... -p`, up to 120s). Callers must not hold the store lock.
+///
+/// Returns `{mode:'unavailable'}`, `{mode:'refused_bypass'}`, `{mode:'delivered'}`,
+/// `{mode:'window_open'}`, `{mode:'busy', reason}`, `{mode:'failed', error}` or
+/// `{mode:'resumed', reply}`. Options: those of `list_active_claude_sessions`, plus the extras
+/// `homeDir` and `timeoutMs`.
 pub fn forward_chat_to_claude_session(harness_session: &Value, message: &str, options: &Value) -> Value {
     let sid_value = harness_session.at("sessionId");
     if !truthy(sid_value) || std::env::var("EDGEDOCK_DISABLE_WAKE").ok().as_deref() == Some("1") {
@@ -4313,6 +4349,11 @@ pub fn forward_chat_to_claude_session(harness_session: &Value, message: &str, op
             if deliver_to_claude_inbox(&sock, message) {
                 return json!({ "mode": "delivered" });
             }
+        }
+        // Open somewhere but not reachable. A second process answering the same conversation
+        // would split it in two: its answer would never show in the window that has it open.
+        if !open_claude_holders(&sid).is_empty() {
+            return json!({ "mode": "window_open" });
         }
     }
 
@@ -6373,6 +6414,24 @@ mod tests {
         assert!(command_runs_session(&format!("claude --resume {sid}"), sid));
         assert!(!command_runs_session("claude --resume=18d614dd-5ca8-438c-b18d-9d15f93f8fa6", sid));
         assert!(claude_inbox_socket("../etc").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_window_found_without_the_session_on_its_command_line() {
+        let tmp = TempDir::new("holders");
+        let dir = PathBuf::from(tmp.path("sessions"));
+        let sock = tmp.write("in.sock", "");
+        let me = std::process::id();
+        tmp.write("sessions/1.json", &json!({"pid": me, "sessionId": "s1", "messagingSocketPath": sock}).to_string());
+        tmp.write("sessions/2.json", &json!({"pid": me, "sessionId": "s2", "messagingSocketPath": "/nope.sock"}).to_string());
+        tmp.write("sessions/3.json", &json!({"pid": 999_999_999, "sessionId": "s3", "messagingSocketPath": sock}).to_string());
+        assert_eq!(claude_holders(&dir, "s1", &|_| true), vec![Some(PathBuf::from(&sock))]);
+        // Open, but its inbox is gone: still open, so no second copy may run.
+        assert_eq!(claude_holders(&dir, "s2", &|_| true), vec![None]);
+        assert!(claude_holders(&dir, "s3", &|_| true).is_empty(), "a dead process holds nothing");
+        assert!(claude_holders(&dir, "s1", &|_| false).is_empty(), "the number now belongs to another program");
+        assert!(claude_holders(&dir, "s4", &|_| true).is_empty());
     }
 
     #[test]

@@ -599,6 +599,26 @@ fn forward_to_claude(
         guard.broadcast_state();
         return Ok(Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "refused" })));
     }
+    if fwd.s("mode") == "window_open" {
+        let mut guard = lock(shared);
+        guard.push_master_message(
+            Obj::new()
+                .put("role", "master")
+                .put("kind", "brief")
+                .put("sessionId", session_id.clone())
+                .opt("relatedTrackId", chat_track_id.clone())
+                .put(
+                    "content",
+                    crate::util::tr(
+                        "没能把消息送进这个 Claude 会话的窗口。请点上方「回到 Claude」在原窗口里发。",
+                        "Couldn't deliver the message to this Claude session's window. Use \"Back to Claude\" above to send it there.",
+                    ),
+                )
+                .done(),
+        );
+        guard.broadcast_state();
+        return Ok(Ok(json!({ "messages": last_two_messages(&guard.state), "mode": "refused" })));
+    }
     if fwd.s("mode") == "delivered" {
         // In the session's own window now; its answer comes back with the session sync.
         // If the session does not start on it, say so instead of leaving you waiting.
