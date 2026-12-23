@@ -93,6 +93,8 @@ No Node, Rust or terminal needed.
 
 The board runs at `http://127.0.0.1:3456/` (another free port if that one is taken) and only answers its own page and local tools. Data stays in `~/Library/Application Support/EdgeDock`.
 
+The first time you open it, EdgeDock explains which permissions it uses and why (Documents, Desktop and Downloads folders, microphone, speech recognition), then asks for all of them in one go. Refuse any you don't need. Without a paid Apple signature, macOS asks again after each update. You can reopen this from **Permissions…** in the menu.
+
 When a new version is out, a small dot appears on the menu bar icon; its menu takes you to the download or skips that version. EdgeDock asks GitHub for the latest version number at most once a day. It sends nothing about you and downloads nothing by itself. Turn it off with **Remind Me of New Versions** in the menu.
 
 ### What "Connect" changes

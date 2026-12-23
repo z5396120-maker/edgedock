@@ -157,9 +157,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 self.webView.load(URLRequest(url: self.baseUrl))
                 self.showFloatingPanel(activate: true)
                 self.startBackendWatchdog()
-                // First run of a downloaded app: offer to hook up the AI tools once.
-                if self.isBundled && !UserDefaults.standard.bool(forKey: self.connectOfferedKey) {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self.connectTools() }
+                // First run of a build: explain and ask for the permissions. First run of a
+                // downloaded app: then offer to hook up the AI tools once.
+                if self.isBundled && self.isInstalled {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                        self.permissions.offerIfNew { self.offerConnectOnce() }
+                    }
+                } else if self.isBundled {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self.offerConnectOnce() }
                 }
             }
         }
@@ -213,12 +218,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
     // MARK: - Hooking up the AI tools
 
+    private let permissions = PermissionGuide()
+
+    /// Not a copy still inside the disk image or a temporary (translocated) copy.
+    private var isInstalled: Bool {
+        let path = Bundle.main.bundleURL.path
+        return !path.hasPrefix("/Volumes/") && !path.contains("/AppTranslocation/")
+    }
+
+    private func offerConnectOnce() {
+        if !UserDefaults.standard.bool(forKey: connectOfferedKey) { connectTools() }
+    }
+
+    @objc private func showPermissions() { permissions.show() }
+
     /// The user already allowed this app to open. Clearing the download mark on the bundle lets
     /// Claude Code / Codex start its `edgedock` without macOS stopping them a second time. Not
     /// for a copy still inside the disk image or a temporary (translocated) copy.
     private func clearQuarantineIfInstalled() {
         let path = Bundle.main.bundleURL.path
-        guard isBundled, !path.hasPrefix("/Volumes/"), !path.contains("/AppTranslocation/") else { return }
+        guard isBundled, isInstalled else { return }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
         proc.arguments = ["-dr", "com.apple.quarantine", path]
@@ -411,6 +430,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         // menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: L("在浏览器中打开", "Open in Browser"), action: #selector(openInBrowser), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: L("接入 AI 编程工具…", "Connect AI Coding Tools…"), action: #selector(connectTools), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: L("权限说明与申请…", "Permissions…"), action: #selector(showPermissions), keyEquivalent: ""))
         let remind = NSMenuItem(title: L("有新版本时提醒", "Remind Me of New Versions"), action: #selector(toggleUpdateReminder), keyEquivalent: "")
         menu.addItem(remind)
         updateReminderItem = remind

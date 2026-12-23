@@ -56,6 +56,7 @@ swiftc -O -parse-as-library -target arm64-apple-macos13.0 \
   "$ROOT_DIR/macos/EdgeDockApp.swift" \
   "$ROOT_DIR/macos/VoiceInput.swift" \
   "$ROOT_DIR/macos/UpdateChecker.swift" \
+  "$ROOT_DIR/macos/Permissions.swift" \
   -o "$MACOS_DIR/EdgeDockApp"
 
 EXTRA_PLIST=""
@@ -114,6 +115,12 @@ cat >"$CONTENTS_DIR/Info.plist" <<EOF
   <string>用于在对话框里语音输入：说的话会转成文字填进输入框。</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>Claude 语音连不上时，用苹果的语音识别把你说的话转成文字。</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>项目放在「文稿」里时，EdgeDock 才能在项目里叫起 Claude、Codex 和 Antigravity。 / Lets EdgeDock start your AI tools in projects kept in Documents.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>项目放在「桌面」时，EdgeDock 才能在项目里叫起 Claude、Codex 和 Antigravity。 / Lets EdgeDock start your AI tools in projects kept on the Desktop.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>项目放在「下载」里时，EdgeDock 才能在项目里叫起 Claude、Codex 和 Antigravity。 / Lets EdgeDock start your AI tools in projects kept in Downloads.</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSAppTransportSecurity</key>
