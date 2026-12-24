@@ -933,6 +933,28 @@ fn clean_short_title(raw: &str, fallback: &str, max_len: usize) -> String {
     }
 }
 
+/// The task in a prompt another agent sent: a message from the bus carries a header naming who
+/// sent it, which would otherwise be all a short title shows. `asker` is for a session whose
+/// prompt does not say who started it.
+fn asked_title(prompt: &str, asker: Option<&str>) -> String {
+    let (from, task) = match prompt.strip_prefix("[EdgeDock Bus from @").and_then(|r| r.split_once(']')) {
+        Some((head, rest)) => {
+            let from = match head.split(' ').next().unwrap_or("") {
+                "claude" => "Claude",
+                "codex" => "Codex",
+                "gemini" => "Antigravity",
+                other => other,
+            };
+            (Some(from), rest.split_once("\n\n").map_or(rest, |(_, task)| task))
+        }
+        None => (asker, prompt),
+    };
+    match from.filter(|f| !f.is_empty()) {
+        Some(from) => crate::trf!("{from} 请来：{}", "For {from}: {}", js_trim(task)),
+        None => task.to_string(),
+    }
+}
+
 fn map_step_status(raw: &str) -> &'static str {
     match raw.to_lowercase().as_str() {
         "done" | "completed" | "skipped" => "done",
@@ -1748,6 +1770,9 @@ struct Session {
     cwd: Option<String>,
     name: Option<String>,
     kind: Option<String>,
+    /// Started by a program, with no window of its own; and by which AI app, if known.
+    background: bool,
+    asker: Option<&'static str>,
     title: Option<String>,
     model: Option<String>,
     status: String,
@@ -1929,6 +1954,8 @@ struct ClaudeMeta {
     status: Option<String>,
     updated_at_ms: f64,
     pid: Value,
+    /// Started by a program (`claude -p`), with no window of its own.
+    background: bool,
 }
 
 fn parse_claude_meta(path: &Path, len: u64) -> Option<ClaudeMeta> {
@@ -1948,15 +1975,58 @@ fn parse_claude_meta(path: &Path, len: u64) -> Option<ClaudeMeta> {
         .find(|v| truthy(v))
         .map(to_num)
         .unwrap_or(0.0);
+    let background = is_background_record(&parsed);
     Some(ClaudeMeta {
         session_id: js_str(sid),
         cwd: string_of("cwd"),
-        name: string_of("name"),
+        // Not names: "folder-4f", which Claude makes up for a run nobody named, and the start of
+        // a message from the bus, cut off before it says what is asked.
+        name: string_of("name").filter(|n| !is_relayed(n) && !(background && parsed.s("nameSource") == "derived")),
         kind: string_of("kind"),
         status: string_of("status"),
         updated_at_ms: updated,
         pid: parsed.at("pid").clone(),
+        background,
     })
+}
+
+/// A run started by a program: the desktop app names its own window (`hostSessionId`) and a
+/// terminal says `cli`.
+fn is_background_record(record: &Value) -> bool {
+    record.t("entrypoint") && record.s("entrypoint") != "cli" && !record.t("hostSessionId")
+}
+
+/// The AI app whose process started `pid`, if one did. Asked once per process.
+fn started_by(pid: &Value) -> Option<&'static str> {
+    static SEEN: Mutex<Option<HashMap<i64, Option<&'static str>>>> = Mutex::new(None);
+    let pid = pid.as_i64()?;
+    if let Some(known) = SEEN.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).get(&pid) {
+        return *known;
+    }
+    let mut found = None;
+    let mut at = pid;
+    for _ in 0..8 {
+        let Ok(out) = std::process::Command::new("/bin/ps").args(["-o", "ppid=,comm=", "-p", &at.to_string()]).output() else { break };
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let Some((parent, command)) = text.split_once(' ') else { break };
+        if at != pid {
+            found = [("Antigravity.app", "Antigravity"), ("Codex.app", "Codex"), ("ChatGPT.app", "Codex"), ("Claude.app", "Claude")]
+                .into_iter()
+                .find(|(app, _)| command.contains(app))
+                .map(|(_, name)| name);
+        }
+        match parent.parse::<i64>() {
+            Ok(p) if p > 1 && found.is_none() => at = p,
+            _ => break,
+        }
+    }
+    let mut seen = SEEN.lock().unwrap_or_else(|p| p.into_inner());
+    let seen = seen.get_or_insert_with(HashMap::new);
+    if seen.len() > 500 {
+        seen.clear();
+    }
+    seen.insert(pid, found);
+    found
 }
 
 #[cfg(unix)]
@@ -2092,6 +2162,8 @@ fn list_claude(options: &Value, clock: &Clock, resolve_jsonl: bool) -> Vec<Sessi
                 cwd: r.meta.cwd.clone(),
                 name: r.meta.name.clone(),
                 kind: r.meta.kind.clone(),
+                background: r.meta.background,
+                asker: if r.meta.background && r.alive && resolve_jsonl { started_by(&r.meta.pid) } else { None },
                 status: r.status,
                 alive: r.alive,
                 updated_at_ms: ms,
@@ -2807,7 +2879,7 @@ fn codex_session(
     let cwd_base = parsed.cwd.as_deref().filter(|c| !c.is_empty()).map(|c| node_basename(c, None));
     let name = match &cwd_base {
         Some(base) => base.clone(),
-        None => clean_short_title(&parsed.last_user_prompt, "Codex", 20),
+        None => clean_short_title(&asked_title(&parsed.last_user_prompt, None), "Codex", 20),
     };
     let title_fallback = match &cwd_base {
         Some(base) => crate::trf!("{base} 任务", "{base} task"),
@@ -2818,7 +2890,7 @@ fn codex_session(
         session_id: format!("codex-{}", parsed.session_id),
         cwd: parsed.cwd.clone(),
         name: Some(name),
-        title: Some(clean_short_title(&parsed.last_user_prompt, &title_fallback, 34)),
+        title: Some(clean_short_title(&asked_title(&parsed.last_user_prompt, None), &title_fallback, 34)),
         model: Some(parsed.model.clone().unwrap_or_else(|| "gpt-5.4-codex".to_string())),
         status: if busy { "busy" } else { "idle" }.to_string(),
         alive: age_ms < 45.0 * 60_000.0,
@@ -3597,6 +3669,10 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
             if let Some(path) = s.jsonl_path.as_deref().filter(|_| s.alive) {
                 s.subagents = claude_running_subagents(path, &clock);
             }
+            // Kept as its name, so it stays after the run ends and leaves Claude's own list.
+            if s.background && s.name.is_none() && !tail.plan.last_user_prompt.is_empty() {
+                s.name = Some(clean_short_title(&asked_title(&tail.plan.last_user_prompt, s.asker), "", 60));
+            }
             s.title = Some(match s.name.as_deref().filter(|n| !n.is_empty()) {
                 Some(name) => name.to_string(),
                 None => {
@@ -3604,7 +3680,7 @@ pub fn sync_harness_session_into_store(store: &mut Store, options: &Value) -> Va
                         Some(cwd) => node_basename(cwd, None),
                         None => crate::util::tr("Claude 会话", "Claude session").to_string(),
                     };
-                    clean_short_title(&tail.plan.last_user_prompt, &fallback, 34)
+                    clean_short_title(&asked_title(&tail.plan.last_user_prompt, None), &fallback, 34)
                 }
             });
             s
@@ -4236,6 +4312,43 @@ pub fn claude_inbox_socket(sid: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Why the Claude app would refuse to open session `sid` right now: it takes in a session from
+/// outside only once nothing else is running it. `None` when it can be opened.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ClaudeHeld {
+    /// A run started by a program; it ends by itself.
+    Background,
+    /// Open in a terminal until the user closes it.
+    Terminal,
+}
+
+fn claude_held_in(sessions_dir: &Path, sid: &str, runs_claude: &dyn Fn(i64) -> bool) -> Option<ClaudeHeld> {
+    let mut held = None;
+    for entry in fs::read_dir(sessions_dir).ok()?.flatten() {
+        let Some(v) = fs::read_to_string(entry.path()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { continue };
+        if v.s("sessionId") != sid || !pid_alive(v.at("pid")) || !v.at("pid").as_i64().is_some_and(runs_claude) {
+            continue;
+        }
+        if v.t("hostSessionId") {
+            return None;
+        }
+        held = Some(if is_background_record(&v) { ClaudeHeld::Background } else { ClaudeHeld::Terminal });
+    }
+    held
+}
+
+pub fn claude_held(sid: &str) -> Option<ClaudeHeld> {
+    if sid.is_empty() || sid.starts_with("codex-") || sid.starts_with("agy-") || claude_in_desktop(sid) {
+        return None;
+    }
+    claude_held_in(&crate::util::home_dir().join(".claude/sessions"), sid, &pid_runs_claude)
+}
+
+/// Whether the Claude desktop app has session `sid` in its own list.
+pub fn claude_in_desktop(sid: &str) -> bool {
+    native_open_url(sid).is_some_and(|url| url.starts_with("claude://code/continue"))
 }
 
 /// The permission mode the Claude desktop app runs session `sid` in, if it is one of its sessions.
@@ -6181,6 +6294,48 @@ mod tests {
         let _ = fs::remove_dir_all(&home);
         assert_eq!(known.as_deref(), Some("claude://code/continue?session=local_abc-123"));
         assert_eq!(other.as_deref(), Some("claude://resume?session=99999999-2222-3333-4444-555555555555"));
+    }
+
+    #[test]
+    fn a_session_another_agent_started_says_who_asked_and_for_what() {
+        let bus = "[EdgeDock Bus from @gemini · kind=review] 请直接针对以下协作消息给出精简结论：\n\n检查专利文件\n\n第二段";
+        assert_eq!(asked_title(bus, None), "Antigravity 请来：检查专利文件\n\n第二段");
+        assert_eq!(asked_title("检查图纸", Some("Codex")), "Codex 请来：检查图纸");
+        assert_eq!(asked_title("检查图纸", None), "检查图纸");
+
+        let home = TempDir::new("bg-name");
+        let meta = |extra: Value| {
+            let mut v = json!({"pid": std::process::id(), "sessionId": "s", "cwd": "/w", "name": "w-4f", "nameSource": "derived"});
+            for (k, x) in extra.as_object().unwrap() {
+                v.set(k, x.clone());
+            }
+            home.write("m.json", v.to_string());
+            parse_claude_meta(Path::new(&home.path("m.json")), 10).unwrap()
+        };
+        let run = meta(json!({"entrypoint": "sdk-cli"}));
+        assert!(run.background && run.name.is_none());
+        let terminal = meta(json!({"entrypoint": "cli"}));
+        assert!(!terminal.background && terminal.name.as_deref() == Some("w-4f"));
+        assert!(!meta(json!({"entrypoint": "claude-desktop", "hostSessionId": "local_1"})).background);
+        assert_eq!(meta(json!({"entrypoint": "sdk-cli", "nameSource": "user"})).name.as_deref(), Some("w-4f"));
+        let opened = json!({"entrypoint": "claude-desktop", "hostSessionId": "local_1", "nameSource": "user", "name": "[EdgeDock Bus from @gemini · kind=chat] 请直接"});
+        assert!(meta(opened).name.is_none());
+    }
+
+    #[test]
+    fn the_claude_app_only_takes_a_session_nothing_else_runs() {
+        let home = TempDir::new("held");
+        let dir = PathBuf::from(home.path("sessions"));
+        let held = |record: Value| {
+            home.write("sessions/1.json", record.to_string());
+            claude_held_in(&dir, "s", &|_| true)
+        };
+        let pid = std::process::id();
+        assert_eq!(held(json!({"pid": pid, "sessionId": "s", "entrypoint": "sdk-cli"})), Some(ClaudeHeld::Background));
+        assert_eq!(held(json!({"pid": pid, "sessionId": "s", "entrypoint": "cli"})), Some(ClaudeHeld::Terminal));
+        assert_eq!(held(json!({"pid": pid, "sessionId": "s", "entrypoint": "claude-desktop", "hostSessionId": "local_1"})), None);
+        assert_eq!(held(json!({"pid": "nope", "sessionId": "s", "entrypoint": "sdk-cli"})), None);
+        assert_eq!(held(json!({"pid": pid, "sessionId": "other", "entrypoint": "sdk-cli"})), None);
     }
 
     #[test]

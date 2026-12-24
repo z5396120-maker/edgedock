@@ -268,6 +268,11 @@ pub fn clear_on_start(store: &mut Store) {
     }
 }
 
+/// Whether session `sid` is waiting for an answer from the user.
+pub fn session_waits(state: &Value, sid: &str) -> bool {
+    state.arr("permissionRequests").iter().any(|r| r.s("sessionId") == sid && r.s("status") == "pending")
+}
+
 /// Whether request `id` is still waiting for an answer.
 pub fn is_pending(state: &Value, id: &str) -> bool {
     state.arr("permissionRequests").iter().any(|r| r.s("id") == id && r.s("status") == "pending")

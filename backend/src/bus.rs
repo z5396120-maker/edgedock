@@ -287,14 +287,27 @@ pub fn get_bus_capabilities() -> Value {
     capabilities_with(&load_custom_peers())
 }
 
-fn build_wake_args(peer: &str, prompt: &str) -> Vec<String> {
+fn build_wake_args(peer: &str, prompt: &str, session: Option<&str>) -> Vec<String> {
     if peer == "codex" {
         // A folder that only holds repositories is not one itself, and Codex would refuse to start
         // there. What it may touch stays as the user set it.
         return vec!["exec".to_string(), "--skip-git-repo-check".to_string(), prompt.to_string()];
     }
     // claude, agy, gemini all support -p <prompt>
-    vec!["-p".to_string(), prompt.to_string()]
+    let mut args = vec!["-p".to_string(), prompt.to_string()];
+    if let Some(id) = session {
+        args.extend(["--session-id".to_string(), id.to_string()]);
+    }
+    args
+}
+
+fn random_uuid() -> Option<String> {
+    let mut b = [0u8; 16];
+    std::fs::File::open("/dev/urandom").ok()?.read_exact(&mut b).ok()?;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    Some(format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]))
 }
 
 fn lock(shared: &Shared) -> MutexGuard<'_, Store> {
@@ -335,7 +348,8 @@ impl BusEnv {
 
 enum WakeJob {
     Http { endpoint: String, api_key: String, model: String, prompt: String },
-    Cli { bin: String, args: Vec<String>, cwd: PathBuf },
+    /// `session`: the id the peer's session was told to use, when it takes one.
+    Cli { bin: String, args: Vec<String>, cwd: PathBuf, session: Option<String> },
 }
 
 struct WakeOutcome {
@@ -416,8 +430,18 @@ fn folder_refused(cwd: &Path) -> String {
 
 /// JS `execFile(bin, args, { cwd, timeout, maxBuffer: 1 MiB })`: `Ok(trimmed stdout)` or
 /// `Err(stderr || error message)`.
-fn run_cli_peer(bin: &str, args: &[String], cwd: &Path, timeout: Duration) -> Result<String, String> {
-    let mut child = Command::new(bin)
+///
+/// `waiting` says whether the peer is waiting for the user: that time does not count.
+fn run_cli_peer(bin: &str, args: &[String], cwd: &Path, timeout: Duration, waiting: &dyn Fn() -> bool) -> Result<String, String> {
+    let mut command = Command::new(bin);
+    // A board started from inside a Claude session carries that session's settings; the peer
+    // is not that session.
+    if std::env::var_os("CLAUDECODE").is_some() {
+        for (key, _) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("CLAUDE")) {
+            command.env_remove(key);
+        }
+    }
+    let mut child = command
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -431,6 +455,8 @@ fn run_cli_peer(bin: &str, args: &[String], cwd: &Path, timeout: Duration) -> Re
     let stderr_rx = child.stderr.take().map(|p| drain_pipe(p, overflow.clone()));
 
     let started = Instant::now();
+    let mut waited = Duration::ZERO;
+    let mut looked = Instant::now();
     let mut killed = false;
     let exit = loop {
         match child.try_wait() {
@@ -438,7 +464,14 @@ fn run_cli_peer(bin: &str, args: &[String], cwd: &Path, timeout: Duration) -> Re
             Ok(None) => {}
             Err(_) => break None,
         }
-        if started.elapsed() >= timeout || overflow.load(Ordering::SeqCst) {
+        let since = looked.elapsed();
+        if since >= Duration::from_millis(500) || started.elapsed().saturating_sub(waited) >= timeout {
+            looked = Instant::now();
+            if waiting() {
+                waited += since;
+            }
+        }
+        if started.elapsed().saturating_sub(waited) >= timeout || overflow.load(Ordering::SeqCst) {
             let _ = child.kill();
             killed = true;
             break child.wait().ok();
@@ -479,14 +512,17 @@ fn run_cli_peer(bin: &str, args: &[String], cwd: &Path, timeout: Duration) -> Re
 fn perform_wake(shared: &Shared, job: WakeJob, folder: Option<mpsc::Receiver<bool>>, msg_id: &str, from: &str, to: &str, track_id: Option<&str>) -> WakeOutcome {
     let result = match &job {
         WakeJob::Http { endpoint, api_key, model, prompt } => call_http_peer(endpoint, api_key, model, prompt),
-        WakeJob::Cli { bin, args, cwd } => match folder.map(|rx| rx.recv_timeout(FOLDER_ANSWER_TIMEOUT)) {
+        WakeJob::Cli { bin, args, cwd, session } => match folder.map(|rx| rx.recv_timeout(FOLDER_ANSWER_TIMEOUT)) {
             Some(Ok(false)) => Err(folder_refused(cwd)),
             Some(Err(mpsc::RecvTimeoutError::Timeout)) => Err(crate::util::tr(
                 "macOS 的权限弹窗一直没人点，没有叫起来。点「允许」后再叫一次",
                 "Nobody answered the macOS permission prompt, so nothing was started. Click Allow, then try again",
             )
             .to_string()),
-            _ => run_cli_peer(bin, args, cwd, CLI_WAKE_TIMEOUT),
+            _ => {
+                let waiting = || session.as_deref().is_some_and(|sid| crate::permissions::session_waits(&lock(shared).state, sid));
+                run_cli_peer(bin, args, cwd, CLI_WAKE_TIMEOUT, &waiting)
+            }
         },
     };
 
@@ -662,6 +698,7 @@ fn send_with_env(shared: &Shared, payload: &Value, env: &BusEnv) -> Result<Value
             prompt,
         },
         _ => {
+            let session = (custom_peer.is_none() && to == "claude").then(random_uuid).flatten();
             let args = match custom_peer {
                 Some(peer) if custom_type == "cli" => {
                     let template: Vec<&str> = peer.arr("args").iter().filter_map(Value::as_str).collect();
@@ -673,9 +710,9 @@ fn send_with_env(shared: &Shared, payload: &Value, env: &BusEnv) -> Result<Value
                     }
                     mapped
                 }
-                _ => build_wake_args(&to, &prompt),
+                _ => build_wake_args(&to, &prompt, session.as_deref()),
             };
-            WakeJob::Cli { bin: cap.s("bin").to_string(), args, cwd: safe_cwd }
+            WakeJob::Cli { bin: cap.s("bin").to_string(), args, cwd: safe_cwd, session }
         }
     };
 
@@ -1262,20 +1299,28 @@ mod tests {
     fn cli_runner_times_out_and_reports_stderr() {
         let cwd = std::env::temp_dir();
         let started = Instant::now();
-        let err = run_cli_peer("/bin/sleep", &["5".to_string()], &cwd, Duration::from_millis(200)).unwrap_err();
+        let err = run_cli_peer("/bin/sleep", &["5".to_string()], &cwd, Duration::from_millis(200), &|| false).unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(4));
         assert_eq!(err, "超过 0 秒没有完成，已停止");
-        let err = run_cli_peer("/bin/sh", &["-c".to_string(), "echo boom >&2; exit 3".to_string()], &cwd, Duration::from_secs(5))
+        let err = run_cli_peer("/bin/sh", &["-c".to_string(), "echo boom >&2; exit 3".to_string()], &cwd, Duration::from_secs(5), &|| false)
             .unwrap_err();
         assert_eq!(err.trim(), "boom");
-        let out = run_cli_peer("/bin/sh", &["-c".to_string(), "echo ' ok '".to_string()], &cwd, Duration::from_secs(5));
+        let out = run_cli_peer("/bin/sh", &["-c".to_string(), "echo ' ok '".to_string()], &cwd, Duration::from_secs(5), &|| false);
         assert_eq!(out, Ok("ok".to_string()));
-        assert!(run_cli_peer("/nonexistent/bin/x", &[], &cwd, Duration::from_secs(1)).is_err());
+        // Time spent waiting for the user does not count.
+        let started = Instant::now();
+        let user_away = || started.elapsed() < Duration::from_millis(1500);
+        let out = run_cli_peer("/bin/sh", &["-c".to_string(), "sleep 1.8; echo ok".to_string()], &cwd, Duration::from_millis(1200), &user_away);
+        assert_eq!(out.as_deref(), Ok("ok"));
+        assert!(run_cli_peer("/nonexistent/bin/x", &[], &cwd, Duration::from_secs(1), &|| false).is_err());
     }
 
     #[test]
     fn a_wake_checks_the_folder_first() {
-        assert_eq!(build_wake_args("codex", "hi"), ["exec", "--skip-git-repo-check", "hi"]);
+        assert_eq!(build_wake_args("codex", "hi", None), ["exec", "--skip-git-repo-check", "hi"]);
+        let id = random_uuid().unwrap();
+        assert_eq!((id.len(), id.as_bytes()[14]), (36, b'4'));
+        assert_eq!(build_wake_args("claude", "hi", Some(&id)), ["-p", "hi", "--session-id", id.as_str()]);
 
         let dir = temp_file("folder");
         std::fs::create_dir(&dir).expect("dir");
@@ -1298,7 +1343,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(150));
             let _ = tx.send(true);
         });
-        let job = WakeJob::Cli { bin: "/bin/echo".into(), args: vec!["done".into()], cwd: std::env::temp_dir() };
+        let job = WakeJob::Cli { bin: "/bin/echo".into(), args: vec!["done".into()], cwd: std::env::temp_dir(), session: None };
         assert_eq!(perform_wake(&shared, job, Some(rx), "none", "claude", "echoer", None).output, "done");
         answer.join().expect("join");
 

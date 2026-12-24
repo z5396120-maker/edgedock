@@ -17,6 +17,7 @@ mod http;
 mod links;
 mod mcp;
 mod orchestrator;
+mod open_later;
 mod permissions;
 mod router;
 mod session_sync;

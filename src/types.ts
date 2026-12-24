@@ -35,6 +35,8 @@ export interface Agent {
   sessionFiles?: { path: string; name: string; image: boolean; from: 'agent' | 'user'; at?: string; caption?: string }[];
   /** What the session is doing right now (its latest tool call), while it works. */
   activity?: { text: string; at?: string; /** It waits on a confirmation only the Claude app can take (computer control). */ confirmInApp?: boolean };
+  /** What became of a click on 回到 Claude for a session the Claude app could not take right away. */
+  openNotice?: { state: 'waiting' | 'terminal' | 'failed'; text: string };
   /** The Claude desktop app's "next step" box for the last turn. */
   nextStep?: { id?: string; at?: string; recap: string; ask?: string; actions?: { label?: string; action?: string }[] };
   /** Something the session waits for you to approve: in its own app (Antigravity), or on the board (Claude Code / Codex, with an id). */

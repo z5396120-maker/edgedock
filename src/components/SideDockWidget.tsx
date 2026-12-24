@@ -209,7 +209,8 @@ function nativeOpener(m: Agent): { label: string; run: () => void } | null {
     ? 'Claude'
     : null;
   if (!app) return null;
-  return { label: tr(`回到 ${app}`, `Open in ${app}`), run: () => void api.openSession(sid).catch(() => undefined) };
+  const label = m.openNotice?.state === 'waiting' ? tr('做完后打开 · 取消', 'Opens when done · Cancel') : tr(`回到 ${app}`, `Open in ${app}`);
+  return { label, run: () => void api.openSession(sid).catch(() => undefined) };
 }
 
 /** "刚刚" / "25 分钟前" / "3 小时前" / "2 天前" — how long ago a session last wrote anything. */
@@ -2698,6 +2699,11 @@ export function SideDockWidget({
                   </div>
                 );
               })()}
+              {master?.openNotice && (
+                <div className="dock-approval" role="status">
+                  <span className="dock-approval-text">{master.openNotice.text}</span>
+                </div>
+              )}
               {master?.status === 'working' && master.activity?.confirmInApp && !master.pendingApproval && (() => {
                 const opener = nativeOpener(master);
                 return (

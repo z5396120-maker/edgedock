@@ -92,6 +92,7 @@ pub fn serve() -> i32 {
     eprintln!("[server] listening on http://127.0.0.1:{port}/");
     let mut store = Store::open();
     crate::permissions::clear_on_start(&mut store);
+    crate::open_later::clear_on_start(&mut store);
     match store.state.s("uiLang") {
         "en" => crate::util::set_lang_en(true),
         "zh" => crate::util::set_lang_en(false),
@@ -122,12 +123,8 @@ pub fn serve() -> i32 {
             telemetry::sync_local_telemetry_into_store(&mut store, &Value::Null);
             session_sync::sync_harness_session_into_store(&mut store, &Value::Null);
         }
-        // Warm the dispatch calibration cache so the first routing request is not slow.
-        std::thread::spawn(|| {
-            guarded("dispatch", || {
-                dispatch::calibrate_cache_profile(&Value::Null);
-            })
-        });
+        // Starts the first dispatch calibration, on its own thread.
+        dispatch::calibrate_cache_profile(&Value::Null);
         let telemetry_store = shared.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(10));
@@ -851,6 +848,9 @@ fn route(req: &Request, shared: &Shared, dist_dir: &Path, writer: &mut TcpStream
                 .map(|s| s.success())
                 .unwrap_or(false);
             return ok(json!({ "ok": opened }));
+        }
+        if let Some(answer) = crate::open_later::instead(shared, body.s("sessionId")) {
+            return ok(answer);
         }
         let Some(url) = session_sync::native_open_url(body.s("sessionId")) else {
             return ok(json!({ "ok": false, "reason": crate::util::tr("这个会话所在的应用没有提供打开链接", "The app this session runs in has no link to open it") }));

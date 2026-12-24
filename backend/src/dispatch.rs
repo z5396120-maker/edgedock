@@ -195,8 +195,11 @@ struct CachedFile {
 #[derive(Default)]
 struct CalibrationCache {
     files: HashMap<PathBuf, CachedFile>,
-    profile: Option<(Value, i64)>,
 }
+
+/// The last calibration of the user's own logs, and whether a new one is being made.
+static PROFILE: Mutex<Option<(Value, i64)>> = Mutex::new(None);
+static CALIBRATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn calibration_cache() -> &'static Mutex<CalibrationCache> {
     static CACHE: OnceLock<Mutex<CalibrationCache>> = OnceLock::new();
@@ -323,6 +326,10 @@ fn cached_summary(cache: &mut CalibrationCache, path: &Path) -> Option<FileSumma
 
 /// `options`: `{ nowMs, force, claudeDir }`. Honours `EDGEDOCK_DISABLE_LOCAL_TELEMETRY=1` and
 /// `NODE_ENV=test` (defaults only) unless an explicit `claudeDir` is given.
+///
+/// Reading the user's logs can take many seconds (one long session alone may be 200 MB), so a
+/// request never waits for it: it gets the last result, or the defaults, and a new one is made
+/// on its own thread.
 pub fn calibrate_cache_profile(options: &Value) -> Value {
     let now = if options.t("nowMs") { options.n("nowMs") as i64 } else { now_ms() };
     let force = options.t("force");
@@ -334,14 +341,18 @@ pub fn calibrate_cache_profile(options: &Value) -> Value {
         return default_calibration();
     }
 
-    let mut cache = calibration_cache().lock().unwrap_or_else(|e| e.into_inner());
     if !force && explicit_dir.is_none() {
-        if let Some((profile, at)) = &cache.profile {
-            if now - *at < CALIBRATION_TTL_MS {
-                return profile.clone();
-            }
+        let last = PROFILE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let fresh = last.as_ref().is_some_and(|(_, at)| now - *at < CALIBRATION_TTL_MS);
+        if !fresh && !CALIBRATING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            std::thread::spawn(|| {
+                let _ = std::panic::catch_unwind(|| calibrate_cache_profile(&json!({ "force": true })));
+                CALIBRATING.store(false, std::sync::atomic::Ordering::SeqCst);
+            });
         }
+        return last.map(|(profile, _)| profile).unwrap_or_else(default_calibration);
     }
+    let mut cache = calibration_cache().lock().unwrap_or_else(|e| e.into_inner());
 
     let claude_dir = match explicit_dir {
         Some(dir) => PathBuf::from(dir),
@@ -439,7 +450,7 @@ pub fn calibrate_cache_profile(options: &Value) -> Value {
     });
 
     if explicit_dir.is_none() {
-        cache.profile = Some((profile.clone(), now));
+        *PROFILE.lock().unwrap_or_else(|e| e.into_inner()) = Some((profile.clone(), now));
     }
     profile
 }
