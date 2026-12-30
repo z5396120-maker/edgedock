@@ -80,6 +80,7 @@ The interface is in Chinese or English, following your Mac's language. *All scre
 > - **macOS blocks the first launch**: the app has no paid Apple signature. Step 3 of [Get it](#get-it-mac) shows how to let it open.
 > - **"Connect" edits your AI tools' settings**: it registers EdgeDock with Claude Code, Codex and Antigravity, and adds an approval hook and a short rules block. The exact files are [listed here](#what-connect-changes). Each file is first backed up as `<file>.edgedock.bak`.
 > - **Your data stays on this Mac**: the board listens only on `127.0.0.1`, uploads nothing, and keeps its data in `~/Library/Application Support/EdgeDock`.
+> - **Agents it starts run as themselves**: if one asks macOS for access, the prompt shows that tool's name, and EdgeDock's own permissions are not passed on. EdgeDock tells them to look only inside the project; for Claude it also blocks common searches of your whole home folder.
 > - **You can undo it any time**: see [Removing EdgeDock](#removing-edgedock).
 
 No Node, Rust or terminal needed.

@@ -836,7 +836,7 @@ fn start_member(shared: &Shared, team_id: &str, member: &Value, prompt: &str, sh
     // Antigravity's command line keeps conversations of its own that its app never shows, so a
     // member there starts inside the app; the command line is only for Macs without the app.
     if provider == "antigravity" && crate::session_sync::antigravity_app_installed() {
-        let (shared, team_id, member, prompt) = (shared.clone(), team_id.to_string(), member.clone(), prompt.to_string());
+        let (shared, team_id, member, prompt) = (shared.clone(), team_id.to_string(), member.clone(), format!("{prompt}\n\n{}", crate::agent_launch::scope_rule()));
         let shared_dir = shared_dir.to_path_buf();
         std::thread::spawn(move || {
             let dir = shared_dir.to_string_lossy().into_owned();
@@ -877,17 +877,19 @@ fn start_member(shared: &Shared, team_id: &str, member: &Value, prompt: &str, sh
     let args: Vec<String> = match provider.as_str() {
         "codex" => [
             strings(&["exec", "--json", "--skip-git-repo-check", "-c", crate::session_sync::CODEX_EDGEDOCK_TOOLS_OK]),
+            crate::agent_launch::codex_args(),
             given,
             strings(&["-C", &cwd, "--", prompt]),
         ]
         .concat(),
         "antigravity" => vec![
-            "--add-dir".into(), shared_arg, "--output-format".into(), "stream-json".into(), "-p".into(), prompt.to_string(),
+            "--add-dir".into(), shared_arg, "--output-format".into(), "stream-json".into(), "-p".into(),
+            format!("{prompt}\n\n{}", crate::agent_launch::scope_rule()),
         ],
         _ => {
             let title = lock(shared).state.arr("teams").iter().find(|t| t.s("id") == team_id).map(|t| take_chars(t.s("title"), 30).to_string());
             let name = format!("{} · {member_id}", title.unwrap_or_default());
-            [strings(&["--session-id", &claude_id, "--name", &name]), given, strings(&["-p", prompt])].concat()
+            [strings(&["--session-id", &claude_id, "--name", &name]), given, crate::agent_launch::claude_args(&cwd, ""), strings(&["-p", prompt])].concat()
         }
     };
     if provider == "claude" {
@@ -896,7 +898,7 @@ fn start_member(shared: &Shared, team_id: &str, member: &Value, prompt: &str, sh
     }
     let (shared, team_id) = (shared.clone(), team_id.to_string());
     std::thread::spawn(move || {
-        let mut cmd = Command::new(&bin);
+        let mut cmd = crate::agent_launch::command(&bin);
         cmd.args(&args).current_dir(&cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = match cmd.spawn() {
             Ok(c) => c,

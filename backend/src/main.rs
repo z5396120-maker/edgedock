@@ -7,6 +7,7 @@
 //! * `edgedock debug <what>`     run one collector on JSON read from stdin and print the result
 //!                               (used by the end-to-end tests; never touches the live board)
 
+mod agent_launch;
 mod bus;
 mod cli;
 mod codex_trust;
@@ -36,6 +37,7 @@ fn main() {
         Some("statusline") => telemetry::run_statusline(),
         Some("connect") => connect::run(&args[1..]),
         Some("permission-hook") => permissions::run_hook(&args[1..]),
+        Some(agent_launch::SUBCOMMAND) => agent_launch::run(),
         Some("debug") => debug(args.get(1).map(String::as_str).unwrap_or("")),
         _ => cli::run(&args),
     };

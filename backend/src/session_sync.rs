@@ -4503,7 +4503,9 @@ pub fn forward_chat_to_claude_session(harness_session: &Value, message: &str, op
             args.extend(["--permission-mode", mode]);
         }
     }
-    args.extend(["-p", message, "--append-system-prompt", APPEND_SYSTEM_PROMPT]);
+    let scope_args = crate::agent_launch::claude_args(harness_session.s("cwd"), APPEND_SYSTEM_PROMPT);
+    args.extend(scope_args.iter().map(String::as_str));
+    args.extend(["-p", message]);
     let timeout_ms = options.opt_n("timeoutMs").filter(|t| *t > 0.0).map(|t| t as u64).unwrap_or(FORWARD_TIMEOUT_MS);
     run_forward_cli(&claude_bin, &args, harness_session.opt_s("cwd"), timeout_ms)
 }
@@ -4511,7 +4513,7 @@ pub fn forward_chat_to_claude_session(harness_session: &Value, message: &str, op
 /// Runs one non-interactive turn of an agent CLI and returns `{mode:'resumed', reply}` or
 /// `{mode:'failed', error}`. Blocking.
 fn run_forward_cli(bin: &str, args: &[&str], cwd: Option<&str>, timeout_ms: u64) -> Value {
-    let mut command = std::process::Command::new(bin);
+    let mut command = crate::agent_launch::command(bin);
     command
         .args(args)
         .stdin(std::process::Stdio::piped())
@@ -4695,11 +4697,12 @@ pub fn forward_chat_to_cli_session(harness_session: &Value, bin: &str, message: 
         m if m.is_object() => crate::team_rules::cli_options("codex", m, m.s("sharedDir")),
         _ => Vec::new(),
     };
+    let scope_args = crate::agent_launch::codex_args();
     let args: Vec<&str> = if harness_session.s("provider") == "codex" {
         // Nobody can answer an approval prompt in this run, so let it use EdgeDock's own tools
         // (they only talk to this board); everything else keeps the user's settings.
         let mut args = vec!["exec", "resume", "--skip-git-repo-check", "-c", CODEX_EDGEDOCK_TOOLS_OK];
-        args.extend(member_args.iter().map(String::as_str));
+        args.extend(scope_args.iter().chain(&member_args).map(String::as_str));
         args.extend(["--", raw_id, message]);
         args
     } else {

@@ -8,7 +8,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -45,7 +45,7 @@ fn is_ours(hook: &Value) -> bool {
 /// EdgeDock's hooks as Codex sees them (`key`, `currentHash`, `trustStatus`), from `codex
 /// app-server`'s `hooks/list`.
 fn our_hooks(codex: &str, codex_home: &Path) -> Result<Vec<Value>, String> {
-    let mut child = Command::new(codex)
+    let mut child = crate::agent_launch::command(codex)
         .arg("app-server")
         .env("CODEX_HOME", codex_home)
         .current_dir(codex_home)

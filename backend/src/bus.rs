@@ -14,7 +14,7 @@ use serde_json::{json, Map, Value};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, MutexGuard, OnceLock};
@@ -287,14 +287,23 @@ pub fn get_bus_capabilities() -> Value {
     capabilities_with(&load_custom_peers())
 }
 
-fn build_wake_args(peer: &str, prompt: &str, session: Option<&str>) -> Vec<String> {
+fn build_wake_args(peer: &str, prompt: &str, session: Option<&str>, cwd: &Path) -> Vec<String> {
     if peer == "codex" {
         // A folder that only holds repositories is not one itself, and Codex would refuse to start
         // there. What it may touch stays as the user set it.
-        return vec!["exec".to_string(), "--skip-git-repo-check".to_string(), prompt.to_string()];
+        let mut args = vec!["exec".to_string(), "--skip-git-repo-check".to_string()];
+        args.extend(crate::agent_launch::codex_args());
+        args.push(prompt.to_string());
+        return args;
     }
     // claude, agy, gemini all support -p <prompt>
-    let mut args = vec!["-p".to_string(), prompt.to_string()];
+    let mut args = if peer == "claude" {
+        let mut args = crate::agent_launch::claude_args(&cwd.to_string_lossy(), "");
+        args.extend(["-p".to_string(), prompt.to_string()]);
+        args
+    } else {
+        vec!["-p".to_string(), format!("{prompt}\n\n{}", crate::agent_launch::scope_rule())]
+    };
     if let Some(id) = session {
         args.extend(["--session-id".to_string(), id.to_string()]);
     }
@@ -433,7 +442,7 @@ fn folder_refused(cwd: &Path) -> String {
 ///
 /// `waiting` says whether the peer is waiting for the user: that time does not count.
 fn run_cli_peer(bin: &str, args: &[String], cwd: &Path, timeout: Duration, waiting: &dyn Fn() -> bool) -> Result<String, String> {
-    let mut command = Command::new(bin);
+    let mut command = crate::agent_launch::command(bin);
     // A board started from inside a Claude session carries that session's settings; the peer
     // is not that session.
     if std::env::var_os("CLAUDECODE").is_some() {
@@ -499,7 +508,7 @@ fn run_cli_peer(bin: &str, args: &[String], cwd: &Path, timeout: Duration, waiti
     // What a stopped CLI had printed so far is its progress, not the reason.
     if killed {
         let secs = timeout.as_secs();
-        return Err(crate::trf!("超过 {secs} 秒没有完成，已停止", "Stopped: not finished after {secs} seconds"));
+        return Err(crate::trf!("超过 {secs} 秒没有完成，已停止", "Stopped: not finished after {secs} seconds") + crate::agent_launch::folder_hint(cwd));
     }
     if !stderr.is_empty() {
         return Err(stderr);
@@ -710,7 +719,7 @@ fn send_with_env(shared: &Shared, payload: &Value, env: &BusEnv) -> Result<Value
                     }
                     mapped
                 }
-                _ => build_wake_args(&to, &prompt, session.as_deref()),
+                _ => build_wake_args(&to, &prompt, session.as_deref(), &safe_cwd),
             };
             WakeJob::Cli { bin: cap.s("bin").to_string(), args, cwd: safe_cwd, session }
         }
@@ -1317,10 +1326,13 @@ mod tests {
 
     #[test]
     fn a_wake_checks_the_folder_first() {
-        assert_eq!(build_wake_args("codex", "hi", None), ["exec", "--skip-git-repo-check", "hi"]);
+        let codex = build_wake_args("codex", "hi", None, Path::new("/tmp"));
+        assert_eq!((&codex[..2], codex.last().unwrap().as_str()), (&["exec".to_string(), "--skip-git-repo-check".to_string()][..], "hi"));
         let id = random_uuid().unwrap();
         assert_eq!((id.len(), id.as_bytes()[14]), (36, b'4'));
-        assert_eq!(build_wake_args("claude", "hi", Some(&id)), ["-p", "hi", "--session-id", id.as_str()]);
+        let claude = build_wake_args("claude", "hi", Some(&id), Path::new("/tmp"));
+        assert_eq!(claude[claude.len() - 4..], ["-p", "hi", "--session-id", id.as_str()]);
+        assert!(claude.contains(&crate::agent_launch::scope_rule().to_string()));
 
         let dir = temp_file("folder");
         std::fs::create_dir(&dir).expect("dir");

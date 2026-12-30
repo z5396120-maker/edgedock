@@ -1102,7 +1102,7 @@ pub fn refresh_agy_usage(min_gap_ms: f64) {
         cell.1 = now;
     }
     let Some(bin) = agy_bin() else { return };
-    let Ok(mut child) = std::process::Command::new(bin)
+    let Ok(mut child) = crate::agent_launch::command(bin)
         .args(["usage", "--json"])
         .current_dir("/")
         .env("CI", "1")
